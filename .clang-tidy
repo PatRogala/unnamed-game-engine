@@ -42,4 +42,7 @@ CheckOptions:
   - { key: readability-identifier-naming.GlobalConstantCase,     value: CamelCase  }
   - { key: readability-identifier-naming.GlobalConstantPrefix,   value: k          }
   - { key: readability-identifier-naming.MacroDefinitionCase,    value: UPPER_CASE }
+  # do { ... } while (false) is the idiom that makes a statement-like macro behave as
+  # one statement, for example in an unbraced if/else.
+  - { key: cppcoreguidelines-avoid-do-while.IgnoreMacros,        value: true       }
 ...

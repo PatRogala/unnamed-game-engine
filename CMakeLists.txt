@@ -18,6 +18,15 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(REAL_BUILD_TESTS "Build the engine's unit tests" ${PROJECT_IS_TOP_LEVEL})
 option(REAL_WARNINGS_AS_ERRORS "Treat compiler warnings in project targets as errors" ${PROJECT_IS_TOP_LEVEL})
 
+# Engine assertions follow their own switch rather than NDEBUG, so they can also be
+# turned on in an optimized build. See docs/adr/0002-own-assertion-macro.md.
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set(real_enable_asserts_default ON)
+else()
+    set(real_enable_asserts_default OFF)
+endif()
+option(REAL_ENABLE_ASSERTS "Enable REAL_ASSERT checks" ${real_enable_asserts_default})
+
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 include(CompilerSetup)
 include(CompilerWarnings)

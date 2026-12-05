@@ -2,6 +2,7 @@ find_package(Catch2 3 CONFIG REQUIRED)
 include(Catch)
 
 add_executable(real_engine_tests
+    assert_tests.cpp
     version_tests.cpp)
 
 target_link_libraries(real_engine_tests
@@ -16,3 +17,49 @@ target_compile_definitions(real_engine_tests
 real_set_warnings(real_engine_tests)
 
 catch_discover_tests(real_engine_tests)
+
+# Assertions compiled out, whatever REAL_ENABLE_ASSERTS is. This is the one deliberate
+# exception to the project-wide setting: the executable does not link the engine, so it
+# shares no code that could see the other value.
+add_executable(real_assert_disabled_tests
+    assert_disabled_tests.cpp)
+
+target_include_directories(real_assert_disabled_tests
+    PRIVATE
+        "${PROJECT_SOURCE_DIR}/include")
+
+target_compile_definitions(real_assert_disabled_tests
+    PRIVATE
+        REAL_ENABLE_ASSERTS=0)
+
+target_link_libraries(real_assert_disabled_tests
+    PRIVATE
+        Catch2::Catch2WithMain)
+
+real_set_warnings(real_assert_disabled_tests)
+
+catch_discover_tests(real_assert_disabled_tests)
+
+# Failures end the process, so they are checked from outside it.
+add_executable(real_assert_probe
+    assert_probe.cpp)
+
+target_link_libraries(real_assert_probe
+    PRIVATE
+        real::engine)
+
+real_set_warnings(real_assert_probe)
+
+# REAL_UNREACHABLE is fatal in every build; REAL_ASSERT only when assertions are on.
+set(probe_modes unreachable)
+if(REAL_ENABLE_ASSERTS)
+    list(APPEND probe_modes assert)
+endif()
+
+foreach(mode IN LISTS probe_modes)
+    add_test(NAME "assert_probe.${mode}"
+        COMMAND "${CMAKE_COMMAND}"
+            -D "PROBE=$<TARGET_FILE:real_assert_probe>"
+            -D "MODE=${mode}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckAssertProbe.cmake")
+endforeach()
