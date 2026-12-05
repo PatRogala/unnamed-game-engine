@@ -101,9 +101,10 @@ namespace detail {
 
 spdlog::logger& logger(Category category) {
     // Indexed by Category, so the order must match the enum.
-    static const std::array<std::shared_ptr<spdlog::logger>, 2> loggers{
+    static const std::array<std::shared_ptr<spdlog::logger>, 3> loggers{
         createLogger("core"),
         createLogger("platform"),
+        createLogger("application"),
     };
     const std::size_t index = indexOf(category);
     REAL_ASSERT(index < loggers.size(), "every Category needs a logger");

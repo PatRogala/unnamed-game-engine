@@ -98,6 +98,7 @@ Build output goes to `build/<preset>/`.
 |---------------------------|---------|--------------------------------------------------------------|
 | `REAL_BUILD_TESTS`        | `ON`¹   | Build the Catch2 unit tests and install their dependencies.  |
 | `REAL_BUILD_EXAMPLES`     | `ON`¹   | Build the example applications in `examples/`.               |
+| `REAL_BUILD_APPS`         | `ON`¹   | Build the applications in `apps/` and their smoke tests.     |
 | `REAL_WARNINGS_AS_ERRORS` | `ON`¹   | Fail the build on compiler warnings in project targets.      |
 | `REAL_ENABLE_CLANG_TIDY`  | `OFF`   | Run clang-tidy while compiling project targets.              |
 | `REAL_ENABLE_ASSERTS`     | `ON`²   | Enable `REAL_ASSERT` checks (see `include/real/assert.hpp`). |
@@ -137,6 +138,20 @@ keeps one CPU core busy while it runs.
 The platform tests run on SDL's offscreen video driver, so they need no display and also run in
 CI.
 
+## Running the sandbox
+
+`apps/sandbox` is the application the engine is developed against; each example, by contrast,
+shows one part of the engine's API. It opens a window and runs the main loop until the window is
+closed or Escape is pressed, then shuts down, logging each step under the `application` log
+category:
+
+```powershell
+.\build\msvc-debug\apps\sandbox\real_sandbox.exe
+```
+
+`--max-frames <count>` stops it after that many frames, as if it had been closed. The
+`sandbox.lifecycle` test uses it to run the whole lifecycle on SDL's offscreen video driver.
+
 ## Layout
 
 | Path        | Contents                                              |
@@ -147,6 +162,7 @@ CI.
 | `cmake/`    | CMake helper modules (e.g. warning policy).           |
 | `assets/`   | Runtime assets.                                       |
 | `examples/` | Sample applications using the engine.                 |
+| `apps/`     | The application the engine is developed against.      |
 
 ## Code style
 

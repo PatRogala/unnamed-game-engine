@@ -1,0 +1,125 @@
+#include "real/log.hpp"
+#include "real/platform/event.hpp"
+#include "real/platform/key.hpp"
+#include "real/platform/platform.hpp"
+#include "real/platform/window.hpp"
+
+#include <charconv>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <iterator>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <system_error>
+#include <variant>
+
+namespace {
+
+struct Options {
+    // Stop after this many frames, as if the user had quit. Lets the smoke test run the whole
+    // lifecycle without anyone closing the window.
+    std::optional<std::uint64_t> maxFrames;
+};
+
+std::optional<std::uint64_t> parseFrameCount(std::string_view text) {
+    std::uint64_t value = 0;
+    const char* const first = std::to_address(text.begin());
+    const char* const last = std::to_address(text.end());
+    const auto [parsedEnd, error] = std::from_chars(first, last, value);
+    if (error != std::errc{} || parsedEnd != last || value == 0) {
+        return std::nullopt;
+    }
+    return value;
+}
+
+// Logs what is wrong and returns nothing if the arguments are not understood.
+std::optional<Options> parseOptions(std::span<char* const> args) {
+    Options options;
+    // The first argument is the program's own path.
+    const auto rest = args.empty() ? args : args.subspan(1);
+    for (auto it = rest.begin(); it != rest.end(); ++it) {
+        const std::string_view arg = *it;
+        if (arg != "--max-frames") {
+            REAL_LOG_CRITICAL(Application,
+                              "unknown argument '{}'; usage: real_sandbox "
+                              "[--max-frames <count>]",
+                              arg);
+            return std::nullopt;
+        }
+        if (std::next(it) == rest.end()) {
+            REAL_LOG_CRITICAL(Application, "--max-frames needs a frame count");
+            return std::nullopt;
+        }
+        const std::string_view value = *++it;
+        options.maxFrames = parseFrameCount(value);
+        if (!options.maxFrames) {
+            REAL_LOG_CRITICAL(Application, "--max-frames needs a positive whole number, not '{}'",
+                              value);
+            return std::nullopt;
+        }
+    }
+    return options;
+}
+
+// Startup and the main loop. Returns false if startup failed. Everything created here is
+// destroyed in reverse order when it returns: the window, then the platform.
+bool run(const Options& options) {
+    auto platform = real::platform::Platform::create();
+    if (!platform) {
+        REAL_LOG_CRITICAL(Application, "could not start the platform: {}",
+                          real::platform::toString(platform.error()));
+        return false;
+    }
+
+    const auto window = platform->createWindow({.title = "real-engine sandbox"});
+    if (!window) {
+        REAL_LOG_CRITICAL(Application, "could not create the window: {}",
+                          real::platform::toString(window.error()));
+        return false;
+    }
+    REAL_LOG_INFO(Application, "started");
+
+    // A reason to stop ends the loop after the current frame finishes, never partway through it.
+    std::uint64_t frameCount = 0;
+    bool running = true;
+    while (running) {
+        for (const auto& event : platform->pollEvents()) {
+            if (std::holds_alternative<real::platform::QuitRequested>(event)) {
+                REAL_LOG_INFO(Application, "quit requested");
+                running = false;
+            }
+        }
+
+        if (platform->input().wasPressed(real::platform::Key::Escape)) {
+            REAL_LOG_INFO(Application, "Escape pressed");
+            running = false;
+        }
+
+        ++frameCount;
+        if (options.maxFrames && frameCount >= *options.maxFrames) {
+            REAL_LOG_INFO(Application, "reached the limit of {} frames", *options.maxFrames);
+            running = false;
+        }
+    }
+
+    REAL_LOG_INFO(Application, "shutting down after {} frames", frameCount);
+    return true;
+}
+
+} // namespace
+
+int main(int argc, char* argv[]) {
+    const auto options = parseOptions(std::span(argv, static_cast<std::size_t>(argc)));
+    if (!options) {
+        return EXIT_FAILURE;
+    }
+
+    if (!run(*options)) {
+        return EXIT_FAILURE;
+    }
+    REAL_LOG_INFO(Application, "shut down cleanly");
+    return EXIT_SUCCESS;
+}

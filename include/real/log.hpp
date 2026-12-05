@@ -20,11 +20,13 @@
 
 namespace real::log {
 
-// Add a category when a subsystem that logs is added. Its name in the output is set in
+// One category per engine subsystem that logs, plus one for the application built on the
+// engine. Add a category when a subsystem that logs is added. Its name in the output is set in
 // log.cpp.
 enum class Category : std::uint8_t {
     Core,
     Platform,
+    Application,
 };
 
 enum class Level : std::uint8_t {

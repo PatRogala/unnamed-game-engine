@@ -73,3 +73,14 @@ foreach(mode IN LISTS probe_modes)
             -D "MODE=${mode}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckAssertProbe.cmake")
 endforeach()
+
+# Runs the sandbox through startup, a few frames, and shutdown on SDL's offscreen video driver,
+# which needs no display. A failed startup or a failed assertion during shutdown, such as a window
+# outliving the platform, gives a non-zero exit code.
+if(TARGET real_sandbox)
+    add_test(NAME sandbox.lifecycle
+        COMMAND real_sandbox --max-frames 3)
+    set_tests_properties(sandbox.lifecycle
+        PROPERTIES
+            ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen")
+endif()
