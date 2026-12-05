@@ -57,11 +57,24 @@ Build output goes to `build/<preset>/`.
 | Option                    | Default | Effect                                                      |
 |---------------------------|---------|-------------------------------------------------------------|
 | `REAL_BUILD_TESTS`        | `ON`¹   | Build the Catch2 unit tests and install their dependencies. |
-| `REAL_WARNINGS_AS_ERRORS` | `OFF`   | Fail the build on compiler warnings.                        |
+| `REAL_WARNINGS_AS_ERRORS` | `ON`¹   | Fail the build on compiler warnings in project targets.     |
 
 ¹ `OFF` when real-engine is added to another project with `add_subdirectory` or FetchContent.
 
-Pass options at configure time, for example `cmake --preset msvc-debug -DREAL_WARNINGS_AS_ERRORS=ON`.
+Pass options at configure time, for example `cmake --preset msvc-debug -DREAL_WARNINGS_AS_ERRORS=OFF`.
+
+### Compiler warnings
+
+`cmake/CompilerWarnings.cmake` defines the warning policy; every project target opts in with
+`real_set_warnings(<target>)`. Both compilers use `/W4 /permissive-` plus a short list of extra
+warnings that catch real bugs (see the module for the list and reasons). Warnings are errors by
+default. To get past one temporarily without changing options, configure with
+`cmake --preset <preset> --compile-no-warning-as-error`.
+
+Third-party headers do not produce warnings: include directories of vcpkg packages are passed as
+external includes (`/external:I` with `/external:W0` on MSVC, `-imsvc` on clang-cl). Third-party
+code added as source (FetchContent, `add_subdirectory`) must be declared `SYSTEM` to get the same
+treatment.
 
 ## Layout
 
