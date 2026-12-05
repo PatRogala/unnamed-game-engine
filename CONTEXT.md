@@ -36,6 +36,32 @@ assertion always ends the program; it is never ignored or recovered from. An ass
 go through logging.
 _Avoid_: Check, verify, guard
 
+### Spaces
+
+**Local space**:
+The coordinate system an object's own geometry is authored in, before the object is placed in
+the scene.
+_Avoid_: Model space, object space
+
+**World space**:
+The one coordinate system the whole scene shares. One unit is one metre.
+_Avoid_: Global space, scene space
+
+**View space**:
+World space as seen from a camera: the camera sits at the origin and looks along its forward
+axis.
+_Avoid_: Camera space, eye space
+
+**Clip space**:
+The coordinates a projection produces, before the division by w. The graphics API clips
+geometry against them.
+_Avoid_: Projection space
+
+**Normalized device coordinates (NDC)**:
+Clip space after the division by w: the visible volume becomes a fixed box whose depth range
+the engine chooses.
+_Avoid_: Screen space (which means pixels)
+
 ### Logging
 
 **Log category**:

@@ -1,0 +1,107 @@
+# Math conventions
+
+How the engine's math is set up: axes, units, matrices, and projection. The reasons are in
+[ADR-0006](adr/0006-math-conventions.md); the math library itself is chosen in
+[ADR-0005](adr/0005-glm-for-math.md). The terms *local space*, *world space*, *view space*,
+*clip space*, and *NDC* are defined in [`CONTEXT.md`](../CONTEXT.md).
+
+`tests/math_conventions_tests.cpp` has one test per convention below that can be checked without
+a GPU. If a change makes one of them fail, the convention changed: update this document and
+ADR-0006 deliberately, or undo the change.
+
+## Summary
+
+| Convention            | Choice                                                         |
+|-----------------------|----------------------------------------------------------------|
+| Handedness            | Right-handed: X × Y = Z                                        |
+| World axes            | +X right, +Y up, −Z forward                                    |
+| Camera (view space)   | At the origin, looking down −Z, +Y up, +X right                |
+| Length unit           | 1 unit = 1 metre                                               |
+| Angles                | Radians in all code                                            |
+| Rotation direction    | Positive angle = counterclockwise looking down the axis       |
+| Vectors               | Column vectors, multiplied on the right: `M * v`               |
+| Matrix storage        | Column-major, indexed `m[column][row]`                         |
+| Transform order       | `T * R * S`: scale, then rotate, then translate                |
+| Quaternion            | Constructed `(w, x, y, z)`, stored `x, y, z, w`                |
+| NDC depth             | [0, 1], near plane at 0                                        |
+
+## Axes and units
+
+The coordinate system is **right-handed**: point the fingers of your right hand along +X and curl
+them toward +Y, and your thumb points along +Z. In world space +Y is up. With +X to the right,
++Z then points toward the viewer, so "forward" is **−Z**.
+
+View space uses the same axes from the camera's point of view: the camera sits at the origin,
+looks down −Z, with +Y up and +X to its right. A camera with no rotation therefore has the
+identity view matrix. Anything in front of the camera has a negative view-space z.
+
+One unit of length is one metre. glTF models and Jolt Physics use the same unit, so their data
+and default tolerances need no scaling.
+
+These match glTF (right-handed, +Y up, metres), so glTF assets load without converting axes.
+Formats that use +Z up (Blender's own files, many CAD tools) need converting when imported.
+
+## Angles
+
+Every engine function that takes or returns an angle uses **radians**. This includes the field
+of view passed to projection functions. Degrees appear only where a person reads or types a
+value, such as an editor field or a configuration file, and are converted there with
+`glm::radians` / `glm::degrees`.
+
+A positive angle rotates **counterclockwise when looking down the rotation axis toward the
+origin** (the right-hand rule). For example, rotating +X by +90° about +Z gives +Y.
+
+## Matrices and vectors
+
+GLM fixes these conventions; they are listed because getting them backwards produces code that
+compiles and is wrong.
+
+- Vectors are **column vectors**. A matrix transforms a vector as `M * v`, never `v * M`.
+- Points have w = 1 and directions have w = 0, so translation moves points but not directions.
+- Matrices are stored **column-major** and indexed **`m[column][row]`**. `m[3]` is the fourth
+  column, which holds a transform's translation; `m[3][0]` is its x component. In memory, the
+  sixteen floats are the four columns one after another, so the translation is elements 12–14.
+- Transforms compose right to left: in `T * R * S` the vector is scaled first, then rotated,
+  then translated. A model matrix is built in this order.
+- GLM's transform functions multiply on the right: `glm::rotate(m, ...)` returns `m * R`. A
+  chain `glm::scale(glm::rotate(glm::translate(I, t), a, axis), s)` is therefore also
+  `T * R * S`, even though it reads in the opposite order.
+
+## Quaternions
+
+`glm::quat` represents rotations. Its constructor takes the scalar part first, as
+**`glm::quat{w, x, y, z}`**, so `glm::quat{1, 0, 0, 0}` is the identity. Its components are
+stored in memory as **`x, y, z, w`**. This matters when copying quaternions to or from other
+libraries or file formats: glTF and Jolt also store `x, y, z, w`, so copy by component name,
+never by constructor argument position.
+
+## Projection and depth
+
+Projections map view space to clip space; dividing by w gives NDC.
+
+- **Depth range [0, 1]**: a point on the near plane has NDC z = 0, a point on the far plane
+  z = 1. This is the range Vulkan, Direct3D 12, and Metal use. It is set by
+  `GLM_FORCE_DEPTH_ZERO_TO_ONE` on `real::engine`; without it GLM produces OpenGL's [−1, 1].
+- NDC +x is the camera's right and NDC +y its up, before any graphics-API flip (see below).
+- A point in front of the camera has a positive clip-space w.
+
+Engine code calls GLM's **unsuffixed** functions: `glm::perspective`, `glm::ortho`,
+`glm::lookAt`, `glm::frustum`. They follow the `GLM_FORCE_*` definitions, so the conventions
+live in one place, the CMake target. Do not call the explicit variants (`perspectiveRH_ZO`,
+`lookAtLH`, …): they ignore that configuration, and a future change to it would silently skip
+them.
+
+## Deferred to the graphics API
+
+These depend on the graphics API, which is not chosen yet. They are decided, documented here,
+and tested with the first rendering code:
+
+- **Clip-space Y direction and framebuffer origin.** Vulkan's clip-space +y points down the
+  screen; Direct3D's points up. Whichever API is chosen, the flip is handled in one place (the
+  projection matrix or the viewport), not scattered through the code.
+- **Reversed-Z.** Mapping the near plane to depth 1 and the far plane to 0 gives a float depth
+  buffer much better precision at a distance. It is the intended direction, but it also changes
+  the depth test and the depth clear value, so the renderer decides it.
+- **CPU-to-GPU data layout.** Buffer layout rules (std140/std430 or HLSL packing), `vec3`
+  padding, and whether matrices are uploaded column-major depend on the shader language and
+  binding model.

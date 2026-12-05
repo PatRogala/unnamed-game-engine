@@ -45,4 +45,9 @@ CheckOptions:
   # do { ... } while (false) is the idiom that makes a statement-like macro behave as
   # one statement, for example in an unbraced if/else.
   - { key: cppcoreguidelines-avoid-do-while.IgnoreMacros,        value: true       }
+  # GLM's types have no checked accessor, and m[column][row] is how the math conventions
+  # are written (docs/math-conventions.md). GLM asserts the index in debug builds.
+  # The std:: classes are the check's own defaults.
+  - key: cppcoreguidelines-pro-bounds-avoid-unchecked-container-access.ExcludeClasses
+    value: '::std::map;::std::unordered_map;::std::flat_map;::glm::vec;::glm::mat;::glm::qua'
 ...

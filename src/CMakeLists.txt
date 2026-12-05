@@ -31,10 +31,13 @@ target_link_libraries(real_engine
 
 # PUBLIC so that every translation unit that includes GLM alongside the engine sees
 # the same GLM configuration. XYZW_ONLY declares vector components as plain members
-# instead of x/r/s unions. See docs/adr/0005-glm-for-math.md.
+# instead of x/r/s unions (docs/adr/0005-glm-for-math.md). DEPTH_ZERO_TO_ONE makes
+# projections map depth to [0, 1], as Vulkan and Direct3D expect
+# (docs/adr/0006-math-conventions.md).
 target_compile_definitions(real_engine
     PUBLIC
-        GLM_FORCE_XYZW_ONLY)
+        GLM_FORCE_XYZW_ONLY
+        GLM_FORCE_DEPTH_ZERO_TO_ONE)
 
 # PUBLIC because the assertion macros expand in the code that uses them. Every
 # translation unit must see the same value: inline functions that assert would

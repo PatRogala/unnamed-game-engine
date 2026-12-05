@@ -89,6 +89,10 @@ See [ADR-0005](adr/0005-glm-for-math.md).
 - GLM's configuration macros (`GLM_FORCE_*`) are set only as compile definitions of
   `real::engine` in CMake, never with `#define` in a header, so every translation unit sees the
   same values.
+- Coordinate system, units, angles, matrix layout, and projection depth follow
+  [`math-conventions.md`](math-conventions.md): right-handed, +Y up, −Z forward, metres,
+  radians, column vectors, NDC depth [0, 1]. Call GLM's unsuffixed projection and view
+  functions (`glm::perspective`, `glm::lookAt`), not the `RH_ZO`-style variants.
 
 ## Function annotations
 
@@ -129,8 +133,7 @@ No raw owning pointers, `gsl::not_null`, or custom smart pointers.
 
 These are left for the work that needs them:
 
-- Coordinate-system handedness, projection depth range, and angle units: part of the math
-  conventions that must be documented and tested before graphics integration. Until then GLM's
-  defaults apply (see [ADR-0005](adr/0005-glm-for-math.md)).
+- Clip-space Y direction, reversed-Z, and CPU-to-GPU data layout: when the graphics API is
+  chosen (see [`math-conventions.md`](math-conventions.md#deferred-to-the-graphics-api)).
 - Strongly typed IDs and resource handles: when a resource system needs them.
 - Time representation: when the engine has a main loop.
