@@ -121,6 +121,10 @@ See [ADR-0005](adr/0005-glm-for-math.md).
 
 No raw owning pointers, `gsl::not_null`, or custom smart pointers.
 
+COM interfaces (Direct3D 12, DXGI, DXC) are owned by `Microsoft::WRL::ComPtr<T>` from
+`<wrl/client.h>`, inside the `render` subsystem only; see
+[ADR-0007](adr/0007-direct3d-12-on-windows.md). Never call `AddRef` or `Release` by hand.
+
 ## Files and namespaces
 
 - Public headers live in `include/real/`, implementation in `src/`, mirroring the header path.
@@ -133,7 +137,7 @@ No raw owning pointers, `gsl::not_null`, or custom smart pointers.
 
 These are left for the work that needs them:
 
-- Clip-space Y direction, reversed-Z, and CPU-to-GPU data layout: when the graphics API is
-  chosen (see [`math-conventions.md`](math-conventions.md#deferred-to-the-graphics-api)).
+- CPU-to-GPU data layout: with the first rendering code (see
+  [`math-conventions.md`](math-conventions.md#graphics-api-conventions)).
 - Strongly typed IDs and resource handles: when a resource system needs them.
 - Time representation: when the engine has a main loop.
