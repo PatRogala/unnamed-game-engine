@@ -1,0 +1,98 @@
+name: Code quality
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# The runner images ship LLVM 20, which cannot compile against the MSVC 14.52
+# standard library, so the jobs install LLVM 22 tools themselves. Keep the version
+# in step with the major version required by cmake/CodeQuality.cmake.
+env:
+  LLVM_VERSION: 22.1.8
+
+# By default a pwsh step only fails if its last command fails; make any failing
+# native command (git, cmake, ...) stop the step.
+defaults:
+  run:
+    shell: pwsh -NoProfile -Command "$ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true; . '{0}'"
+
+jobs:
+  format:
+    name: clang-format
+    runs-on: windows-2025-vs2026
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install clang-format
+        run: |
+          python -m pip install --disable-pip-version-check "clang-format==$env:LLVM_VERSION"
+          $scripts = python -c "import sysconfig; print(sysconfig.get_path('scripts'))"
+          "CLANG_FORMAT_EXE=$("$scripts\clang-format.exe".Replace('\', '/'))" >> $env:GITHUB_ENV
+
+      # Tests are off, so vcpkg installs nothing; it is still needed for the
+      # presets' toolchain file.
+      - name: Set up vcpkg
+        run: |
+          git clone --quiet https://github.com/microsoft/vcpkg "$env:RUNNER_TEMP\vcpkg"
+          & "$env:RUNNER_TEMP\vcpkg\bootstrap-vcpkg.bat" -disableMetrics
+          "VCPKG_ROOT=$env:RUNNER_TEMP\vcpkg" >> $env:GITHUB_ENV
+
+      - name: Configure
+        run: |
+          . .github/scripts/Enter-VsDevShell.ps1
+          cmake --preset msvc-debug -DREAL_BUILD_TESTS=OFF "-DCLANG_FORMAT_EXE=$env:CLANG_FORMAT_EXE"
+
+      - name: Check formatting
+        run: |
+          . .github/scripts/Enter-VsDevShell.ps1
+          cmake --build --preset msvc-debug --target format-check
+
+  tidy:
+    name: clang-tidy
+    runs-on: windows-2025-vs2026
+    steps:
+      - uses: actions/checkout@v5
+
+      # Full LLVM, because analysis compiles the project with clang-cl.
+      - name: Install LLVM
+        run: choco upgrade llvm --version $env:LLVM_VERSION --yes --no-progress
+
+      - name: Set up vcpkg
+        run: |
+          git clone --quiet https://github.com/microsoft/vcpkg "$env:RUNNER_TEMP\vcpkg"
+          & "$env:RUNNER_TEMP\vcpkg\bootstrap-vcpkg.bat" -disableMetrics
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\vcpkg-binary-cache" | Out-Null
+          "VCPKG_ROOT=$env:RUNNER_TEMP\vcpkg" >> $env:GITHUB_ENV
+          "VCPKG_DEFAULT_BINARY_CACHE=$env:RUNNER_TEMP\vcpkg-binary-cache" >> $env:GITHUB_ENV
+
+      - name: Cache vcpkg packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-binary-cache
+          key: vcpkg-clang-cl-${{ env.LLVM_VERSION }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: vcpkg-clang-cl-${{ env.LLVM_VERSION }}-
+
+      - name: Configure
+        run: |
+          . .github/scripts/Enter-VsDevShell.ps1
+          cmake --preset clang-cl-tidy `
+            "-DCMAKE_CXX_COMPILER=C:/Program Files/LLVM/bin/clang-cl.exe" `
+            "-DCLANG_TIDY_EXE=C:/Program Files/LLVM/bin/clang-tidy.exe"
+
+      - name: Build with clang-tidy
+        run: |
+          . .github/scripts/Enter-VsDevShell.ps1
+          cmake --build --preset clang-cl-tidy
+
+      - name: Test
+        run: |
+          . .github/scripts/Enter-VsDevShell.ps1
+          ctest --preset clang-cl-tidy

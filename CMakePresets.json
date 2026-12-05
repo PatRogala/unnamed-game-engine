@@ -57,13 +57,23 @@
       "displayName": "clang-cl Release",
       "inherits": "clang-cl",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "clang-cl-tidy",
+      "displayName": "clang-cl Debug with clang-tidy",
+      "inherits": "clang-cl",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "REAL_ENABLE_CLANG_TIDY": "ON"
+      }
     }
   ],
   "buildPresets": [
     { "name": "msvc-debug", "configurePreset": "msvc-debug" },
     { "name": "msvc-release", "configurePreset": "msvc-release" },
     { "name": "clang-cl-debug", "configurePreset": "clang-cl-debug" },
-    { "name": "clang-cl-release", "configurePreset": "clang-cl-release" }
+    { "name": "clang-cl-release", "configurePreset": "clang-cl-release" },
+    { "name": "clang-cl-tidy", "configurePreset": "clang-cl-tidy" }
   ],
   "testPresets": [
     {
@@ -74,6 +84,7 @@
     { "name": "msvc-debug", "inherits": "base", "configurePreset": "msvc-debug" },
     { "name": "msvc-release", "inherits": "base", "configurePreset": "msvc-release" },
     { "name": "clang-cl-debug", "inherits": "base", "configurePreset": "clang-cl-debug" },
-    { "name": "clang-cl-release", "inherits": "base", "configurePreset": "clang-cl-release" }
+    { "name": "clang-cl-release", "inherits": "base", "configurePreset": "clang-cl-release" },
+    { "name": "clang-cl-tidy", "inherits": "base", "configurePreset": "clang-cl-tidy" }
   ]
 }

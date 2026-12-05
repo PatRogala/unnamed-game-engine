@@ -21,6 +21,7 @@ option(REAL_WARNINGS_AS_ERRORS "Treat compiler warnings in project targets as er
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 include(CompilerSetup)
 include(CompilerWarnings)
+include(CodeQuality)
 
 add_subdirectory(src)
 
