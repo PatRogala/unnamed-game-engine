@@ -44,8 +44,10 @@ Build output goes to `build/<preset>/`.
 
 | Option                    | Default | Effect                                |
 |---------------------------|---------|---------------------------------------|
-| `REAL_BUILD_TESTS`        | `ON`    | Build the Catch2 unit tests.          |
+| `REAL_BUILD_TESTS`        | `ON`¹   | Build the Catch2 unit tests.          |
 | `REAL_WARNINGS_AS_ERRORS` | `OFF`   | Fail the build on compiler warnings.  |
+
+¹ `OFF` when real-engine is added to another project with `add_subdirectory` or FetchContent.
 
 Pass options at configure time, for example `cmake --preset msvc-debug -DREAL_WARNINGS_AS_ERRORS=ON`.
 
