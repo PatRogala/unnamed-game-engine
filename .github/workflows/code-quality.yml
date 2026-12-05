@@ -37,8 +37,8 @@ jobs:
           $scripts = python -c "import sysconfig; print(sysconfig.get_path('scripts'))"
           "CLANG_FORMAT_EXE=$("$scripts\clang-format.exe".Replace('\', '/'))" >> $env:GITHUB_ENV
 
-      # Tests are off, so vcpkg installs nothing; it is still needed for the
-      # presets' toolchain file.
+      # Tests are off, so vcpkg installs only the engine's own dependencies.
+      # Configure needs them, and the presets need vcpkg's toolchain file.
       - name: Set up vcpkg
         run: |
           git clone --quiet https://github.com/microsoft/vcpkg "$env:RUNNER_TEMP\vcpkg"

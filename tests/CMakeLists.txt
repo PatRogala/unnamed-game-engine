@@ -3,6 +3,7 @@ include(Catch)
 
 add_executable(real_engine_tests
     assert_tests.cpp
+    log_tests.cpp
     version_tests.cpp)
 
 target_link_libraries(real_engine_tests

@@ -1,6 +1,9 @@
+find_package(spdlog CONFIG REQUIRED)
+
 add_library(real_engine STATIC
     assert.cpp
     language_standard.cpp
+    log.cpp
     version.cpp)
 
 add_library(real::engine ALIAS real_engine)
@@ -10,6 +13,12 @@ target_include_directories(real_engine
         "${PROJECT_SOURCE_DIR}/include")
 
 target_compile_features(real_engine PUBLIC cxx_std_23)
+
+# PUBLIC because the logging macros in real/log.hpp expand to spdlog calls in the code
+# that uses them.
+target_link_libraries(real_engine
+    PUBLIC
+        spdlog::spdlog)
 
 # PUBLIC because the assertion macros expand in the code that uses them. Every
 # translation unit must see the same value: inline functions that assert would

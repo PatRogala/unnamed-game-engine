@@ -19,5 +19,22 @@ _Avoid_: Logic error, fatal error
 
 **Assertion**:
 A check for a programmer error that runs only in builds with assertions enabled. A failed
-assertion always ends the program; it is never ignored or recovered from.
+assertion always ends the program; it is never ignored or recovered from. An assertion does not
+go through logging.
 _Avoid_: Check, verify, guard
+
+### Logging
+
+**Log category**:
+The engine subsystem a log message comes from, such as core or platform. The engine defines a
+fixed list of categories; a category is added when a subsystem that logs is added.
+_Avoid_: Channel, tag, logger (for the category itself)
+
+**Log level**:
+How severe a log message is: trace, debug, info, warn, error, or critical. Independent of the
+log category.
+_Avoid_: Priority, verbosity (for a single message)
+
+**Log sink**:
+A destination log messages are written to, such as the console or the debugger output.
+_Avoid_: Appender, target, output

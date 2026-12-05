@@ -35,6 +35,21 @@ See [ADR-0001](adr/0001-std-expected-for-recoverable-errors.md).
 - `std::bad_alloc` and other unexpected exceptions are treated as fatal and are not caught.
   Exception support is not disabled, because the standard library and third-party code rely on it.
 
+## Logging
+
+See [ADR-0003](adr/0003-spdlog-for-logging.md).
+
+- Log with `REAL_LOG_TRACE`, `REAL_LOG_DEBUG`, `REAL_LOG_INFO`, `REAL_LOG_WARN`, `REAL_LOG_ERROR`,
+  or `REAL_LOG_CRITICAL` from `real/log.hpp`. Do not call spdlog directly or use spdlog's global
+  registry or default logger.
+- Every message names a log category from `real::log::Category`. When a new subsystem logs, add a
+  category for it (the enum in `real/log.hpp` and its name in `src/log.cpp`) rather than borrowing
+  another subsystem's.
+- Logging is not error handling. A recoverable failure is still returned as `std::expected`; the
+  caller decides whether it is worth logging. A programmer error is still an assertion.
+- A log call evaluates its arguments even when its level is filtered out, so keep expensive work
+  out of trace and debug messages in hot code.
+
 ## Function annotations
 
 - `[[nodiscard]]` on functions whose result is a bug to ignore, which includes every function

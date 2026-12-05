@@ -3,6 +3,12 @@
   "name": "real-engine",
   "version": "0.1.0",
   "builtin-baseline": "0a9c2fbb81bd5340c3bbc361af1212ad2bef3aa4",
+  "dependencies": [
+    {
+      "name": "spdlog",
+      "default-features": false
+    }
+  ],
   "features": {
     "tests": {
       "description": "Dependencies of the engine's unit tests",

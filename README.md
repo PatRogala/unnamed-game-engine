@@ -28,8 +28,38 @@ Versions are pinned by the manifest's `builtin-baseline`, a commit of the vcpkg 
 every machine installs the same versions regardless of which vcpkg instance it uses. To move to
 newer versions, run `vcpkg x-update-baseline` in the repository root and commit the change.
 
+Engine dependencies:
+
+- [spdlog](https://github.com/gabime/spdlog): logging (see [Logging](#logging)), built with
+  `std::format` instead of the fmt library.
+
 Test-only dependencies (Catch2) live in the manifest's `tests` feature, which is installed only
 when `REAL_BUILD_TESTS` is `ON`.
+
+## Logging
+
+Engine code logs with the macros in `include/real/log.hpp`. Each message has a **log category**,
+the subsystem it comes from, and a **log level**:
+
+```cpp
+#include "real/log.hpp"
+
+REAL_LOG_INFO(Core, "loaded {} meshes from {}", count, path.string());
+```
+
+Messages are written synchronously to stderr (colored by level) and to the debugger output
+window:
+
+```text
+[14:02:31.457] [core] [info] loaded 3 meshes from assets/scene.gltf  (scene.cpp:42)
+```
+
+Each category drops messages below its minimum level: Debug in Debug builds, Info otherwise.
+Change it at runtime with `real::log::setLevel(real::log::Category::Core, real::log::Level::Trace)`.
+There is no setup call; a category's logger is created the first time it is used.
+
+The reasons behind this design are in [ADR-0003](docs/adr/0003-spdlog-for-logging.md); the rules
+for using it are in [`docs/conventions.md`](docs/conventions.md#logging).
 
 ## Building
 
