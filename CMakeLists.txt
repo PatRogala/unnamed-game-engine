@@ -13,6 +13,7 @@ option(REAL_BUILD_TESTS "Build the engine's unit tests" ON)
 option(REAL_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
+include(CompilerSetup)
 include(CompilerWarnings)
 
 add_subdirectory(src)

@@ -7,6 +7,14 @@ A custom 3D game engine written in C++23. See `CLAUDE.md` for project convention
 - Visual Studio 2022 or newer (or Build Tools) with the **Desktop development with C++**
   workload, including **C++ Clang tools for Windows** for the clang-cl presets.
   These provide MSVC, clang-cl, CMake (3.28+), and Ninja.
+- Supported compilers (configure fails otherwise):
+  - MSVC 19.52 or newer (Visual Studio 18).
+  - clang-cl 22 or newer. The clang-cl shipped with Visual Studio is the tested one; a
+    standalone LLVM install of the same or newer major version should work but is not tested.
+- Target platform: Windows x64 only.
+
+The engine is compiled as exactly C++23 (`/std:c++23` on MSVC, `-std=c++23` on clang-cl).
+`src/language_standard.cpp` fails the build if any other language mode is used.
 - [vcpkg](https://github.com/microsoft/vcpkg) cloned locally, with the `VCPKG_ROOT`
   environment variable pointing at it. Dependencies are declared in `vcpkg.json` and installed
   automatically during configure.

@@ -1,4 +1,5 @@
 add_library(real_engine STATIC
+    language_standard.cpp
     version.cpp)
 
 add_library(real::engine ALIAS real_engine)
