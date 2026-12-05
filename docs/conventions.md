@@ -18,10 +18,32 @@ enforced by those checks where possible and by code review otherwise.
 
 ## Errors
 
-See [ADR-0001](adr/0001-std-expected-for-recoverable-errors.md).
+See [ADR-0001](adr/0001-std-expected-for-recoverable-errors.md) and
+[ADR-0004](adr/0004-subsystem-error-enums.md).
 
 - **Recoverable failures** (missing file, unsupported format, device unavailable) are returned as
-  `std::expected<T, E>`. The error type `E` is chosen when the first fallible API is written.
+  `std::expected<T, E>`, where `E` is the subsystem's own error type.
+- Each subsystem declares `enum class Error` in its namespace, with
+  `[[nodiscard]] std::string_view toString(Error) noexcept` next to it. It becomes a struct with
+  a code and detail only when a caller needs detail the enum cannot carry.
+- A subsystem returns only its own error type. When a call into another subsystem fails, map
+  that error to one of your own instead of passing it on. Hold the other subsystem's error inside
+  yours only when a caller needs that cause, and say why next to the type.
+- The pattern, from `real/io/file.hpp`, and a caller in another subsystem:
+
+  ```cpp
+  [[nodiscard]] std::expected<std::vector<std::byte>, io::Error>
+  readFile(const std::filesystem::path& path);
+
+  std::expected<Shader, asset::Error> loadShader(const std::filesystem::path& path) {
+      return io::readFile(path)
+          .transform_error([](io::Error error) {
+              return error == io::Error::NotFound ? asset::Error::SourceMissing
+                                                  : asset::Error::SourceUnreadable;
+          })
+          .and_then(parseShader);
+  }
+  ```
 - **Programmer errors** (broken preconditions, violated invariants) are not reported as errors;
   they are caught with `REAL_ASSERT(condition)` or `REAL_ASSERT(condition, "message")` from
   `real/assert.hpp`, and code that must never run is marked `REAL_UNREACHABLE()`. See
@@ -32,6 +54,10 @@ See [ADR-0001](adr/0001-std-expected-for-recoverable-errors.md).
 - Engine APIs do not deliberately let exceptions escape. Where a standard library call has a
   non-throwing overload (for example the `std::error_code` overloads in `std::filesystem`), use it
   and convert the failure to `std::expected`.
+- Where a library reports a recoverable failure only by throwing (a parser on malformed input,
+  for example), catch that specific exception type at the call site and convert it to
+  `std::expected` there. Never write `catch (...)`, and never let such an exception travel past
+  the call that threw it.
 - `std::bad_alloc` and other unexpected exceptions are treated as fatal and are not caught.
   Exception support is not disabled, because the standard library and third-party code rely on it.
 

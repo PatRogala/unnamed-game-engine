@@ -5,6 +5,13 @@ in a specific sense.
 
 ## Language
 
+### Structure
+
+**Subsystem**:
+A self-contained area of the engine with its own namespace and directory under `real`, such as
+io or platform. A subsystem owns its error type and its log category.
+_Avoid_: Module (it means something else in C++20), component, layer
+
 ### Errors
 
 **Recoverable failure**:
@@ -16,6 +23,12 @@ _Avoid_: Error (on its own), exception
 A bug in the calling or the called code, such as a broken precondition or a violated invariant.
 It is never handled at runtime; it is fixed in the code.
 _Avoid_: Logic error, fatal error
+
+**Subsystem error**:
+The kind of recoverable failure a subsystem reports to its callers, described in that
+subsystem's own terms. When a failure passes from one subsystem up to another, the higher one
+restates it in its own terms instead of passing the lower one's along.
+_Avoid_: Error code, status
 
 **Assertion**:
 A check for a programmer error that runs only in builds with assertions enabled. A failed

@@ -1,6 +1,6 @@
 # ADR-0001: `std::expected` for recoverable errors
 
-- Status: Accepted
+- Status: Accepted, amended by [ADR-0004](0004-subsystem-error-enums.md) (error type)
 - Date: 2026-12-05
 
 ## Context
