@@ -1,0 +1,43 @@
+#ifndef REAL_PLATFORM_WINDOW_HPP
+#define REAL_PLATFORM_WINDOW_HPP
+
+#include <glm/vec2.hpp>
+
+#include <memory>
+#include <string>
+
+// Declared, not included, so that code using a window needs neither SDL's headers nor its
+// library.
+struct SDL_Window;
+
+namespace real::platform {
+
+struct WindowDesc {
+    std::string title;
+    glm::ivec2 windowSize{1280, 720};
+    bool resizable = true;
+};
+
+// An operating-system window. Created by Platform::createWindow(); only one can exist at a
+// time, and it must be destroyed before the platform.
+class Window {
+  public:
+    // See CONTEXT.md for the difference between window size and pixel size.
+    [[nodiscard]] glm::ivec2 windowSize() const;
+    [[nodiscard]] glm::ivec2 pixelSize() const;
+
+  private:
+    friend class Platform;
+
+    struct Deleter {
+        void operator()(SDL_Window* window) const noexcept;
+    };
+
+    explicit Window(SDL_Window* window) noexcept;
+
+    std::unique_ptr<SDL_Window, Deleter> m_window;
+};
+
+} // namespace real::platform
+
+#endif // REAL_PLATFORM_WINDOW_HPP
