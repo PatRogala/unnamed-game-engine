@@ -1,0 +1,17 @@
+#include "real/platform/error.hpp"
+
+#include "real/assert.hpp"
+
+namespace real::platform {
+
+std::string_view toString(Error error) noexcept {
+    switch (error) {
+    case Error::InitFailed:
+        return "init failed";
+    case Error::WindowCreationFailed:
+        return "window creation failed";
+    }
+    REAL_UNREACHABLE();
+}
+
+} // namespace real::platform

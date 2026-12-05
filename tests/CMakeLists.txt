@@ -1,5 +1,5 @@
 find_package(Catch2 3 CONFIG REQUIRED)
-find_package(glm CONFIG REQUIRED)
+find_package(SDL3 CONFIG REQUIRED)
 include(Catch)
 
 add_executable(real_engine_tests
@@ -8,13 +8,16 @@ add_executable(real_engine_tests
     log_tests.cpp
     math_conventions_tests.cpp
     math_tests.cpp
+    platform_input_state_tests.cpp
+    platform_tests.cpp
     version_tests.cpp)
 
-# glm::glm is listed here because real::engine links it PRIVATE (see src/CMakeLists.txt).
+# SDL3::SDL3 is listed here because real::engine links it PRIVATE (see src/CMakeLists.txt). Only
+# the platform tests use it, to choose SDL's offscreen video driver and to inject events.
 target_link_libraries(real_engine_tests
     PRIVATE
         real::engine
-        glm::glm
+        SDL3::SDL3
         Catch2::Catch2WithMain)
 
 target_compile_definitions(real_engine_tests

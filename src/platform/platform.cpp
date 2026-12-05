@@ -1,0 +1,184 @@
+#include "real/platform/platform.hpp"
+
+#include "real/assert.hpp"
+#include "real/log.hpp"
+#include "real/platform/key.hpp"
+
+#include <SDL3/SDL.h>
+
+#include <cstddef>
+#include <utility>
+
+namespace real::platform {
+namespace {
+
+// Key's values are USB HID usage IDs, and so are SDL's scancodes, which makes translating one
+// into the other a cast. These checks make sure every named key agrees.
+static_assert(std::to_underlying(Key::A) == SDL_SCANCODE_A);
+static_assert(std::to_underlying(Key::Z) == SDL_SCANCODE_Z);
+static_assert(std::to_underlying(Key::Digit1) == SDL_SCANCODE_1);
+static_assert(std::to_underlying(Key::Digit9) == SDL_SCANCODE_9);
+static_assert(std::to_underlying(Key::Digit0) == SDL_SCANCODE_0);
+static_assert(std::to_underlying(Key::Enter) == SDL_SCANCODE_RETURN);
+static_assert(std::to_underlying(Key::Escape) == SDL_SCANCODE_ESCAPE);
+static_assert(std::to_underlying(Key::Backspace) == SDL_SCANCODE_BACKSPACE);
+static_assert(std::to_underlying(Key::Tab) == SDL_SCANCODE_TAB);
+static_assert(std::to_underlying(Key::Space) == SDL_SCANCODE_SPACE);
+static_assert(std::to_underlying(Key::F1) == SDL_SCANCODE_F1);
+static_assert(std::to_underlying(Key::F12) == SDL_SCANCODE_F12);
+static_assert(std::to_underlying(Key::Right) == SDL_SCANCODE_RIGHT);
+static_assert(std::to_underlying(Key::Left) == SDL_SCANCODE_LEFT);
+static_assert(std::to_underlying(Key::Down) == SDL_SCANCODE_DOWN);
+static_assert(std::to_underlying(Key::Up) == SDL_SCANCODE_UP);
+static_assert(std::to_underlying(Key::LeftCtrl) == SDL_SCANCODE_LCTRL);
+static_assert(std::to_underlying(Key::LeftShift) == SDL_SCANCODE_LSHIFT);
+static_assert(std::to_underlying(Key::LeftAlt) == SDL_SCANCODE_LALT);
+static_assert(std::to_underlying(Key::RightCtrl) == SDL_SCANCODE_RCTRL);
+static_assert(std::to_underlying(Key::RightShift) == SDL_SCANCODE_RSHIFT);
+static_assert(std::to_underlying(Key::RightAlt) == SDL_SCANCODE_RALT);
+// The letters, digits, and function keys are contiguous in both, so checking each range's ends
+// covers the keys between them.
+static_assert(SDL_SCANCODE_Z - SDL_SCANCODE_A == 25);
+static_assert(SDL_SCANCODE_0 - SDL_SCANCODE_1 == 9);
+static_assert(SDL_SCANCODE_F12 - SDL_SCANCODE_F1 == 11);
+static_assert(kKeyCount == static_cast<std::size_t>(SDL_SCANCODE_COUNT));
+
+static_assert(std::to_underlying(MouseButton::Left) == SDL_BUTTON_LEFT);
+static_assert(std::to_underlying(MouseButton::Middle) == SDL_BUTTON_MIDDLE);
+static_assert(std::to_underlying(MouseButton::Right) == SDL_BUTTON_RIGHT);
+static_assert(std::to_underlying(MouseButton::X1) == SDL_BUTTON_X1);
+static_assert(std::to_underlying(MouseButton::X2) == SDL_BUTTON_X2);
+static_assert(kMouseButtonCount == static_cast<std::size_t>(SDL_BUTTON_X2) + 1);
+
+// Used only by assertions, so it is unused when they are off.
+[[maybe_unused]] std::size_t openWindowCount() {
+    int count = 0;
+    SDL_Window** windows = SDL_GetWindows(&count);
+    SDL_free(static_cast<void*>(windows));
+    return static_cast<std::size_t>(count);
+}
+
+void applyKeyboardEvent(InputState& input, const SDL_KeyboardEvent& event) {
+    // SDL reports scancodes it cannot place as SDL_SCANCODE_UNKNOWN (0), which is below
+    // kKeyCount and is never queried.
+    const int scancode = event.scancode;
+    if (event.repeat || scancode < 0 || std::cmp_greater_equal(scancode, kKeyCount)) {
+        return;
+    }
+    const auto key = static_cast<Key>(event.scancode);
+    if (event.down) {
+        input.keyDown(key);
+    } else {
+        input.keyUp(key);
+    }
+}
+
+void applyMouseButtonEvent(InputState& input, const SDL_MouseButtonEvent& event) {
+    if (event.button == 0 || event.button >= kMouseButtonCount) {
+        return;
+    }
+    const auto button = static_cast<MouseButton>(event.button);
+    if (event.down) {
+        input.mouseButtonDown(button);
+    } else {
+        input.mouseButtonUp(button);
+    }
+}
+
+void applyWheelEvent(InputState& input, const SDL_MouseWheelEvent& event) {
+    // With "natural scrolling" turned on, the operating system reports the wheel reversed;
+    // undo that so positive always means away from the user.
+    const float sign = event.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.0F : 1.0F;
+    input.wheelMoved(event.y * sign);
+}
+
+} // namespace
+
+Platform::Platform() noexcept : m_ownsSdl(true) {}
+
+Platform::Platform(Platform&& other) noexcept
+    : m_input(other.m_input), m_ownsSdl(std::exchange(other.m_ownsSdl, false)) {}
+
+Platform::~Platform() {
+    if (!m_ownsSdl) {
+        return;
+    }
+    REAL_ASSERT(openWindowCount() == 0, "destroy every window before the platform");
+    SDL_Quit();
+}
+
+std::expected<Platform, Error> Platform::create() {
+    REAL_ASSERT(SDL_WasInit(SDL_INIT_VIDEO) == 0, "only one platform can exist at a time");
+
+    // SDL's own main() is not used: on Windows SDL only offers it, and SDL_Init works without
+    // it, so the engine does not include SDL_main.h.
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        REAL_LOG_ERROR(Platform, "SDL_Init failed: {}", SDL_GetError());
+        return std::unexpected(Error::InitFailed);
+    }
+    REAL_LOG_INFO(Platform, "SDL {}.{}.{}, video driver {}", SDL_MAJOR_VERSION, SDL_MINOR_VERSION,
+                  SDL_MICRO_VERSION, SDL_GetCurrentVideoDriver());
+    return Platform{};
+}
+
+// Not const: creating a window changes SDL's process-wide state, which this object owns, even
+// though none of its members change.
+// NOLINTNEXTLINE(readability-make-member-function-const)
+std::expected<Window, Error> Platform::createWindow(const WindowDesc& desc) {
+    REAL_ASSERT(m_ownsSdl, "createWindow on a moved-from platform");
+    REAL_ASSERT(openWindowCount() == 0, "only one window can exist at a time");
+
+    // High pixel density gives the window its true pixel count on scaled displays, rather than
+    // a smaller image the operating system stretches.
+    SDL_WindowFlags flags = SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    if (desc.resizable) {
+        flags |= SDL_WINDOW_RESIZABLE;
+    }
+    SDL_Window* window =
+        SDL_CreateWindow(desc.title.c_str(), desc.windowSize.x, desc.windowSize.y, flags);
+    if (window == nullptr) {
+        REAL_LOG_ERROR(Platform, "SDL_CreateWindow failed: {}", SDL_GetError());
+        return std::unexpected(Error::WindowCreationFailed);
+    }
+    return Window{window};
+}
+
+std::vector<Event> Platform::pollEvents() {
+    REAL_ASSERT(m_ownsSdl, "pollEvents on a moved-from platform");
+    m_input.beginFrame();
+
+    std::vector<Event> events;
+    SDL_Event event{};
+    while (SDL_PollEvent(&event)) {
+        switch (event.type) {
+        case SDL_EVENT_QUIT:
+            // Closing the only window also arrives as SDL_EVENT_QUIT, so window close requests
+            // need no handling of their own while there is one window.
+            events.emplace_back(QuitRequested{});
+            break;
+        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+            events.emplace_back(WindowResized{{event.window.data1, event.window.data2}});
+            break;
+        case SDL_EVENT_KEY_DOWN:
+        case SDL_EVENT_KEY_UP:
+            applyKeyboardEvent(m_input, event.key);
+            break;
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        case SDL_EVENT_MOUSE_BUTTON_UP:
+            applyMouseButtonEvent(m_input, event.button);
+            break;
+        case SDL_EVENT_MOUSE_MOTION:
+            m_input.mouseMoved({event.motion.x, event.motion.y},
+                               {event.motion.xrel, event.motion.yrel});
+            break;
+        case SDL_EVENT_MOUSE_WHEEL:
+            applyWheelEvent(m_input, event.wheel);
+            break;
+        default:
+            break;
+        }
+    }
+    return events;
+}
+
+} // namespace real::platform

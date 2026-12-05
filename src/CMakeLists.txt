@@ -1,4 +1,5 @@
 find_package(glm CONFIG REQUIRED)
+find_package(SDL3 CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
 
 add_library(real_engine STATIC
@@ -7,6 +8,10 @@ add_library(real_engine STATIC
     io/file.cpp
     language_standard.cpp
     log.cpp
+    platform/error.cpp
+    platform/input_state.cpp
+    platform/platform.cpp
+    platform/window.cpp
     version.cpp)
 
 add_library(real::engine ALIAS real_engine)
@@ -23,11 +28,16 @@ target_link_libraries(real_engine
     PUBLIC
         spdlog::spdlog)
 
-# PRIVATE while no public header uses a GLM type; it becomes PUBLIC in the change
-# that adds the first one. See docs/adr/0005-glm-for-math.md.
+# PUBLIC because the platform headers use GLM vectors for sizes and positions.
+target_link_libraries(real_engine
+    PUBLIC
+        glm::glm)
+
+# PRIVATE because SDL appears only in the platform subsystem's implementation; its public
+# headers neither include SDL nor use its types. See docs/adr/0009-platform-api-shape.md.
 target_link_libraries(real_engine
     PRIVATE
-        glm::glm)
+        SDL3::SDL3)
 
 # PUBLIC so that every translation unit that includes GLM alongside the engine sees
 # the same GLM configuration. XYZW_ONLY declares vector components as plain members

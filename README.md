@@ -36,6 +36,11 @@ Engine dependencies:
 - [GLM](https://github.com/g-truc/glm): vector, matrix, and quaternion types (see
   [ADR-0005](docs/adr/0005-glm-for-math.md)), configured for the engine's
   [math conventions](docs/math-conventions.md).
+- [SDL3](https://github.com/libsdl-org/SDL): windows, operating-system events, and keyboard and
+  mouse input, used only inside the `platform` subsystem (see
+  [ADR-0008](docs/adr/0008-sdl3-for-windowing-and-input.md) and
+  [ADR-0009](docs/adr/0009-platform-api-shape.md)). It is linked as `SDL3.dll`, which vcpkg copies
+  next to each executable after it is built.
 
 Test-only dependencies (Catch2) live in the manifest's `tests` feature, which is installed only
 when `REAL_BUILD_TESTS` is `ON`.
@@ -92,6 +97,7 @@ Build output goes to `build/<preset>/`.
 | Option                    | Default | Effect                                                       |
 |---------------------------|---------|--------------------------------------------------------------|
 | `REAL_BUILD_TESTS`        | `ON`¹   | Build the Catch2 unit tests and install their dependencies.  |
+| `REAL_BUILD_EXAMPLES`     | `ON`¹   | Build the example applications in `examples/`.               |
 | `REAL_WARNINGS_AS_ERRORS` | `ON`¹   | Fail the build on compiler warnings in project targets.      |
 | `REAL_ENABLE_CLANG_TIDY`  | `OFF`   | Run clang-tidy while compiling project targets.              |
 | `REAL_ENABLE_ASSERTS`     | `ON`²   | Enable `REAL_ASSERT` checks (see `include/real/assert.hpp`). |
@@ -114,6 +120,22 @@ Third-party headers do not produce warnings: include directories of vcpkg packag
 external includes (`/external:I` with `/external:W0` on MSVC, `-imsvc` on clang-cl). Third-party
 code added as source (FetchContent, `add_subdirectory`) must be declared `SYSTEM` to get the same
 treatment.
+
+## Running the demo
+
+`examples/window_demo` opens a window and logs keyboard, mouse, and resize input under the
+`platform` log category. It draws nothing yet. After building a preset:
+
+```powershell
+.\build\msvc-debug\examples\window_demo\real_window_demo.exe
+```
+
+Press WASD, Space, Left Shift, or the arrow keys, click, scroll, or resize the window to see the
+input logged. Escape or closing the window quits. Without a renderer nothing paces the loop, so it
+keeps one CPU core busy while it runs.
+
+The platform tests run on SDL's offscreen video driver, so they need no display and also run in
+CI.
 
 ## Layout
 

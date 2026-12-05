@@ -62,6 +62,43 @@ Clip space after the division by w: the visible volume becomes a fixed box whose
 the engine chooses.
 _Avoid_: Screen space (which means pixels)
 
+### Platform and input
+
+**Platform**:
+The engine's single, process-wide connection to the operating system's windowing and input. It
+exists before any window is created and outlives every window.
+_Avoid_: Context, system, runtime, app
+
+**Frame**:
+One pass of the main loop. Each frame begins by collecting everything the operating system
+reported since the previous frame.
+_Avoid_: Tick, update, step
+
+**Key**:
+A physical key, identified by its position on the keyboard rather than the character the
+keyboard layout prints on it. The key above S is the same key on QWERTY and AZERTY layouts.
+_Avoid_: Keycode, character, button (for keyboard keys)
+
+**Held**:
+A key or mouse button that is down at the start of the current frame.
+_Avoid_: Down, pressed (for this meaning)
+
+**Pressed**:
+A key or mouse button that went down since the previous frame began. It is pressed for exactly
+one frame, even if it is still held afterwards.
+_Avoid_: Down, triggered, just pressed
+
+**Released**:
+A key or mouse button that went up since the previous frame began. Like pressed, it lasts
+exactly one frame. A key tapped quickly enough to go down and up between two frames is both
+pressed and released in the next frame, without being held.
+_Avoid_: Up, just released
+
+**Quit request**:
+A request from the user or the operating system to end the application, such as closing the
+window. The platform reports it; the application decides whether to stop.
+_Avoid_: Close event, exit
+
 ### Rendering
 
 **Renderer**:
