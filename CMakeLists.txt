@@ -17,6 +17,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(REAL_BUILD_TESTS "Build the engine's unit tests" ${PROJECT_IS_TOP_LEVEL})
 option(REAL_BUILD_EXAMPLES "Build the example applications" ${PROJECT_IS_TOP_LEVEL})
+option(REAL_BUILD_APPS "Build the applications in apps/" ${PROJECT_IS_TOP_LEVEL})
 option(REAL_WARNINGS_AS_ERRORS "Treat compiler warnings in project targets as errors" ${PROJECT_IS_TOP_LEVEL})
 
 # Engine assertions follow their own switch rather than NDEBUG, so they can also be
@@ -37,6 +38,11 @@ add_subdirectory(src)
 
 if(REAL_BUILD_EXAMPLES)
     add_subdirectory(examples)
+endif()
+
+# Before tests/, which adds a smoke test for each application that is built.
+if(REAL_BUILD_APPS)
+    add_subdirectory(apps)
 endif()
 
 if(REAL_BUILD_TESTS)

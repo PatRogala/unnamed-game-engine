@@ -70,7 +70,8 @@ See [ADR-0003](adr/0003-spdlog-for-logging.md).
   registry or default logger.
 - Every message names a log category from `real::log::Category`. When a new subsystem logs, add a
   category for it (the enum in `real/log.hpp` and its name in `src/log.cpp`) rather than borrowing
-  another subsystem's.
+  another subsystem's. The one category that is not a subsystem is `Application`, for the
+  application built on the engine.
 - Logging is not error handling. A recoverable failure is still returned as `std::expected`; the
   caller decides whether it is worth logging. A programmer error is still an assertion.
 - A log call evaluates its arguments even when its level is filtered out, so keep expensive work

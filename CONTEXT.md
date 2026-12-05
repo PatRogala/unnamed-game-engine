@@ -64,6 +64,11 @@ _Avoid_: Screen space (which means pixels)
 
 ### Platform and input
 
+**Application**:
+The program built on the engine. It owns the main loop, creates the platform and its window, and
+alone decides when to stop.
+_Avoid_: Game (it may not be one), app, client
+
 **Platform**:
 The engine's single, process-wide connection to the operating system's windowing and input. It
 exists before any window is created and outlives every window.
