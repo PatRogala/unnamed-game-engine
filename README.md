@@ -9,8 +9,8 @@ A custom 3D game engine written in C++23. See `CLAUDE.md` for project convention
   These provide MSVC, clang-cl, CMake (3.28+), and Ninja.
 - Supported compilers (configure fails otherwise):
   - MSVC 19.52 or newer (Visual Studio 18).
-  - clang-cl 22 or newer. The clang-cl shipped with Visual Studio is the tested one; a
-    standalone LLVM install of the same or newer major version should work but is not tested.
+  - clang-cl 22 or newer. The clang-cl shipped with Visual Studio is tested locally; CI's
+    clang-tidy job builds with a standalone LLVM 22 install.
 - Target platform: Windows x64 only.
 - [vcpkg](https://github.com/microsoft/vcpkg), with the `VCPKG_ROOT` environment variable
   pointing at it. Either a local clone or the copy bundled with Visual Studio works; note that
@@ -49,7 +49,8 @@ cmake --build --preset msvc-debug
 ctest --preset msvc-debug
 ```
 
-Available presets: `msvc-debug`, `msvc-release`, `clang-cl-debug`, `clang-cl-release`.
+Available presets: `msvc-debug`, `msvc-release`, `clang-cl-debug`, `clang-cl-release`, and
+`clang-cl-tidy` (see [Static analysis](#static-analysis)).
 Build output goes to `build/<preset>/`.
 
 ### Options
@@ -58,6 +59,7 @@ Build output goes to `build/<preset>/`.
 |---------------------------|---------|-------------------------------------------------------------|
 | `REAL_BUILD_TESTS`        | `ON`¹   | Build the Catch2 unit tests and install their dependencies. |
 | `REAL_WARNINGS_AS_ERRORS` | `ON`¹   | Fail the build on compiler warnings in project targets.     |
+| `REAL_ENABLE_CLANG_TIDY`  | `OFF`   | Run clang-tidy while compiling project targets.             |
 
 ¹ `OFF` when real-engine is added to another project with `add_subdirectory` or FetchContent.
 
@@ -89,10 +91,54 @@ treatment.
 
 ## Code style
 
-Formatting follows `.clang-format`; static analysis follows `.clang-tidy`. Both tools ship with
-Visual Studio's Clang component:
+Formatting follows `.clang-format`; static analysis follows `.clang-tidy`. Both run locally
+through CMake and in CI (`.github/workflows/code-quality.yml`) on every pull request and push to
+`main`.
+
+### Tool version
+
+clang-format and clang-tidy must be **LLVM 22.x**, the same major version as the minimum
+clang-cl. Other major versions format code differently and run different checks, so CMake skips
+them while searching and keeps looking. The tools bundled with Visual Studio 18's
+**C++ Clang tools for Windows** component qualify and are found automatically in the developer
+shell. To use a specific executable, pass `-DCLANG_FORMAT_EXE=<path>` or
+`-DCLANG_TIDY_EXE=<path>` at configure time. CI pins 22.1.8.
+
+### Formatting
+
+Any configured preset provides two targets, which cover every C++ file (`*.hpp`, `*.cpp`)
+that git does not ignore:
 
 ```powershell
-clang-format -i include/real/*.hpp src/*.cpp tests/*.cpp
-clang-tidy -p build/clang-cl-debug src/*.cpp tests/*.cpp
+cmake --build --preset msvc-debug --target format        # rewrite files in place
+cmake --build --preset msvc-debug --target format-check  # fail if any file needs formatting
 ```
+
+If git or clang-format 22 is missing, configure prints why and leaves the targets out; the rest
+of the build is unaffected. The targets exist only when real-engine is the top-level project.
+
+### Static analysis
+
+The `clang-cl-tidy` preset is a clang-cl Debug build that runs clang-tidy on every project
+source file as it compiles (`REAL_ENABLE_CLANG_TIDY=ON`). Third-party code is not analyzed.
+
+```powershell
+cmake --preset clang-cl-tidy
+cmake --build --preset clang-cl-tidy
+```
+
+Every finding is an error, like compiler warnings. When a finding is wrong for a specific line,
+suppress only that check and say why:
+
+```cpp
+some_statement(); // NOLINT(<check-name>): why this finding does not apply here
+```
+
+Configure fails if clang-tidy 22 is not found, because the preset has no other purpose.
+
+### CI
+
+Both jobs run on the `windows-2025-vs2026` runner (Visual Studio 18, MSVC 19.52). Its bundled
+LLVM is older than 22, so the jobs install the tools themselves: clang-format from PyPI, and the
+full LLVM 22 toolchain from Chocolatey for the clang-tidy job, which compiles with that
+standalone clang-cl. When the runner image ships LLVM 22, these installs can go.

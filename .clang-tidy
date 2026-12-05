@@ -13,8 +13,13 @@ Checks: >
   readability-*,
   -readability-magic-numbers,
   -readability-identifier-length
-WarningsAsErrors: ''
-HeaderFilterRegex: '(include|src|tests)/.*'
+# Every enabled check fails the build; silence a single finding with
+# NOLINT(<check>) and a comment explaining why.
+WarningsAsErrors: '*'
+# Matched against absolute paths, so the directory names must be whole path
+# components. vcpkg also installs headers under an include/ directory.
+HeaderFilterRegex: '.*[\\/](include|src|tests)[\\/].*'
+ExcludeHeaderFilterRegex: '.*[\\/]vcpkg_installed[\\/].*'
 FormatStyle: file
 CheckOptions:
   - { key: readability-identifier-naming.NamespaceCase,          value: lower_case }
