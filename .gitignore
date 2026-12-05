@@ -1,0 +1,21 @@
+# Build output
+/build/
+/out/
+
+# vcpkg manifest-mode install tree (when configured outside build/)
+/vcpkg_installed/
+
+# Per-developer CMake presets
+CMakeUserPresets.json
+
+# IDEs
+/.vs/
+/.vscode/
+/.idea/
+*.user
+
+# clangd
+/.cache/
+
+# Claude Code per-user settings
+/.claude/settings.local.json

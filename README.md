@@ -1,0 +1,63 @@
+# real-engine
+
+A custom 3D game engine written in C++23. See `CLAUDE.md` for project conventions.
+
+## Prerequisites
+
+- Visual Studio 2022 or newer (or Build Tools) with the **Desktop development with C++**
+  workload, including **C++ Clang tools for Windows** for the clang-cl presets.
+  These provide MSVC, clang-cl, CMake (3.28+), and Ninja.
+- [vcpkg](https://github.com/microsoft/vcpkg) cloned locally, with the `VCPKG_ROOT`
+  environment variable pointing at it. Dependencies are declared in `vcpkg.json` and installed
+  automatically during configure.
+
+## Building
+
+The compilers and Ninja are only on `PATH` inside a Visual Studio developer environment, so run
+these commands from **Developer PowerShell for VS** (Start menu), or load it into an existing
+PowerShell session:
+
+```powershell
+& "C:\Program Files\Microsoft Visual Studio\18\Community\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64
+```
+
+Then configure, build, and test with a preset:
+
+```powershell
+cmake --preset msvc-debug
+cmake --build --preset msvc-debug
+ctest --preset msvc-debug
+```
+
+Available presets: `msvc-debug`, `msvc-release`, `clang-cl-debug`, `clang-cl-release`.
+Build output goes to `build/<preset>/`.
+
+### Options
+
+| Option                    | Default | Effect                                |
+|---------------------------|---------|---------------------------------------|
+| `REAL_BUILD_TESTS`        | `ON`    | Build the Catch2 unit tests.          |
+| `REAL_WARNINGS_AS_ERRORS` | `OFF`   | Fail the build on compiler warnings.  |
+
+Pass options at configure time, for example `cmake --preset msvc-debug -DREAL_WARNINGS_AS_ERRORS=ON`.
+
+## Layout
+
+| Path        | Contents                                              |
+|-------------|-------------------------------------------------------|
+| `include/`  | Public engine headers, under `include/real/`.         |
+| `src/`      | Engine implementation (`real_engine` static library). |
+| `tests/`    | Catch2 unit tests.                                    |
+| `cmake/`    | CMake helper modules (e.g. warning policy).           |
+| `assets/`   | Runtime assets.                                       |
+| `examples/` | Sample applications using the engine.                 |
+
+## Code style
+
+Formatting follows `.clang-format`; static analysis follows `.clang-tidy`. Both tools ship with
+Visual Studio's Clang component:
+
+```powershell
+clang-format -i include/real/*.hpp src/*.cpp tests/*.cpp
+clang-tidy -p build/clang-cl-debug src/*.cpp tests/*.cpp
+```
