@@ -32,6 +32,8 @@ Engine dependencies:
 
 - [spdlog](https://github.com/gabime/spdlog): logging (see [Logging](#logging)), built with
   `std::format` instead of the fmt library.
+- [GLM](https://github.com/g-truc/glm): vector, matrix, and quaternion types, with GLM's default
+  configuration for now (see [ADR-0005](docs/adr/0005-glm-for-math.md)).
 
 Test-only dependencies (Catch2) live in the manifest's `tests` feature, which is installed only
 when `REAL_BUILD_TESTS` is `ON`.

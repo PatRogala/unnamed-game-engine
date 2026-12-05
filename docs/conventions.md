@@ -76,6 +76,20 @@ See [ADR-0003](adr/0003-spdlog-for-logging.md).
 - A log call evaluates its arguments even when its level is filtered out, so keep expensive work
   out of trace and debug messages in hot code.
 
+## Math
+
+See [ADR-0005](adr/0005-glm-for-math.md).
+
+- Vectors, matrices, and quaternions are GLM's types, spelled directly: `glm::vec3`,
+  `glm::mat4`, `glm::quat`. The engine defines no aliases for them.
+- Use only GLM's stable headers (`glm/*.hpp`, `glm/ext/*`, `glm/gtc/*`). `GLM_ENABLE_EXPERIMENTAL`
+  is not defined, so `glm/gtx/*` does not compile.
+- Vector components are `x`, `y`, `z`, `w`, also for colors: `GLM_FORCE_XYZW_ONLY` removes the
+  `rgba` and `stpq` names.
+- GLM's configuration macros (`GLM_FORCE_*`) are set only as compile definitions of
+  `real::engine` in CMake, never with `#define` in a header, so every translation unit sees the
+  same values.
+
 ## Function annotations
 
 - `[[nodiscard]]` on functions whose result is a bug to ignore, which includes every function
@@ -115,7 +129,8 @@ No raw owning pointers, `gsl::not_null`, or custom smart pointers.
 
 These are left for the work that needs them:
 
-- Math types (GLM aliases), coordinate system, and angle units: part of the math conventions that
-  must be documented and tested before graphics integration.
+- Coordinate-system handedness, projection depth range, and angle units: part of the math
+  conventions that must be documented and tested before graphics integration. Until then GLM's
+  defaults apply (see [ADR-0005](adr/0005-glm-for-math.md)).
 - Strongly typed IDs and resource handles: when a resource system needs them.
 - Time representation: when the engine has a main loop.

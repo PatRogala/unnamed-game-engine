@@ -1,15 +1,19 @@
 find_package(Catch2 3 CONFIG REQUIRED)
+find_package(glm CONFIG REQUIRED)
 include(Catch)
 
 add_executable(real_engine_tests
     assert_tests.cpp
     io_file_tests.cpp
     log_tests.cpp
+    math_tests.cpp
     version_tests.cpp)
 
+# glm::glm is listed here because real::engine links it PRIVATE (see src/CMakeLists.txt).
 target_link_libraries(real_engine_tests
     PRIVATE
         real::engine
+        glm::glm
         Catch2::Catch2WithMain)
 
 target_compile_definitions(real_engine_tests
