@@ -55,13 +55,16 @@ Build output goes to `build/<preset>/`.
 
 ### Options
 
-| Option                    | Default | Effect                                                      |
-|---------------------------|---------|-------------------------------------------------------------|
-| `REAL_BUILD_TESTS`        | `ON`¹   | Build the Catch2 unit tests and install their dependencies. |
-| `REAL_WARNINGS_AS_ERRORS` | `ON`¹   | Fail the build on compiler warnings in project targets.     |
-| `REAL_ENABLE_CLANG_TIDY`  | `OFF`   | Run clang-tidy while compiling project targets.             |
+| Option                    | Default | Effect                                                       |
+|---------------------------|---------|--------------------------------------------------------------|
+| `REAL_BUILD_TESTS`        | `ON`¹   | Build the Catch2 unit tests and install their dependencies.  |
+| `REAL_WARNINGS_AS_ERRORS` | `ON`¹   | Fail the build on compiler warnings in project targets.      |
+| `REAL_ENABLE_CLANG_TIDY`  | `OFF`   | Run clang-tidy while compiling project targets.              |
+| `REAL_ENABLE_ASSERTS`     | `ON`²   | Enable `REAL_ASSERT` checks (see `include/real/assert.hpp`). |
 
 ¹ `OFF` when real-engine is added to another project with `add_subdirectory` or FetchContent.
+² `ON` in Debug builds, `OFF` otherwise. It is independent of `NDEBUG`, so it can also be turned
+on in an optimized build. `REAL_UNREACHABLE()` is fatal regardless of this option.
 
 Pass options at configure time, for example `cmake --preset msvc-debug -DREAL_WARNINGS_AS_ERRORS=OFF`.
 

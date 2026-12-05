@@ -23,7 +23,12 @@ See [ADR-0001](adr/0001-std-expected-for-recoverable-errors.md).
 - **Recoverable failures** (missing file, unsupported format, device unavailable) are returned as
   `std::expected<T, E>`. The error type `E` is chosen when the first fallible API is written.
 - **Programmer errors** (broken preconditions, violated invariants) are not reported as errors;
-  they are caught with `assert` from `<cassert>` until the engine has its own assertion macro.
+  they are caught with `REAL_ASSERT(condition)` or `REAL_ASSERT(condition, "message")` from
+  `real/assert.hpp`, and code that must never run is marked `REAL_UNREACHABLE()`. See
+  [ADR-0002](adr/0002-own-assertion-macro.md). Do not use `assert` from `<cassert>`.
+- A failed assertion always ends the program. Never use an assertion to handle a recoverable
+  failure, and never write code that relies on an assertion's condition having run: with
+  `REAL_ENABLE_ASSERTS` off, the condition is not evaluated.
 - Engine APIs do not deliberately let exceptions escape. Where a standard library call has a
   non-throwing overload (for example the `std::error_code` overloads in `std::filesystem`), use it
   and convert the failure to `std::expected`.
