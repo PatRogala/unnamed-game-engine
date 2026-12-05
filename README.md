@@ -12,12 +12,24 @@ A custom 3D game engine written in C++23. See `CLAUDE.md` for project convention
   - clang-cl 22 or newer. The clang-cl shipped with Visual Studio is the tested one; a
     standalone LLVM install of the same or newer major version should work but is not tested.
 - Target platform: Windows x64 only.
+- [vcpkg](https://github.com/microsoft/vcpkg), with the `VCPKG_ROOT` environment variable
+  pointing at it. Either a local clone or the copy bundled with Visual Studio works; note that
+  the Visual Studio developer shell sets `VCPKG_ROOT` to its bundled copy.
 
 The engine is compiled as exactly C++23 (`/std:c++23` on MSVC, `-std=c++23` on clang-cl).
 `src/language_standard.cpp` fails the build if any other language mode is used.
-- [vcpkg](https://github.com/microsoft/vcpkg) cloned locally, with the `VCPKG_ROOT`
-  environment variable pointing at it. Dependencies are declared in `vcpkg.json` and installed
-  automatically during configure.
+
+## Dependencies
+
+Third-party libraries are declared in `vcpkg.json` and installed automatically during configure
+(vcpkg manifest mode) into `build/<preset>/vcpkg_installed/`, for the `x64-windows` triplet.
+
+Versions are pinned by the manifest's `builtin-baseline`, a commit of the vcpkg registry, so
+every machine installs the same versions regardless of which vcpkg instance it uses. To move to
+newer versions, run `vcpkg x-update-baseline` in the repository root and commit the change.
+
+Test-only dependencies (Catch2) live in the manifest's `tests` feature, which is installed only
+when `REAL_BUILD_TESTS` is `ON`.
 
 ## Building
 
@@ -42,10 +54,10 @@ Build output goes to `build/<preset>/`.
 
 ### Options
 
-| Option                    | Default | Effect                                |
-|---------------------------|---------|---------------------------------------|
-| `REAL_BUILD_TESTS`        | `ON`¹   | Build the Catch2 unit tests.          |
-| `REAL_WARNINGS_AS_ERRORS` | `OFF`   | Fail the build on compiler warnings.  |
+| Option                    | Default | Effect                                                      |
+|---------------------------|---------|-------------------------------------------------------------|
+| `REAL_BUILD_TESTS`        | `ON`¹   | Build the Catch2 unit tests and install their dependencies. |
+| `REAL_WARNINGS_AS_ERRORS` | `OFF`   | Fail the build on compiler warnings.                        |
 
 ¹ `OFF` when real-engine is added to another project with `add_subdirectory` or FetchContent.
 

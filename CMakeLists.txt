@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 3.28)
 
+# The vcpkg toolchain installs manifest dependencies while project() runs, so the
+# test-only feature has to be selected here, before REAL_BUILD_TESTS is declared.
+if(NOT DEFINED REAL_BUILD_TESTS OR REAL_BUILD_TESTS)
+    list(APPEND VCPKG_MANIFEST_FEATURES tests)
+endif()
+
 project(real_engine
     VERSION 0.1.0
     DESCRIPTION "A custom 3D game engine"

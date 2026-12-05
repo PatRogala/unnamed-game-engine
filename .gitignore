@@ -2,9 +2,6 @@
 /build/
 /out/
 
-# vcpkg manifest-mode install tree (when configured outside build/)
-/vcpkg_installed/
-
 # Per-developer CMake presets
 CMakeUserPresets.json
 
