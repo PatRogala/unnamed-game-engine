@@ -11,7 +11,8 @@ A custom 3D game engine written in C++23. See `CLAUDE.md` for project convention
   - MSVC 19.52 or newer (Visual Studio 18).
   - clang-cl 22 or newer. The clang-cl shipped with Visual Studio is tested locally; CI's
     clang-tidy job builds with a standalone LLVM 22 install.
-- Target platform: Windows x64 only.
+- Target platform: Windows x64 only, with a DirectX 12 Ultimate GPU (see
+  [ADR-0007](docs/adr/0007-direct3d-12-on-windows.md)).
 - [vcpkg](https://github.com/microsoft/vcpkg), with the `VCPKG_ROOT` environment variable
   pointing at it. Either a local clone or the copy bundled with Visual Studio works; note that
   the Visual Studio developer shell sets `VCPKG_ROOT` to its bundled copy.

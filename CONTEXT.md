@@ -62,6 +62,29 @@ Clip space after the division by w: the visible volume becomes a fixed box whose
 the engine chooses.
 _Avoid_: Screen space (which means pixels)
 
+### Rendering
+
+**Renderer**:
+The owner of all GPU work for one window: it turns each frame the engine describes into an
+image on that window. There is one per window.
+_Avoid_: Graphics device, RHI, backend, render system
+
+**Window size**:
+A window's size as the operating system lays it out, in logical units that DPI scaling
+enlarges. Used for layout and mouse coordinates, never for rendering.
+_Avoid_: Resolution, screen size
+
+**Pixel size**:
+The number of pixels a window actually has. On a scaled display it is larger than the window
+size: a 1280×720 window at 200 % scaling is 2560×1440 pixels. The renderer only ever works in
+pixel size.
+_Avoid_: Resolution (on its own), framebuffer size, drawable size
+
+**Frame in flight**:
+A frame the CPU has finished recording that the GPU may still be executing. The number of frames
+in flight limits how far the CPU can run ahead of the GPU.
+_Avoid_: Buffered frame, queued frame
+
 ### Logging
 
 **Log category**:

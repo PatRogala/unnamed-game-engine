@@ -1,6 +1,6 @@
 # ADR-0006: Right-handed, +Y up, metres, radians, and a [0, 1] depth range
 
-- Status: Accepted
+- Status: Accepted; clip-space Y and reversed-Z settled by [ADR-0007](0007-direct3d-12-on-windows.md)
 - Date: 2026-12-05
 
 ## Context
@@ -29,7 +29,9 @@ clip-space Y direction and the framebuffer origin.
   `glm::lookAt`, …), which follow the configuration, never the explicit `RH_ZO`/`LH_NO`
   variants. The configuration in CMake is then the single source of truth.
 - Clip-space Y direction, reversed-Z, and CPU-to-GPU data layout are left to the graphics-API
-  decision.
+  decision. [ADR-0007](0007-direct3d-12-on-windows.md) chose Direct3D 12: no Y flip is needed,
+  and reversed-Z is adopted with the first depth buffer. Data layout is settled with the first
+  rendering code.
 
 GLM's fixed conventions (column vectors, column-major `m[column][row]` storage, quaternion
 constructor order) are documented in [`docs/math-conventions.md`](../math-conventions.md); they

@@ -91,17 +91,23 @@ live in one place, the CMake target. Do not call the explicit variants (`perspec
 `lookAtLH`, …): they ignore that configuration, and a future change to it would silently skip
 them.
 
-## Deferred to the graphics API
+## Graphics-API conventions
 
-These depend on the graphics API, which is not chosen yet. They are decided, documented here,
-and tested with the first rendering code:
+The graphics API is Direct3D 12 with HLSL shaders
+([ADR-0007](adr/0007-direct3d-12-on-windows.md)).
 
-- **Clip-space Y direction and framebuffer origin.** Vulkan's clip-space +y points down the
-  screen; Direct3D's points up. Whichever API is chosen, the flip is handled in one place (the
-  projection matrix or the viewport), not scattered through the code.
-- **Reversed-Z.** Mapping the near plane to depth 1 and the far plane to 0 gives a float depth
-  buffer much better precision at a distance. It is the intended direction, but it also changes
-  the depth test and the depth clear value, so the renderer decides it.
-- **CPU-to-GPU data layout.** Buffer layout rules (std140/std430 or HLSL packing), `vec3`
-  padding, and whether matrices are uploaded column-major depend on the shader language and
-  binding model.
+- **Clip-space Y direction and framebuffer origin.** Direct3D's clip-space +y points up the
+  screen, which is what GLM's projections produce, and the viewport transform maps it to a
+  framebuffer whose origin is the top-left pixel. No Y flip is needed in the projection matrix
+  or the viewport.
+- **Reversed-Z** is adopted: the near plane maps to depth 1 and the far plane to 0, which gives a
+  float depth buffer much better precision at a distance. It changes the projection matrix, the
+  depth test (`GREATER`), and the depth clear value (0). It is implemented, documented in the
+  summary above, and tested together with the first depth buffer; until then the summary
+  describes GLM's unreversed projection.
+
+Still to be decided, documented here, and tested with the first rendering code:
+
+- **CPU-to-GPU data layout.** HLSL constant-buffer packing (16-byte rows), `vec3` padding, and
+  matrix packing: whether shaders rely on DXC's default column-major packing, which matches
+  GLM's memory layout, and multiply as `mul(M, v)`.
