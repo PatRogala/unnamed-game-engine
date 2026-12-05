@@ -1,3 +1,4 @@
+find_package(glm CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
 
 add_library(real_engine STATIC
@@ -21,6 +22,19 @@ target_compile_features(real_engine PUBLIC cxx_std_23)
 target_link_libraries(real_engine
     PUBLIC
         spdlog::spdlog)
+
+# PRIVATE while no public header uses a GLM type; it becomes PUBLIC in the change
+# that adds the first one. See docs/adr/0005-glm-for-math.md.
+target_link_libraries(real_engine
+    PRIVATE
+        glm::glm)
+
+# PUBLIC so that every translation unit that includes GLM alongside the engine sees
+# the same GLM configuration. XYZW_ONLY declares vector components as plain members
+# instead of x/r/s unions. See docs/adr/0005-glm-for-math.md.
+target_compile_definitions(real_engine
+    PUBLIC
+        GLM_FORCE_XYZW_ONLY)
 
 # PUBLIC because the assertion macros expand in the code that uses them. Every
 # translation unit must see the same value: inline functions that assert would
