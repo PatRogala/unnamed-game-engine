@@ -3,6 +3,7 @@ include(Catch)
 
 add_executable(real_engine_tests
     assert_tests.cpp
+    io_file_tests.cpp
     log_tests.cpp
     version_tests.cpp)
 
