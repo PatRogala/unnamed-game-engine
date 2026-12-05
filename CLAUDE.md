@@ -54,6 +54,8 @@ concrete need.
     access better, not as a blanket rule.
 -   Keep public interfaces small and explicit.
 -   Use standard library facilities when they are sufficient.
+-   Follow the engine-wide type, error-handling, ownership, and layout
+    conventions in `docs/conventions.md`.
 
 ## Third-party dependencies
 

@@ -91,6 +91,10 @@ treatment.
 
 ## Code style
 
+Engine-wide C++ conventions (numeric types, error handling, ownership, file and namespace layout)
+are in [`docs/conventions.md`](docs/conventions.md); architectural decisions are recorded in
+[`docs/adr/`](docs/adr/).
+
 Formatting follows `.clang-format`; static analysis follows `.clang-tidy`. Both run locally
 through CMake and in CI (`.github/workflows/code-quality.yml`) on every pull request and push to
 `main`.
