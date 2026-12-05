@@ -1,6 +1,6 @@
 # ADR-0005: GLM for math types, with its defaults until the math conventions are decided
 
-- Status: Accepted
+- Status: Accepted; defaults amended by [ADR-0006](0006-math-conventions.md)
 - Date: 2026-12-05
 
 ## Context

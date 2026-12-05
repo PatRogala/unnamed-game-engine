@@ -6,6 +6,7 @@ add_executable(real_engine_tests
     assert_tests.cpp
     io_file_tests.cpp
     log_tests.cpp
+    math_conventions_tests.cpp
     math_tests.cpp
     version_tests.cpp)
 
