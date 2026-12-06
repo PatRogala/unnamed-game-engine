@@ -1,5 +1,6 @@
 find_package(glm CONFIG REQUIRED)
 find_package(SDL3 CONFIG REQUIRED)
+# directx-headers is found by cmake/AgilitySdk.cmake.
 find_package(spdlog CONFIG REQUIRED)
 
 add_library(real_engine STATIC
@@ -13,6 +14,11 @@ add_library(real_engine STATIC
     platform/input_state.cpp
     platform/platform.cpp
     platform/window.cpp
+    render/adapter.cpp
+    render/d3d12.cpp
+    render/debug_layer.cpp
+    render/error.cpp
+    render/renderer.cpp
     version.cpp)
 
 add_library(real::engine ALIAS real_engine)
@@ -39,6 +45,19 @@ target_link_libraries(real_engine
 target_link_libraries(real_engine
     PRIVATE
         SDL3::SDL3)
+
+# PRIVATE because Direct3D 12 appears only in the render subsystem's implementation; its public
+# headers include no Windows or D3D12 header. See docs/adr/0007-direct3d-12-on-windows.md.
+# DirectX-Headers provides the Agility SDK's d3d12.h, newer than the Windows SDK's, and
+# DirectX-Guids the interface IDs that go with it. d3d12.lib, dxgi.lib, and dxguid.lib (for
+# DXGI's debug IDs) come from the Windows SDK.
+target_link_libraries(real_engine
+    PRIVATE
+        Microsoft::DirectX-Headers
+        Microsoft::DirectX-Guids
+        d3d12
+        dxgi
+        dxguid)
 
 # PUBLIC so that every translation unit that includes GLM alongside the engine sees
 # the same GLM configuration. XYZW_ONLY declares vector components as plain members

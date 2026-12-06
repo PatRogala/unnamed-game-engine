@@ -11,6 +11,7 @@ add_executable(real_engine_tests
     math_tests.cpp
     platform_input_state_tests.cpp
     platform_tests.cpp
+    render_adapter_tests.cpp
     version_tests.cpp)
 
 # SDL3::SDL3 is listed here because real::engine links it PRIVATE (see src/CMakeLists.txt). Only
@@ -77,7 +78,9 @@ endforeach()
 
 # Runs the sandbox through startup, a few frames, and shutdown on SDL's offscreen video driver,
 # which needs no display. A failed startup or a failed assertion during shutdown, such as a window
-# outliving the platform, gives a non-zero exit code.
+# outliving the platform or a Direct3D 12 validation error, gives a non-zero exit code. The
+# sandbox creates a renderer, so this test needs a DirectX 12 Ultimate GPU
+# (docs/adr/0010-graphics-device-initialization.md).
 if(TARGET real_sandbox)
     add_test(NAME sandbox.lifecycle
         COMMAND real_sandbox --max-frames 3)

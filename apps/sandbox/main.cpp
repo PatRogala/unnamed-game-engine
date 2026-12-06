@@ -4,6 +4,7 @@
 #include "real/platform/key.hpp"
 #include "real/platform/platform.hpp"
 #include "real/platform/window.hpp"
+#include "real/render/renderer.hpp"
 
 #include <charconv>
 #include <chrono>
@@ -24,6 +25,9 @@ struct Options {
     // Stop after this many frames, as if the user had quit. Lets the smoke test run the whole
     // lifecycle without anyone closing the window.
     std::optional<std::uint64_t> maxFrames;
+    // Has the GPU validate shader resource accesses too; much slower. Needs a build with
+    // assertions enabled.
+    bool gpuValidation = false;
 };
 
 std::optional<std::uint64_t> parseFrameCount(std::string_view text) {
@@ -44,10 +48,14 @@ std::optional<Options> parseOptions(std::span<char* const> args) {
     const auto rest = args.empty() ? args : args.subspan(1);
     for (auto it = rest.begin(); it != rest.end(); ++it) {
         const std::string_view arg = *it;
+        if (arg == "--gpu-validation") {
+            options.gpuValidation = true;
+            continue;
+        }
         if (arg != "--max-frames") {
             REAL_LOG_CRITICAL(Application,
                               "unknown argument '{}'; usage: real_sandbox "
-                              "[--max-frames <count>]",
+                              "[--max-frames <count>] [--gpu-validation]",
                               arg);
             return std::nullopt;
         }
@@ -67,7 +75,7 @@ std::optional<Options> parseOptions(std::span<char* const> args) {
 }
 
 // Startup and the main loop. Returns false if startup failed. Everything created here is
-// destroyed in reverse order when it returns: the window, then the platform.
+// destroyed in reverse order when it returns: the renderer, the window, then the platform.
 bool run(const Options& options) {
     auto platform = real::platform::Platform::create();
     if (!platform) {
@@ -80,6 +88,14 @@ bool run(const Options& options) {
     if (!window) {
         REAL_LOG_CRITICAL(Application, "could not create the window: {}",
                           real::platform::toString(window.error()));
+        return false;
+    }
+
+    const auto renderer =
+        real::render::Renderer::create({.gpuBasedValidation = options.gpuValidation});
+    if (!renderer) {
+        REAL_LOG_CRITICAL(Application, "could not start the renderer: {}",
+                          real::render::toString(renderer.error()));
         return false;
     }
     REAL_LOG_INFO(Application, "started");

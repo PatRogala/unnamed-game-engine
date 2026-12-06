@@ -26,6 +26,7 @@ namespace real::log {
 enum class Category : std::uint8_t {
     Core,
     Platform,
+    Render,
     Application,
 };
 
