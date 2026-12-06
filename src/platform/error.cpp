@@ -12,6 +12,8 @@ std::string_view toString(Error error) noexcept {
         return "window creation failed";
     case Error::MouseCaptureFailed:
         return "mouse capture failed";
+    case Error::ExecutableDirectoryUnknown:
+        return "executable directory unknown";
     }
     REAL_UNREACHABLE();
 }

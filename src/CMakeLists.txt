@@ -12,6 +12,7 @@ add_library(real_engine STATIC
     asset/image.cpp
     asset/model.cpp
     editor/editor_camera.cpp
+    editor/framing.cpp
     editor/input_ownership.cpp
     frame_clock.cpp
     frame_stats.cpp

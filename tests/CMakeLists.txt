@@ -8,6 +8,7 @@ add_executable(real_engine_tests
     asset_image_tests.cpp
     asset_model_tests.cpp
     editor_camera_tests.cpp
+    editor_framing_tests.cpp
     editor_input_ownership_tests.cpp
     frame_clock_tests.cpp
     frame_stats_tests.cpp

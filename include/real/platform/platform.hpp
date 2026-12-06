@@ -7,6 +7,7 @@
 #include "real/platform/window.hpp"
 
 #include <expected>
+#include <filesystem>
 #include <functional>
 #include <vector>
 
@@ -72,6 +73,13 @@ class Platform {
     std::function<void(const SDL_Event&)> m_eventObserver;
     bool m_ownsSdl = false;
 };
+
+// The folder the running executable is in, absolute, such as where an application finds the files
+// its build copied next to it. Unlike the working directory, it does not depend on where the
+// application was started from. Needs no Platform.
+//
+//   ExecutableDirectoryUnknown  the operating system did not say where the executable is
+[[nodiscard]] std::expected<std::filesystem::path, Error> executableDirectory();
 
 } // namespace real::platform
 

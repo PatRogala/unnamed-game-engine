@@ -170,9 +170,12 @@ loop until the window is closed or Escape is pressed, then shuts down, logging e
 scene to judge motion and depth by: a checkered ground of one-metre squares, 40 m along each side,
 drawn with a mipmapped texture so that its distant squares do not shimmer,
 and eight one-metre cubes with a different colour on each face, spread across about 20 m at
-different distances and heights, two of them turning about their vertical axes. The camera starts
-above and behind the scene, looking down at it, and is steered as in the viewports of other
-editors: it flies, orbits, pans and dollies (see `CONTEXT.md`).
+different distances and heights, two of them turning about their vertical axes. Among them, a
+glTF model stands on the ground, lit and textured: by default the Avocado sample from
+[`assets/`](assets/README.md), only about 6 cm tall. The camera starts framed on the model, looking
+down at it from above and behind with the pivot at its centre, and is steered as in the viewports
+of other editors: it flies, orbits, pans and dollies (see `CONTEXT.md`). Its near plane is 1 cm,
+so the camera can come that close to a small model before cutting into it.
 
 | Input | While the right mouse button is held |
 | --- | --- |
@@ -236,6 +239,12 @@ frame time:
 ```powershell
 .\build\msvc-debug\apps\sandbox\real_sandbox.exe
 ```
+
+A path given on the command line, absolute or relative to the working directory, loads that
+model instead, such as `real_sandbox.exe assets\BoxTextured.glb` from the repository's root. The
+build copies `assets/` next to the executable and the default model is found there, wherever the
+sandbox is started from. A model that cannot be loaded is logged as an error, and the sandbox runs
+on without it, with the camera above and behind the cubes.
 
 `--max-frames <count>` stops it after that many frames, as if it had been closed. The
 `sandbox.lifecycle` test uses it to run the whole lifecycle. Presenting needs a real window, so the

@@ -1,7 +1,14 @@
 # Sample assets
 
 Files the engine's tests and the sandbox load. Each is listed with where it came from and its
-licence.
+licence. The build copies this folder next to the sandbox's executable.
+
+## Avocado.glb
+
+From the Khronos [glTF Sample Assets](https://github.com/KhronosGroup/glTF-Sample-Assets)
+(`Models/Avocado/glTF-Binary/Avocado.glb`). © 2017 Microsoft, dedicated to the public domain under
+[CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/legalcode) (SPDX: `CC0-1.0`).
+Unchanged. The sandbox shows it by default.
 
 ## Box.glb
 
