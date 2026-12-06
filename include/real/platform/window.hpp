@@ -22,6 +22,9 @@ struct WindowDesc {
     std::string title;
     glm::ivec2 windowSize{1280, 720};
     bool resizable = true;
+    // Opens filling the screen's work area, with the window's frame and the taskbar still shown.
+    // windowSize is then the size the window returns to when it is restored.
+    bool maximized = false;
 };
 
 // An operating-system window. Created by Platform::createWindow(); only one can exist at a

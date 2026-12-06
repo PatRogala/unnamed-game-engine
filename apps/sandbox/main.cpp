@@ -378,6 +378,11 @@ void showStatsOverlay(const std::optional<real::FrameSummary>& summary, bool vsy
     ImGui::End();
 }
 
+// Each panel is pinned to a corner of the window, placed again every frame so that it follows the
+// window's edges when the window is resized, and sized to its contents.
+constexpr ImGuiWindowFlags kPinnedPanelFlags =
+    ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoDocking;
+
 // The Rendering panel: how frames are presented. Turning vsync on or off applies from this frame
 // on and is logged (docs/adr/0020-turning-vsync-off.md). Call it between the tool UI's
 // beginFrame() and endFrame().
@@ -387,8 +392,8 @@ void showRenderingPanel(bool& vsync) {
     // In the bottom-left corner, out of the way of the camera panel above it.
     ImGui::SetNextWindowPos(
         {viewport.WorkPos.x + margin, viewport.WorkPos.y + viewport.WorkSize.y - margin},
-        ImGuiCond_FirstUseEver, {0.0F, 1.0F});
-    if (!ImGui::Begin("Rendering", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGuiCond_Always, {0.0F, 1.0F});
+    if (!ImGui::Begin("Rendering", nullptr, kPinnedPanelFlags)) {
         ImGui::End();
         return;
     }
@@ -439,8 +444,8 @@ void showLightingPanel(Lighting& lighting) {
     // In the bottom-right corner, out of the way of the other panels and the stats overlay.
     ImGui::SetNextWindowPos({viewport.WorkPos.x + viewport.WorkSize.x - margin,
                              viewport.WorkPos.y + viewport.WorkSize.y - margin},
-                            ImGuiCond_FirstUseEver, {1.0F, 1.0F});
-    if (!ImGui::Begin("Lighting", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+                            ImGuiCond_Always, {1.0F, 1.0F});
+    if (!ImGui::Begin("Lighting", nullptr, kPinnedPanelFlags)) {
         ImGui::End();
         return;
     }
@@ -500,8 +505,8 @@ void showCameraPanel(real::editor::EditorCamera& editorCamera,
     const ImGuiViewport& viewport = *ImGui::GetMainViewport();
     const float margin = ImGui::GetFontSize() / 2.0F;
     ImGui::SetNextWindowPos({viewport.WorkPos.x + margin, viewport.WorkPos.y + margin},
-                            ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("Camera", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+                            ImGuiCond_Always);
+    if (!ImGui::Begin("Camera", nullptr, kPinnedPanelFlags)) {
         ImGui::End();
         return;
     }
@@ -640,7 +645,7 @@ bool run(const Options& options) {
         return false;
     }
 
-    const auto window = platform->createWindow({.title = "real-engine sandbox"});
+    const auto window = platform->createWindow({.title = "real-engine sandbox", .maximized = true});
     if (!window) {
         REAL_LOG_CRITICAL(Application, "could not create the window: {}",
                           real::platform::toString(window.error()));

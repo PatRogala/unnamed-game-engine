@@ -164,7 +164,7 @@ mouse capture, which the offscreen driver lacks. Neither needs a display, so the
 ## Running the sandbox
 
 `apps/sandbox` is the application the engine is developed against; each example, by contrast,
-shows one part of the engine's API. It opens a window, starts the renderer, and runs the main
+shows one part of the engine's API. It opens a maximized window, starts the renderer, and runs the main
 loop until the window is closed or Escape is pressed, then shuts down, logging each step under the
 `application` log category. Each frame it clears the window to dark blue and draws a small test
 scene to judge motion and depth by: a checkered ground of one-metre squares, 40 m along each side,
@@ -212,8 +212,8 @@ panel; over a panel the wheel scrolls the panel instead of dollying. While the c
 cursor is hovered or clicked and WASD never reaches a text field. Escape is ignored while the
 camera is being steered and while a text field has the keyboard; there it only leaves the field. The frame is presented with vsync, so the loop runs at the display's refresh
 rate, unless vsync is turned off. Over
-the scene it shows the tool UI: the Camera, Rendering and Lighting panels, which can be moved, resized and
-docked to the window's edges ([ADR-0015](docs/adr/0015-dear-imgui-for-the-tool-ui.md)).
+the scene it shows the tool UI: the Camera, Rendering and Lighting panels, pinned to the top-left, bottom-left and
+bottom-right corners of the window and following them when it is resized ([ADR-0015](docs/adr/0015-dear-imgui-for-the-tool-ui.md)).
 The Camera panel shows the camera's position in metres, its yaw, pitch and vertical field of view
 in degrees, the fly speed and mouse sensitivity, and the pivot distance, all following the camera
 as it is steered; editing any of them changes the camera in the same frame, and the speed is

@@ -286,7 +286,7 @@ _Avoid_: Window (kept for the operating-system window), widget, view
 A small piece of tool UI fixed in a corner of the window, without a title, showing how fast frames
 run: frames per second, frame time, CPU time and GPU time, and whether vsync is off. Unlike a
 panel, it cannot be moved, docked or clicked.
-_Avoid_: Panel (which has a title and can be moved), HUD, FPS counter, debug text
+_Avoid_: Panel (which has a title and can be clicked), HUD, FPS counter, debug text
 
 **Fly camera**:
 A way of steering the camera through world space while the right mouse button is held: the mouse
