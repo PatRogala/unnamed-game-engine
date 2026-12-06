@@ -65,10 +65,10 @@ class EditorCamera {
     // plane, and the pivot kDefaultPivotDistance ahead.
     EditorCamera() = default;
 
-    // Starts from camera's position, field of view and near plane, and looks where it looks. Any
-    // roll is dropped, and a pitch beyond kMaxPitch is clamped to it. The pivot lies pivotDistance
-    // metres ahead, which must be finite and greater than 0 and is clamped to kMinPivotDistance to
-    // kMaxPivotDistance.
+    // Starts from camera's position, field of view, near plane and exposure, and looks where it
+    // looks. Any roll is dropped, and a pitch beyond kMaxPitch is clamped to it. The pivot lies
+    // pivotDistance metres ahead, which must be finite and greater than 0 and is clamped to
+    // kMinPivotDistance to kMaxPivotDistance.
     explicit EditorCamera(const render::Camera& camera,
                           float pivotDistance = kDefaultPivotDistance);
 
@@ -146,6 +146,8 @@ class EditorCamera {
     // Metres; clamped to kMinPivotDistance to kMaxPivotDistance. The camera stays where it is, so
     // the pivot moves along where it looks.
     void setPivotDistance(float pivotDistance);
+    // EV100, as render::Camera::ev100. Nothing the camera does by itself changes it.
+    void setExposure(float ev100);
 
   private:
     // Turns yaw and pitch by look, as FlyCameraInput::look has it.

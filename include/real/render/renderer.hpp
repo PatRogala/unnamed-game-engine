@@ -155,20 +155,36 @@ struct Drawable {
 };
 
 // The frame's one directional light (see CONTEXT.md and
-// docs/adr/0025-one-directional-light-with-lambert-shading.md). The default comes from above and
-// slightly in front of a camera looking along -Z.
+// docs/adr/0026-physically-based-shading-in-physical-light-units.md). The default is a clear sun
+// from above and slightly in front of a camera looking along -Z.
 struct DirectionalLight {
     // The way the light travels, in world space. Any length but zero, which is a programmer error.
     glm::vec3 direction{0.0F, -1.0F, -0.5F};
-    // Linear, not sRGB-encoded, with the light's strength multiplied in: a surface facing the
-    // light gets its base colour times this, on top of the ambient colour.
+    // Linear, not sRGB-encoded, with each channel from 0 to 1: the light's tint, not its strength.
     glm::vec3 color{1.0F, 1.0F, 1.0F};
+    // The light's strength: the illuminance in lux it gives a surface facing it, before the tint.
+    // A clear sun gives about 100 000 lux, an overcast sky about 1000. Not negative.
+    float illuminance = 100'000.0F;
+};
+
+// How the exposed scene, whose colours may be far brighter than the display can show, becomes the
+// back buffer's colours (see "tone mapping" in CONTEXT.md).
+enum class ToneMapper : std::uint8_t {
+    // Khronos PBR Neutral: keeps colours as they are up to a threshold and compresses only the
+    // highlights above it, so assets look as they were authored.
+    PbrNeutral,
+    // AgX: a film-like curve that compresses the whole range and desaturates the brightest
+    // colours, for comparison.
+    AgX,
+    // Clips each channel at 1, as the display would; for checking shading against a formula.
+    None,
 };
 
 // What the application wants in one frame.
 struct FrameDesc {
-    // Linear, not sRGB-encoded: the back buffer's view encodes it for the display
-    // (docs/adr/0011-presenting-to-the-window.md).
+    // Linear, not sRGB-encoded: what the back buffer shows where no drawable covers it. It is a
+    // colour for the display, not light in the scene, so it is neither exposed nor tone mapped;
+    // the back buffer's view encodes it (docs/adr/0011-presenting-to-the-window.md).
     glm::vec4 clearColor{0.0F, 0.0F, 0.0F, 1.0F};
     // Where the drawables are seen from. The renderer fits its view to the window's shape.
     Camera camera{};
@@ -179,12 +195,19 @@ struct FrameDesc {
     // The initializer lets a frame be described as {.clearColor = ...} without clang warning that
     // drawables is missing; clang-tidy calls it redundant.
     std::span<const Drawable> drawables{}; // NOLINT(readability-redundant-member-init)
-    // Each pixel of a drawable is its base colour times (ambientColor + light.color × max(0, N·L)),
-    // with N the way its surface faces and L the way towards the light, both in world space. A
-    // brighter result than 1 is clipped.
+    // Each pixel of a drawable is lit with Lambert diffuse in physical units
+    // (docs/adr/0026-physically-based-shading-in-physical-light-units.md):
+    //   baseColor × ambientLuminance + baseColor / π × light.color × light.illuminance × max(0,
+    //   N·L)
+    // with N the way its surface faces and L the way towards the light, both in world space. The
+    // result is multiplied by the camera's exposureMultiplier() and then tone mapped.
     DirectionalLight light{};
-    // Linear, not sRGB-encoded: what lights the surfaces the light does not reach.
-    glm::vec3 ambientColor{0.1F, 0.1F, 0.1F};
+    // Linear, not sRGB-encoded, in nits (cd/m²): the luminance of light arriving equally from every
+    // direction, standing in for what the sky and the ground scatter back, so that the sides the
+    // directional light does not reach are not black. The default is about a clear sky's.
+    glm::vec3 ambientLuminance{4000.0F, 4000.0F, 4000.0F};
+    // How the exposed scene becomes the back buffer's colours. It may change on any frame.
+    ToneMapper toneMapper = ToneMapper::PbrNeutral;
     // The tool UI, from tool_ui::Context::endFrame(), drawn over the drawables; nothing if null.
     // Needs a renderer created with RendererDesc::toolUi. Unlike every other colour here, its
     // colours are sRGB-encoded, as ImGui makes them. Not const, because drawing it updates the

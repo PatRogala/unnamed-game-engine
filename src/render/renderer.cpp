@@ -56,6 +56,18 @@ constexpr DXGI_FORMAT kToolUiViewFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
 // cleared to 0, the depth of points infinitely far away (docs/math-conventions.md).
 constexpr DXGI_FORMAT kDepthFormat = DXGI_FORMAT_D32_FLOAT;
 constexpr float kDepthClearValue = 0.0F;
+// The scene is drawn into a high dynamic range target of this format, then tone mapped into the
+// back buffer. Its 16-bit floats reach 65 504, which pre-exposure keeps the scene well below
+// (docs/adr/0026-physically-based-shading-in-physical-light-units.md).
+constexpr DXGI_FORMAT kHdrTargetFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
+// The target is always cleared to transparent black, whatever the frame's clear colour, so that
+// the clear takes the fast path for the value it was created with. An alpha of 0 marks where
+// nothing is drawn; the tone map pass puts the frame's clear colour there.
+constexpr std::array kHdrTargetClearColor{0.0F, 0.0F, 0.0F, 0.0F};
+// The RTV heap holds one sRGB view per back buffer, then one tool UI view per back buffer, then
+// the high dynamic range target's view.
+constexpr UINT kHdrTargetViewIndex = 2 * kBackBufferCount;
+constexpr UINT kRenderTargetViewCount = kHdrTargetViewIndex + 1;
 // Each frame slot has two timestamp queries: one when the GPU starts the frame's commands, one
 // when it has finished them.
 constexpr UINT kTimestampsPerFrame = 2;
@@ -92,21 +104,41 @@ static_assert(sizeof(DrawConstants) / sizeof(std::uint32_t) == detail::kDrawCons
 
 // The root constants of one frame, which the pixel shader reads as its own FrameConstants
 // (src/render/shaders/mesh.hlsl): three 16-byte rows, each a direction or a colour whose w is
-// unused.
+// unused, then the exposure, which HLSL packs at the start of the next row.
 struct FrameConstants {
     glm::vec4 towardsLight{0.0F, 1.0F, 0.0F, 0.0F};
-    glm::vec4 lightColor{0.0F, 0.0F, 0.0F, 0.0F};
-    glm::vec4 ambientColor{0.0F, 0.0F, 0.0F, 0.0F};
+    glm::vec4 lightIlluminance{0.0F, 0.0F, 0.0F, 0.0F};
+    glm::vec4 ambientLuminance{0.0F, 0.0F, 0.0F, 0.0F};
+    float exposure = 1.0F;
 };
 static_assert(std::is_trivially_copyable_v<FrameConstants>);
 static_assert(offsetof(FrameConstants, towardsLight) == 0);
-static_assert(offsetof(FrameConstants, lightColor) == 4 * sizeof(float));
-static_assert(offsetof(FrameConstants, ambientColor) == 8 * sizeof(float));
+static_assert(offsetof(FrameConstants, lightIlluminance) == 4 * sizeof(float));
+static_assert(offsetof(FrameConstants, ambientLuminance) == 8 * sizeof(float));
+static_assert(offsetof(FrameConstants, exposure) == 12 * sizeof(float));
 static_assert(sizeof(FrameConstants) / sizeof(std::uint32_t) == detail::kFrameConstantCount);
+
+// The root constants of the tone map pass, which its pixel shader reads as its own
+// ToneMapConstants (src/render/shaders/tone_map.hlsl): the clear colour in one 16-byte row, then
+// the integers.
+struct ToneMapConstants {
+    glm::vec4 clearColor{0.0F, 0.0F, 0.0F, 1.0F};
+    std::uint32_t hdrTargetIndex = 0;
+    std::uint32_t toneMapper = 0;
+};
+static_assert(std::is_trivially_copyable_v<ToneMapConstants>);
+static_assert(offsetof(ToneMapConstants, clearColor) == 0);
+static_assert(offsetof(ToneMapConstants, hdrTargetIndex) == 4 * sizeof(float));
+static_assert(offsetof(ToneMapConstants, toneMapper) == 5 * sizeof(float));
+static_assert(sizeof(ToneMapConstants) / sizeof(std::uint32_t) == detail::kToneMapConstantCount);
+// The shader tells the tone mappers apart by these numbers.
+static_assert(static_cast<std::uint32_t>(ToneMapper::PbrNeutral) == 0);
+static_assert(static_cast<std::uint32_t>(ToneMapper::AgX) == 1);
+static_assert(static_cast<std::uint32_t>(ToneMapper::None) == 2);
 
 // How many descriptors of the shader heap are kept for meshes and textures, after the tool UI's.
 // Each mesh and texture holds one from its creation until the GPU is done with it, and the white
-// texture holds one for as long as the renderer exists.
+// texture and the high dynamic range target each hold one for as long as the renderer exists.
 constexpr UINT kResourceDescriptorCount = 4096;
 
 // Base colour textures hold sRGB-encoded colour, so that sampling them decodes it to linear
@@ -206,7 +238,8 @@ struct RendererState {
     glm::ivec2 swapChainSize{0, 0};
     std::array<ComPtr<ID3D12Resource>, kBackBufferCount> backBuffers;
     // Two render-target views per back buffer: first one sRGB view per back buffer, in the same
-    // order, then one non-sRGB view per back buffer for the tool UI.
+    // order, then one non-sRGB view per back buffer for the tool UI. Then the high dynamic range
+    // target's view.
     ComPtr<ID3D12DescriptorHeap> rtvHeap;
     UINT rtvDescriptorSize = 0;
     // One depth buffer the size of the back buffers, shared by every frame: the queue runs frames
@@ -214,6 +247,13 @@ struct RendererState {
     ComPtr<ID3D12Resource> depthBuffer;
     // Holds the depth buffer's one view.
     ComPtr<ID3D12DescriptorHeap> dsvHeap;
+    // The high dynamic range target the scene is drawn into, the size of the back buffers and,
+    // like the depth buffer, shared by every frame. Between frames it is in the render-target
+    // layout; each frame moves it to the shader-resource layout for the tone map pass and back.
+    ComPtr<ID3D12Resource> hdrTarget;
+    // The index in the shader heap of the view the tone map pass reads it through. Held for as
+    // long as the renderer exists, and rewritten when the target is recreated.
+    UINT hdrTargetDescriptor = 0;
 
     std::array<FrameSlot, kFramesInFlight> frames;
     // The command list records the frames and the meshes' and textures' uploads.
@@ -236,6 +276,7 @@ struct RendererState {
 
     ComPtr<ID3D12RootSignature> rootSignature;
     ComPtr<ID3D12PipelineState> meshPipeline;
+    ComPtr<ID3D12PipelineState> toneMapPipeline;
     // The descriptors shaders find their resources through. The first kToolUiDescriptorCount
     // belong to the tool UI; the kResourceDescriptorCount after those to meshes and textures.
     ComPtr<ID3D12DescriptorHeap> shaderHeap;
@@ -701,6 +742,80 @@ std::expected<void, HRESULT> createDepthBuffer(detail::RendererState& state, glm
     return {};
 }
 
+// The shader heap's descriptor at the given index, for the CPU to write a view into.
+D3D12_CPU_DESCRIPTOR_HANDLE shaderDescriptorAt(const detail::RendererState& state, UINT index) {
+    D3D12_CPU_DESCRIPTOR_HANDLE descriptor = state.shaderHeap->GetCPUDescriptorHandleForHeapStart();
+    descriptor.ptr += static_cast<SIZE_T>(index) * state.shaderDescriptorSize;
+    return descriptor;
+}
+
+// Creates a high dynamic range target of the given size, with its render-target view and the
+// view the tone map pass reads it through, replacing any earlier one. The GPU must have finished
+// with the earlier one.
+std::expected<void, HRESULT> createHdrTarget(detail::RendererState& state, glm::ivec2 size) {
+    // Enhanced Barriers' creation call, which takes a layout rather than a legacy state
+    // (docs/adr/0007-direct3d-12-on-windows.md).
+    ComPtr<ID3D12Device10> device10;
+    if (const HRESULT result = state.device.As(&device10); FAILED(result)) {
+        return std::unexpected(result);
+    }
+    const D3D12_HEAP_PROPERTIES heap{
+        .Type = D3D12_HEAP_TYPE_DEFAULT,
+        .CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
+        .MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN,
+        .CreationNodeMask = 0,
+        .VisibleNodeMask = 0,
+    };
+    const D3D12_RESOURCE_DESC1 desc{
+        .Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        .Alignment = 0,
+        .Width = static_cast<UINT64>(size.x),
+        .Height = static_cast<UINT>(size.y),
+        .DepthOrArraySize = 1,
+        .MipLevels = 1,
+        .Format = kHdrTargetFormat,
+        .SampleDesc = {.Count = 1, .Quality = 0},
+        .Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN,
+        .Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+        .SamplerFeedbackMipRegion = {.Width = 0, .Height = 0, .Depth = 0},
+    };
+    // Clearing to another value than the one given here is a validation warning.
+    const D3D12_CLEAR_VALUE clearValue{
+        .Format = kHdrTargetFormat,
+        .Color = {kHdrTargetClearColor.at(0), kHdrTargetClearColor.at(1),
+                  kHdrTargetClearColor.at(2), kHdrTargetClearColor.at(3)},
+    };
+    ComPtr<ID3D12Resource> target;
+    if (const HRESULT result = device10->CreateCommittedResource3(
+            &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_BARRIER_LAYOUT_RENDER_TARGET, &clearValue,
+            nullptr, 0, nullptr, IID_PPV_ARGS(&target));
+        FAILED(result)) {
+        return std::unexpected(result);
+    }
+    target->SetName(L"hdr target");
+
+    const D3D12_RENDER_TARGET_VIEW_DESC renderTargetView{
+        .Format = kHdrTargetFormat,
+        .ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D,
+        .Texture2D = {.MipSlice = 0, .PlaneSlice = 0},
+    };
+    state.device->CreateRenderTargetView(target.Get(), &renderTargetView,
+                                         rtvAt(state, kHdrTargetViewIndex));
+    const D3D12_SHADER_RESOURCE_VIEW_DESC shaderView{
+        .Format = kHdrTargetFormat,
+        .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+        .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        .Texture2D = {.MostDetailedMip = 0,
+                      .MipLevels = 1,
+                      .PlaneSlice = 0,
+                      .ResourceMinLODClamp = 0.0F},
+    };
+    state.device->CreateShaderResourceView(target.Get(), &shaderView,
+                                           shaderDescriptorAt(state, state.hdrTargetDescriptor));
+    state.hdrTarget = std::move(target);
+    return {};
+}
+
 std::expected<void, Error> createSwapChain(detail::RendererState& state) {
     auto* const hwnd = static_cast<HWND>(state.window->nativeHandle());
     if (hwnd == nullptr) {
@@ -745,7 +860,7 @@ std::expected<void, Error> createSwapChain(detail::RendererState& state) {
 
     const D3D12_DESCRIPTOR_HEAP_DESC heapDesc{
         .Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
-        .NumDescriptors = 2 * kBackBufferCount,
+        .NumDescriptors = kRenderTargetViewCount,
         .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
         .NodeMask = 0,
     };
@@ -796,11 +911,17 @@ std::expected<void, Error> createDrawingResources(detail::RendererState& state) 
     state.rootSignature = std::move(*rootSignature);
 
     auto pipeline = detail::createMeshPipeline(*state.device.Get(), *state.rootSignature.Get(),
-                                               kBackBufferViewFormat, kDepthFormat);
+                                               kHdrTargetFormat, kDepthFormat);
     if (!pipeline) {
         return std::unexpected(pipeline.error());
     }
     state.meshPipeline = std::move(*pipeline);
+    auto toneMapPipeline = detail::createToneMapPipeline(
+        *state.device.Get(), *state.rootSignature.Get(), kBackBufferViewFormat);
+    if (!toneMapPipeline) {
+        return std::unexpected(toneMapPipeline.error());
+    }
+    state.toneMapPipeline = std::move(*toneMapPipeline);
 
     // Shader-visible, so that the GPU can read it while executing commands, not only the CPU
     // while recording them.
@@ -823,17 +944,21 @@ std::expected<void, Error> createDrawingResources(detail::RendererState& state) 
     for (UINT offset = kResourceDescriptorCount; offset > 0; --offset) {
         state.freeDescriptors.push_back(detail::kToolUiDescriptorCount + offset - 1);
     }
+    // The first free descriptor; the heap was just created, so there is one.
+    state.hdrTargetDescriptor = state.freeDescriptors.back();
+    state.freeDescriptors.pop_back();
     return {};
 }
 
 // ResizeBuffers needs every reference to the old buffers released and the GPU done with them.
-// The depth buffer follows the back buffers' size.
+// The depth buffer and the high dynamic range target follow the back buffers' size.
 std::expected<void, Error> resizeSwapChain(detail::RendererState& state, glm::ivec2 pixelSize) {
     state.waitForFence(state.lastFenceValue);
     for (ComPtr<ID3D12Resource>& buffer : state.backBuffers) {
         buffer.Reset();
     }
     state.depthBuffer.Reset();
+    state.hdrTarget.Reset();
     if (const HRESULT result =
             state.swapChain->ResizeBuffers(0, static_cast<UINT>(pixelSize.x),
                                            static_cast<UINT>(pixelSize.y), DXGI_FORMAT_UNKNOWN, 0);
@@ -849,32 +974,46 @@ std::expected<void, Error> resizeSwapChain(detail::RendererState& state, glm::iv
         const Error error = frameFailure(state, "CreateCommittedResource", depth.error());
         return std::unexpected(error == Error::DeviceLost ? error : Error::SwapChainCreationFailed);
     }
+    if (auto hdr = createHdrTarget(state, pixelSize); !hdr) {
+        const Error error = frameFailure(state, "CreateCommittedResource3", hdr.error());
+        return std::unexpected(error == Error::DeviceLost ? error : Error::SwapChainCreationFailed);
+    }
     state.swapChainSize = pixelSize;
     REAL_LOG_DEBUG(Render, "swap chain resized to {}x{} pixels", pixelSize.x, pixelSize.y);
     return {};
 }
 
-// How a back buffer is being used at one point of a frame. Enhanced Barriers state what the GPU
-// must finish before a change of use (sync and access) as well as the layout change.
-struct BackBufferUse {
+// How a back buffer or the high dynamic range target is being used at one point of a frame.
+// Enhanced Barriers state what the GPU must finish before a change of use (sync and access) as
+// well as the layout change.
+struct TextureUse {
     D3D12_BARRIER_SYNC sync;
     D3D12_BARRIER_ACCESS access;
     D3D12_BARRIER_LAYOUT layout;
 };
 
 // Between frames a back buffer is in the layout the display reads (PRESENT, which is COMMON).
-constexpr BackBufferUse kPresenting{.sync = D3D12_BARRIER_SYNC_NONE,
+constexpr TextureUse kPresenting{.sync = D3D12_BARRIER_SYNC_NONE,
+                                 .access = D3D12_BARRIER_ACCESS_NO_ACCESS,
+                                 .layout = D3D12_BARRIER_LAYOUT_PRESENT};
+constexpr TextureUse kDrawing{.sync = D3D12_BARRIER_SYNC_RENDER_TARGET,
+                              .access = D3D12_BARRIER_ACCESS_RENDER_TARGET,
+                              .layout = D3D12_BARRIER_LAYOUT_RENDER_TARGET};
+constexpr TextureUse kCopying{.sync = D3D12_BARRIER_SYNC_COPY,
+                              .access = D3D12_BARRIER_ACCESS_COPY_SOURCE,
+                              .layout = D3D12_BARRIER_LAYOUT_COPY_SOURCE};
+// The tone map pass reads the high dynamic range target in its pixel shader.
+constexpr TextureUse kToneMapping{.sync = D3D12_BARRIER_SYNC_PIXEL_SHADING,
+                                  .access = D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
+                                  .layout = D3D12_BARRIER_LAYOUT_SHADER_RESOURCE};
+// Between frames the high dynamic range target waits in the layout the next frame draws into it
+// in, and no command uses it.
+constexpr TextureUse kWaitingToDraw{.sync = D3D12_BARRIER_SYNC_NONE,
                                     .access = D3D12_BARRIER_ACCESS_NO_ACCESS,
-                                    .layout = D3D12_BARRIER_LAYOUT_PRESENT};
-constexpr BackBufferUse kDrawing{.sync = D3D12_BARRIER_SYNC_RENDER_TARGET,
-                                 .access = D3D12_BARRIER_ACCESS_RENDER_TARGET,
-                                 .layout = D3D12_BARRIER_LAYOUT_RENDER_TARGET};
-constexpr BackBufferUse kCopying{.sync = D3D12_BARRIER_SYNC_COPY,
-                                 .access = D3D12_BARRIER_ACCESS_COPY_SOURCE,
-                                 .layout = D3D12_BARRIER_LAYOUT_COPY_SOURCE};
+                                    .layout = D3D12_BARRIER_LAYOUT_RENDER_TARGET};
 
-void recordBarrier(ID3D12GraphicsCommandList7& list, ID3D12Resource& buffer, BackBufferUse before,
-                   BackBufferUse after) {
+void recordBarrier(ID3D12GraphicsCommandList7& list, ID3D12Resource& buffer, TextureUse before,
+                   TextureUse after) {
     const D3D12_TEXTURE_BARRIER barrier{
         .SyncBefore = before.sync,
         .SyncAfter = after.sync,
@@ -1083,12 +1222,6 @@ UINT takeDescriptor(detail::RendererState& state) {
     REAL_ASSERT(!state.freeDescriptors.empty());
     const UINT descriptor = state.freeDescriptors.back();
     state.freeDescriptors.pop_back();
-    return descriptor;
-}
-
-D3D12_CPU_DESCRIPTOR_HANDLE shaderDescriptorAt(const detail::RendererState& state, UINT index) {
-    D3D12_CPU_DESCRIPTOR_HANDLE descriptor = state.shaderHeap->GetCPUDescriptorHandleForHeapStart();
-    descriptor.ptr += static_cast<SIZE_T>(index) * state.shaderDescriptorSize;
     return descriptor;
 }
 
@@ -1349,18 +1482,17 @@ std::expected<void, Error> createWhiteTexture(detail::RendererState& state) {
     return {};
 }
 
-// Records drawing the frame's drawables into the render target the view points to.
-void recordDrawables(detail::RendererState& state, const FrameDesc& frame,
-                     D3D12_CPU_DESCRIPTOR_HANDLE renderTarget) {
+// Records setting the shader heap and the root signature, and a viewport and scissor that cover
+// the whole back buffer, which is also the high dynamic range target's size.
+void recordWholeTargetSetup(detail::RendererState& state) {
     ID3D12GraphicsCommandList7& list = *state.commandList.Get();
 
     // The heap must be set before a root signature that indexes it directly.
     std::array<ID3D12DescriptorHeap*, 1> heaps{state.shaderHeap.Get()};
     list.SetDescriptorHeaps(static_cast<UINT>(heaps.size()), heaps.data());
     list.SetGraphicsRootSignature(state.rootSignature.Get());
-    list.SetPipelineState(state.meshPipeline.Get());
 
-    // The viewport maps clip space to the whole back buffer; the scissor lets every pixel of it
+    // The viewport maps clip space to the whole target; the scissor lets every pixel of it
     // through.
     const D3D12_VIEWPORT viewport{
         .TopLeftX = 0.0F,
@@ -1374,6 +1506,14 @@ void recordDrawables(detail::RendererState& state, const FrameDesc& frame,
         .left = 0, .top = 0, .right = state.swapChainSize.x, .bottom = state.swapChainSize.y};
     list.RSSetViewports(1, &viewport);
     list.RSSetScissorRects(1, &scissor);
+}
+
+// Records drawing the frame's drawables into the high dynamic range target, with the depth buffer.
+// recordWholeTargetSetup() must have been recorded.
+void recordDrawables(detail::RendererState& state, const FrameDesc& frame) {
+    ID3D12GraphicsCommandList7& list = *state.commandList.Get();
+    list.SetPipelineState(state.meshPipeline.Get());
+    const D3D12_CPU_DESCRIPTOR_HANDLE renderTarget = rtvAt(state, kHdrTargetViewIndex);
     const D3D12_CPU_DESCRIPTOR_HANDLE depth = state.dsvHeap->GetCPUDescriptorHandleForHeapStart();
     list.OMSetRenderTargets(1, &renderTarget, FALSE, &depth);
 
@@ -1387,10 +1527,12 @@ void recordDrawables(detail::RendererState& state, const FrameDesc& frame,
 
     REAL_ASSERT(glm::dot(frame.light.direction, frame.light.direction) > 0.0F,
                 "the light's direction must not be zero");
-    const FrameConstants frameConstants{.towardsLight =
-                                            glm::vec4{-glm::normalize(frame.light.direction), 0.0F},
-                                        .lightColor = glm::vec4{frame.light.color, 0.0F},
-                                        .ambientColor = glm::vec4{frame.ambientColor, 0.0F}};
+    REAL_ASSERT(frame.light.illuminance >= 0.0F, "the light's illuminance must not be negative");
+    const FrameConstants frameConstants{
+        .towardsLight = glm::vec4{-glm::normalize(frame.light.direction), 0.0F},
+        .lightIlluminance = glm::vec4{frame.light.color * frame.light.illuminance, 0.0F},
+        .ambientLuminance = glm::vec4{frame.ambientLuminance, 0.0F},
+        .exposure = exposureMultiplier(frame.camera)};
     list.SetGraphicsRoot32BitConstants(detail::kFrameConstantsParameter,
                                        detail::kFrameConstantCount, &frameConstants, 0);
 
@@ -1424,6 +1566,24 @@ void recordDrawables(detail::RendererState& state, const FrameDesc& frame,
     }
 }
 
+// Records tone mapping the high dynamic range target into the render target the view points to,
+// which covers the whole back buffer. The target must be in the shader-resource layout, and
+// recordWholeTargetSetup() must have been recorded.
+void recordToneMap(detail::RendererState& state, const FrameDesc& frame,
+                   D3D12_CPU_DESCRIPTOR_HANDLE renderTarget) {
+    ID3D12GraphicsCommandList7& list = *state.commandList.Get();
+    list.SetPipelineState(state.toneMapPipeline.Get());
+    list.OMSetRenderTargets(1, &renderTarget, FALSE, nullptr);
+    list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    const ToneMapConstants constants{.clearColor = frame.clearColor,
+                                     .hdrTargetIndex = state.hdrTargetDescriptor,
+                                     .toneMapper = static_cast<std::uint32_t>(frame.toneMapper)};
+    list.SetGraphicsRoot32BitConstants(detail::kDrawConstantsParameter,
+                                       detail::kToneMapConstantCount, &constants, 0);
+    // One triangle, whose corners the vertex shader makes from SV_VertexID.
+    list.DrawInstanced(3, 1, 0, 0);
+}
+
 // Records drawing the tool UI into the render target the view points to.
 void recordToolUi(detail::RendererState& state, ImDrawData& ui,
                   D3D12_CPU_DESCRIPTOR_HANDLE renderTarget) {
@@ -1436,8 +1596,9 @@ void recordToolUi(detail::RendererState& state, ImDrawData& ui,
     state.toolUi->record(list, ui);
 }
 
-// Records clearing the current back buffer and the depth buffer, drawing the frame's drawables
-// and tool UI and, if a readback is given, copying the back buffer there.
+// Records clearing the high dynamic range target and the depth buffer, drawing the frame's
+// drawables into them, tone mapping the result into the current back buffer over the clear
+// colour, drawing the tool UI over it and, if a readback is given, copying the back buffer there.
 std::expected<void, Error> recordFrame(detail::RendererState& state, detail::FrameSlot& slot,
                                        UINT slotIndex, const FrameDesc& frame,
                                        const Readback* readback) {
@@ -1455,15 +1616,23 @@ std::expected<void, Error> recordFrame(detail::RendererState& state, detail::Fra
     ID3D12Resource& backBuffer = *state.backBuffers.at(backBufferIndex).Get();
     const D3D12_CPU_DESCRIPTOR_HANDLE view = rtvAt(state, backBufferIndex);
 
-    recordBarrier(list, backBuffer, kPresenting, kDrawing);
-    const std::array color{frame.clearColor.x, frame.clearColor.y, frame.clearColor.z,
-                           frame.clearColor.w};
-    list.ClearRenderTargetView(view, color.data(), 0, nullptr);
+    // The high dynamic range target is already in the render-target layout, as every frame leaves
+    // it, and nothing earlier in this list has used it, so it needs no barrier here.
+    ID3D12Resource& hdrTarget = *state.hdrTarget.Get();
+    list.ClearRenderTargetView(rtvAt(state, kHdrTargetViewIndex), kHdrTargetClearColor.data(), 0,
+                               nullptr);
     list.ClearDepthStencilView(state.dsvHeap->GetCPUDescriptorHandleForHeapStart(),
                                D3D12_CLEAR_FLAG_DEPTH, kDepthClearValue, 0, 0, nullptr);
+    recordWholeTargetSetup(state);
     if (!frame.drawables.empty()) {
-        recordDrawables(state, frame, view);
+        recordDrawables(state, frame);
     }
+
+    recordBarrier(list, hdrTarget, kDrawing, kToneMapping);
+    recordBarrier(list, backBuffer, kPresenting, kDrawing);
+    recordToneMap(state, frame, view);
+    recordBarrier(list, hdrTarget, kToneMapping, kWaitingToDraw);
+
     if (frame.ui != nullptr) {
         recordToolUi(state, *frame.ui, rtvAt(state, kBackBufferCount + backBufferIndex));
     }
@@ -1634,6 +1803,11 @@ std::expected<Renderer, Error> Renderer::create(const platform::Window& window,
     }
     if (auto drawing = createDrawingResources(*state); !drawing) {
         return std::unexpected(drawing.error());
+    }
+    if (auto hdr = createHdrTarget(*state, state->swapChainSize); !hdr) {
+        REAL_LOG_ERROR(Render, "could not create the high dynamic range target: {}",
+                       describe(hdr.error()));
+        return std::unexpected(Error::PipelineCreationFailed);
     }
     if (auto white = createWhiteTexture(*state); !white) {
         return std::unexpected(white.error());

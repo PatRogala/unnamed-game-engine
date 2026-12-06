@@ -244,6 +244,7 @@ TEST_CASE("An editor camera takes over an existing camera", "[editor][editor_cam
         camera.position = {1.0F, 2.0F, 3.0F};
         camera.verticalFieldOfView = 1.2F;
         camera.nearPlane = 0.25F;
+        camera.ev100 = 9.5F;
         const EditorCamera editorCamera{camera};
         requireNear(editorCamera.yaw(), 2.0F);
         requireNear(editorCamera.pitch(), -0.4F);
@@ -252,6 +253,7 @@ TEST_CASE("An editor camera takes over an existing camera", "[editor][editor_cam
         requireNear(upOf(editorCamera.camera()), upOf(camera));
         CHECK(editorCamera.camera().verticalFieldOfView == camera.verticalFieldOfView);
         CHECK(editorCamera.camera().nearPlane == camera.nearPlane);
+        CHECK(editorCamera.camera().ev100 == camera.ev100);
     }
     SECTION("a camera taken over from an editor camera gives the same editor camera") {
         EditorCamera original;
@@ -317,6 +319,14 @@ TEST_CASE("Setting the field of view changes only the lens", "[editor][editor_ca
     EditorCamera editorCamera{cameraLooking(0.3F, -0.1F)};
     editorCamera.setVerticalFieldOfView(1.1F);
     CHECK(editorCamera.camera().verticalFieldOfView == 1.1F);
+    requireNear(editorCamera.yaw(), 0.3F);
+    requireNear(editorCamera.pitch(), -0.1F);
+}
+
+TEST_CASE("Setting the exposure changes only the exposure", "[editor][editor_camera]") {
+    EditorCamera editorCamera{cameraLooking(0.3F, -0.1F)};
+    editorCamera.setExposure(12.0F);
+    CHECK(editorCamera.camera().ev100 == 12.0F);
     requireNear(editorCamera.yaw(), 0.3F);
     requireNear(editorCamera.pitch(), -0.1F);
 }
