@@ -167,7 +167,12 @@ label `gpu`, so `ctest --label-exclude gpu` runs everything else on a machine wi
 
 `--gpu-validation` turns on Direct3D 12's GPU-based validation, which also checks what shaders
 access, at a large cost in speed. It has an effect only in builds with assertions enabled, where
-the debug layer is on; there, any validation error is logged and then fails an assertion.
+the debug layer is on; there, any validation warning or error is logged and then fails an
+assertion. The `sandbox.gpu_validation` test runs the sandbox with it on.
+
+The `real_render_gpu_tests` executable holds the tests that create a renderer, such as checking a
+frame capture's pixels against the clear colour. Like the sandbox tests, they need a real window
+and a suitable GPU and have the `gpu` label.
 
 ## Layout
 

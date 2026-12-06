@@ -1,6 +1,7 @@
 # ADR-0010: Graphics device initialization
 
-- Status: Accepted
+- Status: Accepted; its rule on validation warnings is superseded by
+  [ADR-0012](0012-validation-warnings-fail.md)
 - Date: 2026-12-06
 
 ## Context
@@ -33,7 +34,8 @@ is awkward to change once applications depend on it.
   and the HRESULT saying so is logged for each adapter.
 - **Validation errors end the program.** A debug-layer message of severity ERROR or CORRUPTION is
   API misuse, which this codebase treats as a programmer error: it is logged under the `render`
-  category and then fails an assertion. Warnings and below are only logged. A message ID that
+  category and then fails an assertion. Warnings and below are only logged (superseded: warnings
+  fail too since [ADR-0012](0012-validation-warnings-fail.md)). A message ID that
   proves to be noise is suppressed individually, with the reason next to it.
 - **GPU-based validation** is requested through the renderer's creation description, which the
   sandbox sets from `--gpu-validation`. If the debug layer cannot be enabled, the renderer warns
