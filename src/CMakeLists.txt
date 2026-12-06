@@ -3,9 +3,12 @@ find_package(imgui CONFIG REQUIRED)
 find_package(SDL3 CONFIG REQUIRED)
 # directx-headers is found by cmake/AgilitySdk.cmake.
 find_package(spdlog CONFIG REQUIRED)
+find_package(Stb REQUIRED)
 
 add_library(real_engine STATIC
     assert.cpp
+    asset/error.cpp
+    asset/image.cpp
     editor/editor_camera.cpp
     editor/input_ownership.cpp
     frame_clock.cpp
@@ -62,6 +65,14 @@ target_link_libraries(real_engine
 target_link_libraries(real_engine
     PRIVATE
         SDL3::SDL3)
+
+# PRIVATE because stb appears only in src/asset/image.cpp, the one file that compiles its
+# implementations; no public header includes it. See docs/adr/0024-stb-image-for-decoding-images.md.
+# The port provides only an include directory, not an imported target, so it is marked SYSTEM here
+# to keep stb's own warnings out of the build, as imported targets' includes are.
+target_include_directories(real_engine
+    SYSTEM PRIVATE
+        "${Stb_INCLUDE_DIR}")
 
 # PRIVATE because Direct3D 12 appears only in the render subsystem's implementation; its public
 # headers include no Windows or D3D12 header. See docs/adr/0007-direct3d-12-on-windows.md.

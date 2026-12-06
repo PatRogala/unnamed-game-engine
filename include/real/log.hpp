@@ -28,6 +28,7 @@ enum class Category : std::uint8_t {
     Platform,
     Render,
     ToolUi,
+    Asset,
     Application,
 };
 

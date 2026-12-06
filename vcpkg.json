@@ -20,7 +20,8 @@
     {
       "name": "spdlog",
       "default-features": false
-    }
+    },
+    "stb"
   ],
   "features": {
     "tests": {
