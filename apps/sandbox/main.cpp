@@ -1,6 +1,8 @@
+#include "real/editor/fly_camera.hpp"
 #include "real/frame_clock.hpp"
 #include "real/log.hpp"
 #include "real/platform/event.hpp"
+#include "real/platform/input_state.hpp"
 #include "real/platform/key.hpp"
 #include "real/platform/platform.hpp"
 #include "real/platform/window.hpp"
@@ -119,6 +121,41 @@ constexpr std::array kCubes{
     CubePlacement{.position = {-2.0F, 2.0F, -16.0F}, .yaw = 0.8F},
 };
 
+// The fly camera's controls (README.md#running-the-sandbox). They steer only while the right
+// mouse button is held and the mouse is captured; otherwise the keys, the mouse and the wheel are
+// left to the tool UI. Keys are physical keys, so WASD stays in place on any keyboard layout.
+real::editor::FlyCameraInput flyCameraInput(const real::platform::InputState& input) {
+    using real::platform::Key;
+    if (!input.isMouseCaptured() || !input.isHeld(real::platform::MouseButton::Right)) {
+        return {};
+    }
+    const auto axis = [&input](Key positive, Key negative) {
+        return (input.isHeld(positive) ? 1.0F : 0.0F) - (input.isHeld(negative) ? 1.0F : 0.0F);
+    };
+    return {.move = {axis(Key::D, Key::A), axis(Key::E, Key::Q), axis(Key::W, Key::S)},
+            .look = input.mouseDelta(),
+            .speedSteps = input.wheelDelta(),
+            .fast = input.isHeld(Key::LeftShift) || input.isHeld(Key::RightShift)};
+}
+
+// Captures the mouse while the right button is held, so it can turn the camera past the window's
+// edges, unless the button went down over a tool UI panel. Call it after the tool UI's
+// beginFrame(), which decides whether the tool UI wants this frame's mouse. If the window loses
+// focus, the platform ends capture and the button has to be pressed again.
+void updateMouseCapture(real::platform::Platform& platform) {
+    const real::platform::InputState& input = platform.input();
+    if (!input.isHeld(real::platform::MouseButton::Right)) {
+        platform.endMouseCapture();
+        return;
+    }
+    if (input.wasPressed(real::platform::MouseButton::Right) && !ImGui::GetIO().WantCaptureMouse) {
+        if (auto captured = platform.beginMouseCapture(); !captured) {
+            REAL_LOG_WARN(Application, "could not capture the mouse: {}",
+                          real::platform::toString(captured.error()));
+        }
+    }
+}
+
 struct Options {
     // Stop after this many frames, as if the user had quit. Lets the smoke test run the whole
     // lifecycle without anyone closing the window.
@@ -213,13 +250,13 @@ bool run(const Options& options) {
     std::vector<real::render::Drawable> drawables{{.triangles = ground}};
     drawables.resize(1 + kCubes.size(), real::render::Drawable{.triangles = cube});
 
-    // Fixed, above and behind the cubes, looking down at them so that all of them are in view.
+    // Starts above and behind the cubes, looking down at them so that all of them are in view.
     const glm::vec3 cameraPosition{0.0F, 7.0F, 14.0F};
     const glm::vec3 cameraTarget{0.0F, 0.5F, -5.0F};
-    const real::render::Camera camera{
+    real::editor::FlyCamera flyCamera{real::render::Camera{
         .position = cameraPosition,
         .orientation = glm::quatLookAt(glm::normalize(cameraTarget - cameraPosition),
-                                       glm::vec3{0.0F, 1.0F, 0.0F})};
+                                       glm::vec3{0.0F, 1.0F, 0.0F})}};
 
     // A reason to stop ends the loop after the current frame finishes, never partway through it.
     real::FrameClock clock;
@@ -227,7 +264,8 @@ bool run(const Options& options) {
     std::uint64_t frameCount = 0;
     bool running = true;
     while (running) {
-        runTime += clock.advance(std::chrono::steady_clock::now());
+        const std::chrono::nanoseconds frameTime = clock.advance(std::chrono::steady_clock::now());
+        runTime += frameTime;
 
         for (const auto& event : platform->pollEvents()) {
             if (std::holds_alternative<real::platform::QuitRequested>(event)) {
@@ -246,6 +284,9 @@ bool run(const Options& options) {
         ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
         ImGui::ShowDemoWindow();
 
+        updateMouseCapture(*platform);
+        flyCamera.update(flyCameraInput(platform->input()), frameTime);
+
         const float seconds = std::chrono::duration<float>(runTime).count();
         for (std::size_t index = 0; index < kCubes.size(); ++index) {
             const CubePlacement& placement = kCubes.at(index);
@@ -256,7 +297,7 @@ bool run(const Options& options) {
         // Over a dark blue, in linear colour, that is easy to tell apart from a window nothing
         // was presented to.
         const real::render::FrameDesc frame{.clearColor = {0.01F, 0.02F, 0.08F, 1.0F},
-                                            .camera = camera,
+                                            .camera = flyCamera.camera(),
                                             .drawables = drawables,
                                             .ui = ui->endFrame()};
         if (auto rendered = renderer->renderFrame(frame); !rendered) {
@@ -271,6 +312,9 @@ bool run(const Options& options) {
             running = false;
         }
     }
+
+    // Puts the cursor back where it was if the loop ended while the camera was being steered.
+    platform->endMouseCapture();
 
     // The run time ends where the last frame began, so it spans one frame fewer than were run.
     const auto averageFrameTime =
