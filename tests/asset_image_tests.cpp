@@ -255,7 +255,8 @@ TEST_CASE("loadImage reports a path it cannot read as an unreadable source", "[a
 TEST_CASE("every asset error has a description", "[asset]") {
     for (const real::asset::Error error :
          {real::asset::Error::SourceMissing, real::asset::Error::SourceUnreadable,
-          real::asset::Error::InvalidImage}) {
+          real::asset::Error::InvalidImage, real::asset::Error::InvalidModel,
+          real::asset::Error::InvalidGeometry, real::asset::Error::ResourceUnreadable}) {
         CHECK_FALSE(real::asset::toString(error).empty());
     }
 }

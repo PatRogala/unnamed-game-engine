@@ -6,6 +6,7 @@ include(Catch)
 add_executable(real_engine_tests
     assert_tests.cpp
     asset_image_tests.cpp
+    asset_model_tests.cpp
     editor_camera_tests.cpp
     editor_input_ownership_tests.cpp
     frame_clock_tests.cpp
@@ -37,7 +38,8 @@ target_include_directories(real_engine_tests
 
 target_compile_definitions(real_engine_tests
     PRIVATE
-        REAL_EXPECTED_VERSION="${PROJECT_VERSION}")
+        REAL_EXPECTED_VERSION="${PROJECT_VERSION}"
+        REAL_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets")
 
 real_set_warnings(real_engine_tests)
 

@@ -1,3 +1,4 @@
+find_package(fastgltf CONFIG REQUIRED)
 find_package(glm CONFIG REQUIRED)
 find_package(imgui CONFIG REQUIRED)
 find_package(SDL3 CONFIG REQUIRED)
@@ -9,6 +10,7 @@ add_library(real_engine STATIC
     assert.cpp
     asset/error.cpp
     asset/image.cpp
+    asset/model.cpp
     editor/editor_camera.cpp
     editor/input_ownership.cpp
     frame_clock.cpp
@@ -65,6 +67,30 @@ target_link_libraries(real_engine
 target_link_libraries(real_engine
     PRIVATE
         SDL3::SDL3)
+
+# PRIVATE because fastgltf appears only in src/asset/model.cpp; the asset subsystem's public headers
+# hold only the engine's own types. It brings simdjson and simdutf with it.
+# See docs/adr/0023-fastgltf-and-the-asset-subsystem.md.
+target_link_libraries(real_engine
+    PRIVATE
+        fastgltf::fastgltf)
+
+# fastgltf's headers convert 16-bit floats with _Float16 when the compiler has it. On x86, clang
+# turns those conversions into calls to helpers in its own runtime library, compiler-rt, which
+# clang-cl does not link by default; MSVC has no _Float16, so fastgltf converts in plain C++ there.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    execute_process(
+        COMMAND "${CMAKE_CXX_COMPILER}" /clang:-print-libgcc-file-name /clang:--rtlib=compiler-rt
+        OUTPUT_VARIABLE real_clang_builtins
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        COMMAND_ERROR_IS_FATAL ANY)
+    if(NOT EXISTS "${real_clang_builtins}")
+        message(FATAL_ERROR "clang's builtins library was not found at '${real_clang_builtins}'")
+    endif()
+    target_link_libraries(real_engine
+        PRIVATE
+            "${real_clang_builtins}")
+endif()
 
 # PRIVATE because stb appears only in src/asset/image.cpp, the one file that compiles its
 # implementations; no public header includes it. See docs/adr/0024-stb-image-for-decoding-images.md.

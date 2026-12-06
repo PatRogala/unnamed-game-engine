@@ -12,6 +12,12 @@ std::string_view toString(Error error) noexcept {
         return "source unreadable";
     case Error::InvalidImage:
         return "invalid image";
+    case Error::InvalidModel:
+        return "invalid model";
+    case Error::InvalidGeometry:
+        return "invalid geometry";
+    case Error::ResourceUnreadable:
+        return "resource unreadable";
     }
     REAL_UNREACHABLE();
 }
