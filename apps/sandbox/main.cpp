@@ -1,3 +1,4 @@
+#include "real/frame_clock.hpp"
 #include "real/log.hpp"
 #include "real/platform/event.hpp"
 #include "real/platform/key.hpp"
@@ -5,6 +6,7 @@
 #include "real/platform/window.hpp"
 
 #include <charconv>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -83,9 +85,13 @@ bool run(const Options& options) {
     REAL_LOG_INFO(Application, "started");
 
     // A reason to stop ends the loop after the current frame finishes, never partway through it.
+    real::FrameClock clock;
+    std::chrono::nanoseconds runTime{0};
     std::uint64_t frameCount = 0;
     bool running = true;
     while (running) {
+        runTime += clock.advance(std::chrono::steady_clock::now());
+
         for (const auto& event : platform->pollEvents()) {
             if (std::holds_alternative<real::platform::QuitRequested>(event)) {
                 REAL_LOG_INFO(Application, "quit requested");
@@ -105,7 +111,13 @@ bool run(const Options& options) {
         }
     }
 
-    REAL_LOG_INFO(Application, "shutting down after {} frames", frameCount);
+    // The run time ends where the last frame began, so it spans one frame fewer than were run.
+    const auto averageFrameTime =
+        frameCount > 1 ? runTime / static_cast<std::chrono::nanoseconds::rep>(frameCount - 1)
+                       : std::chrono::nanoseconds{0};
+    REAL_LOG_INFO(Application, "shutting down after {} frames in {:.3f} s, {:.3f} ms per frame",
+                  frameCount, std::chrono::duration<double>(runTime).count(),
+                  std::chrono::duration<double, std::milli>(averageFrameTime).count());
     return true;
 }
 

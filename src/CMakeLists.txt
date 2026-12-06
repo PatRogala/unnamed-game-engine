@@ -4,6 +4,7 @@ find_package(spdlog CONFIG REQUIRED)
 
 add_library(real_engine STATIC
     assert.cpp
+    frame_clock.cpp
     io/error.cpp
     io/file.cpp
     language_standard.cpp

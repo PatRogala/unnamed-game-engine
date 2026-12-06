@@ -143,7 +143,8 @@ CI.
 `apps/sandbox` is the application the engine is developed against; each example, by contrast,
 shows one part of the engine's API. It opens a window and runs the main loop until the window is
 closed or Escape is pressed, then shuts down, logging each step under the `application` log
-category:
+category. The last line before shutdown gives the number of frames, the run time, and the average
+frame time:
 
 ```powershell
 .\build\msvc-debug\apps\sandbox\real_sandbox.exe
