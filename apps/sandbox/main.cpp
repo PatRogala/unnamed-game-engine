@@ -23,21 +23,23 @@
 #include <cstdlib>
 #include <iterator>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <span>
 #include <string_view>
 #include <system_error>
 #include <variant>
+#include <vector>
 
 #include <imgui.h>
 
 namespace {
 
-// One square face of a cube, as two triangles: centred on centre, spanned by the half-edges
-// across and up. across x up must point out of the cube, so that the corners run
-// counterclockwise seen from outside and the face is a front face only from there.
-std::array<real::render::Triangle, 2> cubeFace(glm::vec3 centre, glm::vec3 across, glm::vec3 up,
-                                               glm::vec4 color) {
+// A one-metre square as two triangles: centred on centre, spanned by the half-edges across and
+// up. across x up is the side it is seen from: the corners run counterclockwise seen from there,
+// so the square is a front face only from that side.
+std::array<real::render::Triangle, 2> square(glm::vec3 centre, glm::vec3 across, glm::vec3 up,
+                                             glm::vec4 color) {
     const real::render::Vertex bottomLeft{.position = centre - across - up, .color = color};
     const real::render::Vertex bottomRight{.position = centre + across - up, .color = color};
     const real::render::Vertex topRight{.position = centre + across + up, .color = color};
@@ -55,12 +57,12 @@ std::array<real::render::Triangle, 12> makeCube() {
     const glm::vec3 z{0.0F, 0.0F, kHalf};
     // Each face's across x up is its outward normal: y x z = +x, z x y = -x, and so on.
     const std::array faces{
-        cubeFace(x, y, z, {0.8F, 0.1F, 0.1F, 1.0F}),  // +X red
-        cubeFace(-x, z, y, {0.1F, 0.8F, 0.8F, 1.0F}), // -X cyan
-        cubeFace(y, z, x, {0.1F, 0.8F, 0.1F, 1.0F}),  // +Y green
-        cubeFace(-y, x, z, {0.8F, 0.1F, 0.8F, 1.0F}), // -Y magenta
-        cubeFace(z, x, y, {0.1F, 0.1F, 0.8F, 1.0F}),  // +Z blue
-        cubeFace(-z, y, x, {0.8F, 0.8F, 0.1F, 1.0F}), // -Z yellow
+        square(x, y, z, {0.8F, 0.1F, 0.1F, 1.0F}),  // +X red
+        square(-x, z, y, {0.1F, 0.8F, 0.8F, 1.0F}), // -X cyan
+        square(y, z, x, {0.1F, 0.8F, 0.1F, 1.0F}),  // +Y green
+        square(-y, x, z, {0.8F, 0.1F, 0.8F, 1.0F}), // -Y magenta
+        square(z, x, y, {0.1F, 0.1F, 0.8F, 1.0F}),  // +Z blue
+        square(-z, y, x, {0.8F, 0.8F, 0.1F, 1.0F}), // -Z yellow
     };
     std::array<real::render::Triangle, 12> triangles{};
     for (std::size_t face = 0; face < faces.size(); ++face) {
@@ -69,6 +71,53 @@ std::array<real::render::Triangle, 12> makeCube() {
     }
     return triangles;
 }
+
+// The ground: a flat checkerboard of one-metre squares at y = 0, kGroundSize metres along each
+// side and centred on the origin, to judge distance and motion by. Seen from above only: from
+// below its triangles are back faces and are culled.
+constexpr int kGroundSize = 40;
+
+std::vector<real::render::Triangle> makeGround() {
+    const glm::vec4 light{0.35F, 0.35F, 0.35F, 1.0F};
+    const glm::vec4 dark{0.05F, 0.05F, 0.05F, 1.0F};
+    // across x up = +x x -z = +y, so each square faces up.
+    const glm::vec3 across{0.5F, 0.0F, 0.0F};
+    const glm::vec3 up{0.0F, 0.0F, -0.5F};
+    const float halfSize = static_cast<float>(kGroundSize) / 2.0F;
+    std::vector<real::render::Triangle> triangles;
+    triangles.reserve(static_cast<std::size_t>(kGroundSize) * kGroundSize * 2);
+    for (int row = 0; row < kGroundSize; ++row) {
+        for (int column = 0; column < kGroundSize; ++column) {
+            const glm::vec3 centre{static_cast<float>(column) + 0.5F - halfSize, 0.0F,
+                                   static_cast<float>(row) + 0.5F - halfSize};
+            const auto halves = square(centre, across, up, (row + column) % 2 == 0 ? light : dark);
+            triangles.insert(triangles.end(), halves.begin(), halves.end());
+        }
+    }
+    return triangles;
+}
+
+// Where one of the scene's cubes stands. It turns about its vertical axis, counterclockwise seen
+// from above, by turnRate radians per second, starting from yaw.
+struct CubePlacement {
+    glm::vec3 position{0.0F, 0.0F, 0.0F};
+    float yaw = 0.0F;
+    float turnRate = 0.0F;
+};
+
+// Spread across about 20 metres, at different distances and heights. The second stands just
+// behind the first as the camera sees it and is drawn after it, so it only looks right if the
+// depth test hides the part of it the first one covers.
+constexpr std::array kCubes{
+    CubePlacement{.position = {0.0F, 0.5F, 0.0F}, .turnRate = std::numbers::pi_v<float> / 4.0F},
+    CubePlacement{.position = {0.5F, 0.5F, -1.8F}, .yaw = 0.3F},
+    CubePlacement{.position = {-4.0F, 0.5F, -3.0F}, .yaw = 0.6F},
+    CubePlacement{.position = {5.0F, 1.5F, -6.0F}, .turnRate = -std::numbers::pi_v<float> / 2.0F},
+    CubePlacement{.position = {-7.0F, 0.5F, -10.0F}, .yaw = 1.1F},
+    CubePlacement{.position = {3.0F, 3.0F, -12.0F}, .yaw = 0.4F},
+    CubePlacement{.position = {8.0F, 0.5F, 2.0F}},
+    CubePlacement{.position = {-2.0F, 2.0F, -16.0F}, .yaw = 0.8F},
+};
 
 struct Options {
     // Stop after this many frames, as if the user had quit. Lets the smoke test run the whole
@@ -157,15 +206,20 @@ bool run(const Options& options) {
     }
     REAL_LOG_INFO(Application, "started");
 
-    // A cube at the world's origin, seen from slightly above and in front of it.
     const std::array cube = makeCube();
-    const glm::vec3 cameraPosition{0.0F, 1.5F, 4.0F};
+    const std::vector ground = makeGround();
+    // The ground first, then the cubes in the order of kCubes. Only the cubes' transforms change
+    // from frame to frame.
+    std::vector<real::render::Drawable> drawables{{.triangles = ground}};
+    drawables.resize(1 + kCubes.size(), real::render::Drawable{.triangles = cube});
+
+    // Fixed, above and behind the cubes, looking down at them so that all of them are in view.
+    const glm::vec3 cameraPosition{0.0F, 7.0F, 14.0F};
+    const glm::vec3 cameraTarget{0.0F, 0.5F, -5.0F};
     const real::render::Camera camera{
         .position = cameraPosition,
-        .orientation =
-            glm::quatLookAt(glm::normalize(-cameraPosition), glm::vec3{0.0F, 1.0F, 0.0F})};
-    // How fast the cube turns about +Y, counterclockwise seen from above.
-    const float turnRate = glm::radians(45.0F); // per second
+        .orientation = glm::quatLookAt(glm::normalize(cameraTarget - cameraPosition),
+                                       glm::vec3{0.0F, 1.0F, 0.0F})};
 
     // A reason to stop ends the loop after the current frame finishes, never partway through it.
     real::FrameClock clock;
@@ -192,10 +246,13 @@ bool run(const Options& options) {
         ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
         ImGui::ShowDemoWindow();
 
-        const float angle = std::chrono::duration<float>(runTime).count() * turnRate;
-        const std::array drawables{real::render::Drawable{
-            .triangles = cube,
-            .transform = glm::rotate(glm::mat4{1.0F}, angle, glm::vec3{0.0F, 1.0F, 0.0F})}};
+        const float seconds = std::chrono::duration<float>(runTime).count();
+        for (std::size_t index = 0; index < kCubes.size(); ++index) {
+            const CubePlacement& placement = kCubes.at(index);
+            drawables.at(index + 1).transform = glm::rotate(
+                glm::translate(glm::mat4{1.0F}, placement.position),
+                placement.yaw + (seconds * placement.turnRate), glm::vec3{0.0F, 1.0F, 0.0F});
+        }
         // Over a dark blue, in linear colour, that is easy to tell apart from a window nothing
         // was presented to.
         const real::render::FrameDesc frame{.clearColor = {0.01F, 0.02F, 0.08F, 1.0F},
