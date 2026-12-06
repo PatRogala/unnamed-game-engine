@@ -15,6 +15,7 @@ add_library(real_engine STATIC
     platform/platform.cpp
     platform/window.cpp
     render/adapter.cpp
+    render/camera.cpp
     render/d3d12.cpp
     render/debug_layer.cpp
     render/error.cpp

@@ -12,6 +12,7 @@ add_executable(real_engine_tests
     platform_input_state_tests.cpp
     platform_tests.cpp
     render_adapter_tests.cpp
+    render_camera_tests.cpp
     version_tests.cpp)
 
 # SDL3::SDL3 is listed here because real::engine links it PRIVATE (see src/CMakeLists.txt). Only

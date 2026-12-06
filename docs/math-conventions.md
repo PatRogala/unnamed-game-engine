@@ -24,6 +24,8 @@ ADR-0006 deliberately, or undo the change.
 | Transform order       | `T * R * S`: scale, then rotate, then translate                |
 | Quaternion            | Constructed `(w, x, y, z)`, stored `x, y, z, w`                |
 | NDC depth             | [0, 1], near plane at 0                                        |
+| Far plane             | None: an infinite perspective projection                       |
+| Matrix names          | Destination from source: `clipFromView * viewFromWorld`        |
 | Front face            | Corners counterclockwise on screen; back faces are culled      |
 
 ## Axes and units
@@ -68,6 +70,14 @@ compiles and is wrong.
   chain `glm::scale(glm::rotate(glm::translate(I, t), a, axis), s)` is therefore also
   `T * R * S`, even though it reads in the opposite order.
 
+## Naming matrices
+
+A matrix is named for the spaces it maps between, **destination first**: `viewFromWorld` maps
+world space to view space, `clipFromView` maps view space to clip space. Since vectors are
+multiplied on the right, a correct product is one where neighbouring names match:
+`clipFromView * viewFromWorld` is `clipFromWorld`, and `clipFromWorld * worldFromLocal` is
+`clipFromLocal`. A product like `viewFromWorld * clipFromView` is visibly wrong.
+
 ## Quaternions
 
 `glm::quat` represents rotations. Its constructor takes the scalar part first, as
@@ -86,11 +96,19 @@ Projections map view space to clip space; dividing by w gives NDC.
 - NDC +x is the camera's right and NDC +y its up, before any graphics-API flip (see below).
 - A point in front of the camera has a positive clip-space w.
 
-Engine code calls GLM's **unsuffixed** functions: `glm::perspective`, `glm::ortho`,
-`glm::lookAt`, `glm::frustum`. They follow the `GLM_FORCE_*` definitions, so the conventions
-live in one place, the CMake target. Do not call the explicit variants (`perspectiveRH_ZO`,
-`lookAtLH`, …): they ignore that configuration, and a future change to it would silently skip
-them.
+A camera's projection has **no far plane**: `real::render::clipFromView` uses
+`glm::infinitePerspective`, so the near plane maps to depth 0 and depth approaches 1 with
+distance without ever reaching a plane that cuts the scene off. A point nearer than the near plane
+gets a negative depth and is clipped; a point behind the camera gets a negative w. The camera's
+matrices are tested in `tests/render_camera_tests.cpp`, and the reasons are in
+[ADR-0014](adr/0014-camera-and-transforms-on-the-gpu.md).
+
+Engine code calls GLM's **unsuffixed** functions: `glm::perspective`,
+`glm::infinitePerspective`, `glm::ortho`, `glm::lookAt`, `glm::quatLookAt`, `glm::frustum`.
+They follow the `GLM_FORCE_*` definitions, so the conventions live in one place, the CMake
+target. Do not call the explicit variants (`perspectiveRH_ZO`, `lookAtLH`, …): they ignore that
+configuration, and a future change to it would silently skip them. Unlike `glm::lookAt`,
+`glm::quatLookAt` takes the **direction** to look in, not a point to look at.
 
 ## Graphics-API conventions
 
