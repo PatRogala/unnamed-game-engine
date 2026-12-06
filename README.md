@@ -218,20 +218,24 @@ rate, unless vsync is turned off. Over
 the scene it shows the tool UI: the Camera, Rendering and Lighting panels, pinned to the top-left, bottom-left and
 bottom-right corners of the window and following them when it is resized ([ADR-0015](docs/adr/0015-dear-imgui-for-the-tool-ui.md)).
 The Camera panel shows the camera's position in metres, its yaw, pitch and vertical field of view
-in degrees, the fly speed and mouse sensitivity, and the pivot distance, all following the camera
+in degrees, its exposure as an EV100 value (15 by default, for a sunny day; each step up halves
+the light), the fly speed and mouse sensitivity, and the pivot distance, all following the camera
 as it is steered; editing any of them changes the camera in the same frame, and the speed is
 the same one the mouse wheel changes. Editing the pivot distance moves the pivot, not the camera.
-*Reset camera* goes back to the starting view and pivot distance, keeping the speed and
+*Reset camera* goes back to the starting view and pivot distance, keeping the exposure, speed and
 sensitivity. In the
 top-right corner is the stats overlay (see `CONTEXT.md`): frames per second and frame time, then CPU
 time and GPU time, each averaged over the last half second with the longest frame next to it, or
 `--` until they have been measured, and "vsync off" while vsync is off. Clicks pass through it to
 the scene. The Rendering panel's *Vsync* checkbox turns vsync on or off while the sandbox runs;
 without it, frames run as fast as they can and the stats overlay shows how fast that is. The image
-does not tear ([ADR-0020](docs/adr/0020-turning-vsync-off.md)). The Lighting panel sets the
-scene's directional light, as the yaw and pitch in degrees of the way it travels, its colour and
-its strength, and the ambient colour that lights the sides it does not reach; *Reset lighting*
-goes back to the defaults ([ADR-0025](docs/adr/0025-one-directional-light-with-lambert-shading.md)). The
+does not tear ([ADR-0020](docs/adr/0020-turning-vsync-off.md)). Its *Tone mapper* list picks how
+the exposed scene becomes the display's colours: PBR Neutral (the default), AgX, or none, which
+clips at 1. The Lighting panel sets the scene's directional light, as the yaw and pitch in degrees
+of the way it travels, its colour and its illuminance in lux (a clear sun's 100 000 by default),
+and the ambient light's colour and luminance in nits that light the sides the directional light
+does not reach; *Reset lighting* goes back to the defaults
+([ADR-0026](docs/adr/0026-physically-based-shading-in-physical-light-units.md)). The
 renderer logs the adapter it chose, the swap chain, the Direct3D 12 runtime it loaded, and which
 validation is on under the `render` category. The last line before shutdown gives the number of frames, the run time, and the average
 frame time:

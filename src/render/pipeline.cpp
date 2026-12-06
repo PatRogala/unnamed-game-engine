@@ -12,6 +12,8 @@
 
 #include "shaders/kMeshPixelShader.h"
 #include "shaders/kMeshVertexShader.h"
+#include "shaders/kToneMapPixelShader.h"
+#include "shaders/kToneMapVertexShader.h"
 
 namespace real::render::detail {
 
@@ -151,6 +153,57 @@ createMeshPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
         return std::unexpected(Error::PipelineCreationFailed);
     }
     pipeline->SetName(L"mesh pipeline");
+    return pipeline;
+}
+
+std::expected<ComPtr<ID3D12PipelineState>, Error>
+createToneMapPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
+                      DXGI_FORMAT renderTargetFormat) {
+    // The one triangle covers the back buffer whichever way it winds.
+    CD3DX12_RASTERIZER_DESC rasterizer{D3D12_DEFAULT};
+    rasterizer.CullMode = D3D12_CULL_MODE_NONE;
+
+    CD3DX12_DEPTH_STENCIL_DESC depthStencil{D3D12_DEFAULT};
+    depthStencil.DepthEnable = FALSE;
+    depthStencil.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+
+    const D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{
+        .pRootSignature = &rootSignature,
+        .VS = bytecode(kToneMapVertexShader),
+        .PS = bytecode(kToneMapPixelShader),
+        .DS = {.pShaderBytecode = nullptr, .BytecodeLength = 0},
+        .HS = {.pShaderBytecode = nullptr, .BytecodeLength = 0},
+        .GS = {.pShaderBytecode = nullptr, .BytecodeLength = 0},
+        .StreamOutput = {.pSODeclaration = nullptr,
+                         .NumEntries = 0,
+                         .pBufferStrides = nullptr,
+                         .NumStrides = 0,
+                         .RasterizedStream = 0},
+        // Opaque: every pixel of the back buffer is replaced.
+        .BlendState = CD3DX12_BLEND_DESC{D3D12_DEFAULT},
+        .SampleMask = std::numeric_limits<UINT>::max(),
+        .RasterizerState = rasterizer,
+        .DepthStencilState = depthStencil,
+        // No input layout: the vertex shader makes its corners from SV_VertexID.
+        .InputLayout = {.pInputElementDescs = nullptr, .NumElements = 0},
+        .IBStripCutValue = D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED,
+        .PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
+        .NumRenderTargets = 1,
+        .RTVFormats = {renderTargetFormat},
+        .DSVFormat = DXGI_FORMAT_UNKNOWN,
+        .SampleDesc = {.Count = 1, .Quality = 0},
+        .NodeMask = 0,
+        .CachedPSO = {.pCachedBlob = nullptr, .CachedBlobSizeInBytes = 0},
+        .Flags = D3D12_PIPELINE_STATE_FLAG_NONE,
+    };
+
+    ComPtr<ID3D12PipelineState> pipeline;
+    if (const HRESULT result = device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pipeline));
+        FAILED(result)) {
+        REAL_LOG_ERROR(Render, "CreateGraphicsPipelineState failed: {}", describe(result));
+        return std::unexpected(Error::PipelineCreationFailed);
+    }
+    pipeline->SetName(L"tone map pipeline");
     return pipeline;
 }
 

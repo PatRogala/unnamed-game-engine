@@ -54,27 +54,35 @@ The sandbox's frame, with the actions in bold:
 | EID  | Command                                    | What it does                                                                                  |
 |------|--------------------------------------------|-----------------------------------------------------------------------------------------------|
 | 3    | **`Reset`**                                | Starts recording into the command list with this frame slot's allocator.                      |
-| 4    | `Barrier`                                  | Moves the back buffer from `LAYOUT_COMMON` (as presenting left it) to `LAYOUT_RENDER_TARGET`. |
-| 5    | **`ClearRenderTargetView`**                | Fills the back buffer with the clear colour, (0.01, 0.02, 0.08, 1) in linear colour.          |
-| 6    | **`ClearDepthStencilView`**                | Fills the `depth buffer` with 0, the depth of points infinitely far away (reversed-Z).        |
+| 4    | **`ClearRenderTargetView`**                | Fills the `hdr target` (`R16G16B16A16_FLOAT`) with transparent black, the value it was created for. An alpha of 0 marks where nothing is drawn. |
+| 5    | **`ClearDepthStencilView`**                | Fills the `depth buffer` with 0, the depth of points infinitely far away (reversed-Z).        |
 |      | `SetDescriptorHeaps`                       | Makes the `shader descriptors` heap the one `ResourceDescriptorHeap[]` reads in shaders.      |
 |      | `SetGraphicsRootSignature`                 | Binds the `bindless root signature`.                                                          |
+|      | `RSSetViewports`, `RSSetScissorRects`      | Map clip space to the whole target, here 1280×720 pixels.                                     |
 |      | `SetPipelineState`                         | Binds the `mesh pipeline`.                                                                    |
-|      | `RSSetViewports`, `RSSetScissorRects`      | Map clip space to the whole back buffer, here 1280×720 pixels.                                |
-|      | `OMSetRenderTargets`                       | Draws into the current back buffer, with the depth buffer.                                    |
+|      | `OMSetRenderTargets`                       | Draws into the `hdr target`, with the depth buffer.                                           |
 |      | `IASetPrimitiveTopology`                   | Every three indices form one triangle (`TRIANGLELIST`).                                       |
-|      | `SetGraphicsRoot32BitConstants`            | Writes the drawable's `clipFromLocal`, its base colour, and its mesh's descriptor index.      |
+|      | `SetGraphicsRoot32BitConstants`            | Writes the frame constants once: the way towards the light, its illuminance in lux, the ambient luminance in nits and the camera's exposure. Then, before each draw, the drawable's `clipFromLocal`, its base colour, and its mesh's descriptor index. |
 |      | `IASetIndexBuffer`                         | Binds the mesh's indices, which follow its vertices in the mesh's buffer.                     |
 |      | **`DrawIndexedInstanced(n, 1, 0, 0, 0)`**  | **A draw call**: the mesh's n indices, one instance. One per drawable, each after its own `SetGraphicsRoot32BitConstants` and `IASetIndexBuffer`. |
+|      | `Barrier`                                  | Moves the `hdr target` from `LAYOUT_RENDER_TARGET` to `LAYOUT_SHADER_RESOURCE`, for the tone map pass to read. |
+|      | `Barrier`                                  | Moves the back buffer from `LAYOUT_COMMON` (as presenting left it) to `LAYOUT_RENDER_TARGET`. |
+|      | `SetPipelineState`, `OMSetRenderTargets`   | Binds the `tone map pipeline` and draws into the current back buffer, without a depth buffer. |
+|      | `SetGraphicsRoot32BitConstants`            | Writes the clear colour, the `hdr target`'s descriptor index and the tone mapper.             |
+|      | **`DrawInstanced(3, 1, 0, 0)`**            | **The tone map pass**: one triangle that covers the back buffer. Each pixel tone maps the `hdr target`'s texel, or takes the clear colour, (0.01, 0.02, 0.08, 1) in linear colour, where nothing was drawn. |
+|      | `Barrier`                                  | Moves the `hdr target` back to `LAYOUT_RENDER_TARGET`, ready for the next frame.              |
 |      | `Barrier`                                  | Moves the back buffer back to `LAYOUT_COMMON` so it can be presented.                         |
 |      | **`Close`**                                | Ends recording; the list is submitted to the `direct queue` with `ExecuteCommandLists`.       |
 |      | **`Present`**                              | Hands the back buffer to the operating system to show.                                        |
 
 The exact EIDs depend on the capture and the number of drawables; the order does not. The tool UI
-is drawn after the drawables, through ImGui's own root signature and pipeline.
+is drawn after the tone map pass, through ImGui's own root signature and pipeline
+([ADR-0026](adr/0026-physically-based-shading-in-physical-light-units.md) explains the high
+dynamic range target and tone mapping).
 
 The **Timeline** at the top marks, for the resource selected (the back buffer, by default), each
-event that uses it: the barriers, the clear and the draws that write to it.
+event that uses it: the barriers and the draws that write to it. Select the `hdr target` to see its
+clear, the scene's draws, and the tone map pass that reads it.
 
 The barriers are Enhanced Barriers ([ADR-0007](adr/0007-direct3d-12-on-windows.md)): select one
 and the **API Inspector** shows its sync, access and layout before and after.
@@ -101,13 +109,18 @@ draw ran with, stage by stage:
 - **RS (rasterizer)**: `FillMode SOLID`, `CullMode BACK`, `FrontCounterClockwise TRUE`. This is
   the engine's front-face convention (see *Front face* in `CONTEXT.md`): a triangle whose corners
   appear clockwise on screen is culled.
-- **PS (pixel shader)**: `pixelMain`, which returns the material's base colour from the root
-  constants.
-- **OM (output merger)**: one render target, blending off, and the `depth buffer` (`D32_FLOAT`),
-  tested with `GREATER` for reversed-Z ([ADR-0017](adr/0017-depth-buffer-with-reversed-z.md)). The back buffer itself
-  is `R8G8B8A8_UNORM`, because a flip-model swap chain cannot be created with an sRGB format, but
-  its render target view is `R8G8B8A8_UNORM_SRGB`. The view is what encodes the shader's linear
-  colour as sRGB when it is written.
+- **PS (pixel shader)**: `pixelMain`, which lights the material's base colour with the frame's
+  light and ambient light and multiplies the result by the camera's exposure.
+- **OM (output merger)**: one render target, the `hdr target` (`R16G16B16A16_FLOAT`), blending
+  off, and the `depth buffer` (`D32_FLOAT`), tested with `GREATER` for reversed-Z
+  ([ADR-0017](adr/0017-depth-buffer-with-reversed-z.md)).
+
+Select the tone map pass's `DrawInstanced` instead and the pipeline is the `tone map pipeline`:
+no index buffer, `CullMode NONE`, `pixelMain` from `src/render/shaders/tone_map.hlsl` reading
+the `hdr target` through the heap, and no depth buffer. Its render target is the back buffer,
+which is `R8G8B8A8_UNORM`, because a flip-model swap chain cannot be created with an sRGB format,
+but its render target view is `R8G8B8A8_UNORM_SRGB`. The view is what encodes the shader's linear
+colour as sRGB when it is written.
 
 Stages the draw does not use (HS, DS, GS, CS) are greyed out. **Show Unused Items** and **Show
 Empty Items** list what is hidden.
@@ -117,7 +130,8 @@ Empty Items** list what is hidden.
 The **Resource Inspector** lists the objects the frame uses, under the names the renderer gives
 them with `SetName`: `direct queue`, `frame fence`, `frame command list`, the frame slot's command
 allocator, the back buffer the frame drew into (for example `back buffer 2`), `back buffer views`,
-`depth buffer`, `shader descriptors`, `bindless root signature`, `mesh pipeline`, and the buffers
+`depth buffer`, `hdr target`, `shader descriptors`, `bindless root signature`, `mesh pipeline`,
+`tone map pipeline`, and the buffers
 of the meshes the frame draws, `mesh 0`, `mesh 1` and so on, in the order they were created. Each
 mesh's `mesh N upload` buffer is gone by the time a frame is drawn: it was released once
 `createMesh` had copied it. Objects the frame does not touch, such as the other back buffers, are
@@ -138,9 +152,10 @@ the draw's `IASetIndexBuffer` says where they start.
   Input** has only the vertex number and index and no columns, and its preview is empty: with no
   input layout, the vertex shader receives no attributes, only `SV_VertexID`, and reads everything
   else from the mesh's buffer itself.
-- **Texture Viewer** shows the back buffer after the selected event. Selecting
-  `ClearRenderTargetView` then a `DrawIndexedInstanced` shows the frame before and after that
-  drawable. Its
-  status line reads `R8G8B8A8_UNORM Viewed as sRGB`: RenderDoc decodes the stored bytes as sRGB, so
-  the values it shows are linear, like the shader's output. Right-click a pixel to pick it, and
-  **Debug** in the Pixel Context panel steps through `pixelMain` for that pixel, in HLSL.
+- **Texture Viewer** shows the render target after the selected event. Selecting
+  `ClearRenderTargetView` then a `DrawIndexedInstanced` shows the `hdr target` before and after
+  that drawable: its values are the exposed scene, before tone mapping, so they can be above 1.
+  Selecting the tone map pass's `DrawInstanced` shows the back buffer, whose status line reads
+  `R8G8B8A8_UNORM Viewed as sRGB`: RenderDoc decodes the stored bytes as sRGB, so the values it
+  shows are linear, like the shader's output. Right-click a pixel to pick it, and **Debug** in the
+  Pixel Context panel steps through that draw's `pixelMain` for that pixel, in HLSL.

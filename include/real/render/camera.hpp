@@ -23,7 +23,17 @@ struct Camera {
     // The distance in metres, greater than 0, below which nothing is drawn. There is no far
     // plane.
     float nearPlane = 0.1F;
+    // How much of the scene's light the camera lets through (see "exposure" in CONTEXT.md), as
+    // an exposure value at ISO 100 (EV100): each step up halves the light, as stopping a real
+    // camera down does. The default suits a scene lit by a clear sun. Finite.
+    float ev100 = 15.0F;
 };
+
+// The number the renderer multiplies the scene's light, in nits, by for the camera's exposure:
+// 1 / (1.2 × 2^EV100), as Frostbite and Filament compute it from a camera's saturation-based
+// sensitivity (docs/adr/0026-physically-based-shading-in-physical-light-units.md). An EV100 of
+// -log2(1.2) gives 1.
+[[nodiscard]] float exposureMultiplier(const Camera& camera);
 
 // Maps world space to the camera's view space: the inverse of the camera's world transform.
 [[nodiscard]] glm::mat4 viewFromWorld(const Camera& camera);

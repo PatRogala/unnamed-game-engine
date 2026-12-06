@@ -37,4 +37,12 @@ glm::mat4 clipFromView(const Camera& camera, float aspectRatio) {
            glm::infinitePerspective(camera.verticalFieldOfView, aspectRatio, camera.nearPlane);
 }
 
+float exposureMultiplier(const Camera& camera) {
+    REAL_ASSERT(std::isfinite(camera.ev100), "the camera's exposure must be finite");
+    // 1.2 is 78 / (100 × 0.65): a saturation-based sensitivity of ISO 100 with a lens that lets
+    // 65% of the light through.
+    constexpr float kSaturationFactor = 1.2F;
+    return 1.0F / (kSaturationFactor * std::exp2(camera.ev100));
+}
+
 } // namespace real::render

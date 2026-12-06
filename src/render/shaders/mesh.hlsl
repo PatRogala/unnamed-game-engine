@@ -1,8 +1,9 @@
 // Draws a frame's drawables: each one's mesh through the camera
 // (docs/adr/0014-camera-and-transforms-on-the-gpu.md), in its material's base colour times its
-// base colour texture (docs/adr/0022-meshes-materials-and-textures-on-the-gpu.md) lit by the frame's directional light
-// (docs/adr/0025-one-directional-light-with-lambert-shading.md). There is no input layout: the
-// vertex shader reads its vertex from the mesh's structured buffer, which it finds in the
+// base colour texture (docs/adr/0022-meshes-materials-and-textures-on-the-gpu.md), lit by the
+// frame's directional light and ambient light in physical units and exposed by the camera
+// (docs/adr/0026-physically-based-shading-in-physical-light-units.md). There is no input layout:
+// the vertex shader reads its vertex from the mesh's structured buffer, which it finds in the
 // descriptor heap at the index the renderer passes as a root constant, and the pixel shader finds
 // its texture the same way.
 
@@ -32,14 +33,16 @@ struct DrawConstants {
 };
 
 // The root constants, set once per frame. Must match FrameConstants in renderer.cpp byte for byte.
-// Each colour or direction fills a 16-byte row; w is unused.
+// Each colour or direction fills a 16-byte row whose w is unused, and the exposure follows them.
 struct FrameConstants {
     // World space, one unit long: the opposite of the way the light travels.
     float4 towardsLight;
-    // Linear, strength included.
-    float4 lightColor;
-    // Linear.
-    float4 ambientColor;
+    // Linear, in lux: the light's tint times its illuminance.
+    float4 lightIlluminance;
+    // Linear, in nits.
+    float4 ambientLuminance;
+    // The camera's exposure as a multiplier, 1 / (1.2 × 2^EV100).
+    float exposure;
 };
 
 ConstantBuffer<DrawConstants> draw : register(b0);
@@ -68,15 +71,29 @@ Interpolated vertexMain(uint vertexId : SV_VertexID) {
     return output;
 }
 
-// Lambert diffuse with a constant ambient colour, no specular. The texture's sRGB view decodes its
-// texels to linear before they are filtered. The render target's view encodes this linear colour
-// to sRGB, clipping it at 1.
+static const float kPi = 3.14159265358979;
+
+// The diffuse part of the surface's BRDF: Lambert, the light it scatters equally in every
+// direction. Its own function, so that another diffuse model can be compared against it later.
+float3 diffuseBrdf(float3 baseColor) {
+    return baseColor / kPi;
+}
+
+// Lambert diffuse lit by the directional light, in lux, and a constant ambient luminance, in nits;
+// no specular. Light arriving with the same luminance L from the whole hemisphere above a surface
+// gives it an illuminance of π × L, so the ambient term is baseColor × L. The result is exposed
+// before it is written (pre-exposure), so the high dynamic range target holds small values that
+// fit its 16-bit floats; the tone map pass then turns them into the back buffer's colours. Every
+// surface is drawn opaque, so alpha is written as 1: the target is cleared to an alpha of 0, and
+// the tone map pass shows the clear colour where nothing was drawn. The texture's sRGB view
+// decodes its texels to linear before they are filtered.
 float4 pixelMain(Interpolated input) : SV_Target {
     const Texture2D<float4> baseColorTexture = ResourceDescriptorHeap[draw.baseColorTextureIndex];
     const float4 baseColor = draw.baseColor * baseColorTexture.Sample(textureSampler, input.uv);
 
     const float3 normal = normalize(input.worldNormal);
     const float facing = max(0.0, dot(normal, frame.towardsLight.xyz));
-    const float3 light = frame.ambientColor.rgb + (frame.lightColor.rgb * facing);
-    return float4(baseColor.rgb * light, baseColor.a);
+    const float3 direct = diffuseBrdf(baseColor.rgb) * frame.lightIlluminance.rgb * facing;
+    const float3 ambient = baseColor.rgb * frame.ambientLuminance.rgb;
+    return float4((direct + ambient) * frame.exposure, 1.0);
 }

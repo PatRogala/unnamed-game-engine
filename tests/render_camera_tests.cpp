@@ -10,6 +10,7 @@
 #include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
 
+#include <cmath>
 #include <numbers>
 
 // The camera's matrices, checked against values worked out by hand from the conventions in
@@ -121,4 +122,26 @@ TEST_CASE("A point nearer than the near plane is clipped", "[render][camera]") {
 
 TEST_CASE("A point behind the camera gets a negative w", "[render][camera]") {
     CHECK(toClip({0.0F, 0.0F, 1.0F}).w < 0.0F);
+}
+
+TEST_CASE("An exposure of EV100 0 lets 1 / 1.2 of the light through", "[render][camera]") {
+    requireNear(real::render::exposureMultiplier({.ev100 = 0.0F}), 1.0F / 1.2F);
+}
+
+TEST_CASE("Each EV100 step up halves the light the camera lets through", "[render][camera]") {
+    for (const float ev100 : {-3.0F, 0.0F, 7.5F, 15.0F}) {
+        CAPTURE(ev100);
+        const float multiplier = real::render::exposureMultiplier({.ev100 = ev100});
+        const float stoppedDown = real::render::exposureMultiplier({.ev100 = ev100 + 1.0F});
+        REQUIRE_THAT(static_cast<double>(stoppedDown / multiplier),
+                     Catch::Matchers::WithinRel(0.5, 1e-6));
+    }
+}
+
+TEST_CASE("An EV100 of -log2(1.2) lets all of the light through", "[render][camera]") {
+    requireNear(real::render::exposureMultiplier({.ev100 = -std::log2(1.2F)}), 1.0F);
+}
+
+TEST_CASE("A default camera is exposed for a sunny day", "[render][camera]") {
+    CHECK(real::render::Camera{}.ev100 == 15.0F);
 }

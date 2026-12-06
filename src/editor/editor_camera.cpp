@@ -135,6 +135,11 @@ void EditorCamera::setVerticalFieldOfView(float verticalFieldOfView) {
     m_camera.verticalFieldOfView = verticalFieldOfView;
 }
 
+void EditorCamera::setExposure(float ev100) {
+    REAL_ASSERT(std::isfinite(ev100), "the exposure must be finite");
+    m_camera.ev100 = ev100;
+}
+
 void EditorCamera::setSpeed(float speed) {
     REAL_ASSERT(std::isfinite(speed), "speed must be finite");
     m_speed = std::clamp(speed, kMinSpeed, kMaxSpeed);

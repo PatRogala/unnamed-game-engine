@@ -145,4 +145,16 @@ real_compile_shader(real_engine
     PROFILE ps_6_6
     NAME kMeshPixelShader)
 
+real_compile_shader(real_engine
+    SOURCE render/shaders/tone_map.hlsl
+    ENTRY vertexMain
+    PROFILE vs_6_6
+    NAME kToneMapVertexShader)
+
+real_compile_shader(real_engine
+    SOURCE render/shaders/tone_map.hlsl
+    ENTRY pixelMain
+    PROFILE ps_6_6
+    NAME kToneMapPixelShader)
+
 real_set_warnings(real_engine)

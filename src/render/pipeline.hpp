@@ -8,8 +8,9 @@
 #include "d3d12.hpp"
 
 // The root signature and pipeline states the renderer draws with. See
-// docs/adr/0013-drawing-the-first-triangle.md and
-// docs/adr/0022-meshes-materials-and-textures-on-the-gpu.md.
+// docs/adr/0013-drawing-the-first-triangle.md,
+// docs/adr/0022-meshes-materials-and-textures-on-the-gpu.md and
+// docs/adr/0026-physically-based-shading-in-physical-light-units.md.
 
 namespace real::render::detail {
 
@@ -24,9 +25,14 @@ inline constexpr UINT kFrameConstantsParameter = 1;
 // matrix that turns its normals to world space (16), its material's base colour (4), and the
 // indices in the descriptor heap of its mesh's vertex buffer and of its base colour texture.
 inline constexpr UINT kDrawConstantCount = 38;
-// How many 32-bit values the frame constants hold: the way towards the light, the light's colour
-// and the ambient colour, each padded to four.
-inline constexpr UINT kFrameConstantCount = 12;
+// How many 32-bit values the frame constants hold: the way towards the light, the light's
+// illuminance and the ambient luminance, each padded to four, then the camera's exposure.
+inline constexpr UINT kFrameConstantCount = 13;
+// How many 32-bit values the tone map pass sets in the draw constants' root parameter: the frame's
+// clear colour, the index in the descriptor heap of the high dynamic range target, and the tone
+// mapper.
+inline constexpr UINT kToneMapConstantCount = 6;
+static_assert(kToneMapConstantCount <= kDrawConstantCount);
 // Direct3D 12 allows a root signature 64 32-bit values in all.
 static_assert(kDrawConstantCount + kFrameConstantCount <= 64);
 
@@ -45,6 +51,13 @@ createRootSignature(ID3D12Device& device);
 [[nodiscard]] std::expected<ComPtr<ID3D12PipelineState>, Error>
 createMeshPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
                    DXGI_FORMAT renderTargetFormat, DXGI_FORMAT depthFormat);
+
+// The pipeline that tone maps the high dynamic range target into a render target of the given
+// format with one full-screen triangle: no input layout, no vertex buffer, no culling and no depth
+// buffer. Fails with PipelineCreationFailed.
+[[nodiscard]] std::expected<ComPtr<ID3D12PipelineState>, Error>
+createToneMapPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
+                      DXGI_FORMAT renderTargetFormat);
 
 } // namespace real::render::detail
 

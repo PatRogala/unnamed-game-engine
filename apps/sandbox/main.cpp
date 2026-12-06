@@ -547,10 +547,23 @@ void showStatsOverlay(const std::optional<real::FrameSummary>& summary, bool vsy
 constexpr ImGuiWindowFlags kPinnedPanelFlags =
     ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoDocking;
 
-// The Rendering panel: how frames are presented. Turning vsync on or off applies from this frame
-// on and is logged (docs/adr/0020-turning-vsync-off.md). Call it between the tool UI's
-// beginFrame() and endFrame().
-void showRenderingPanel(bool& vsync) {
+// The tone mappers the Rendering panel offers, in the order it lists them, with their names.
+struct ToneMapperChoice {
+    real::render::ToneMapper toneMapper;
+    const char* name;
+};
+constexpr std::array kToneMapperChoices{
+    ToneMapperChoice{.toneMapper = real::render::ToneMapper::PbrNeutral, .name = "PBR Neutral"},
+    ToneMapperChoice{.toneMapper = real::render::ToneMapper::AgX, .name = "AgX"},
+    ToneMapperChoice{.toneMapper = real::render::ToneMapper::None, .name = "None (clip)"},
+};
+
+// The Rendering panel: how frames are presented and how the exposed scene is tone mapped. Turning
+// vsync on or off applies from this frame on and is logged (docs/adr/0020-turning-vsync-off.md),
+// as does picking another tone mapper
+// (docs/adr/0026-physically-based-shading-in-physical-light-units.md). Call it between the tool
+// UI's beginFrame() and endFrame().
+void showRenderingPanel(bool& vsync, real::render::ToneMapper& toneMapper) {
     const ImGuiViewport& viewport = *ImGui::GetMainViewport();
     const float margin = ImGui::GetFontSize() / 2.0F;
     // In the bottom-left corner, out of the way of the camera panel above it.
@@ -564,11 +577,28 @@ void showRenderingPanel(bool& vsync) {
     if (ImGui::Checkbox("Vsync", &vsync)) {
         REAL_LOG_INFO(Application, "vsync {}", vsync ? "on" : "off");
     }
+    const auto current =
+        std::ranges::find(kToneMapperChoices, toneMapper, &ToneMapperChoice::toneMapper);
+    if (ImGui::BeginCombo("Tone mapper",
+                          current != kToneMapperChoices.end() ? current->name : "")) {
+        for (const ToneMapperChoice& choice : kToneMapperChoices) {
+            const bool selected = choice.toneMapper == toneMapper;
+            if (ImGui::Selectable(choice.name, selected) && !selected) {
+                toneMapper = choice.toneMapper;
+                REAL_LOG_INFO(Application, "tone mapper {}", choice.name);
+            }
+            if (selected) {
+                ImGui::SetItemDefaultFocus();
+            }
+        }
+        ImGui::EndCombo();
+    }
     ImGui::End();
 }
 
-// What the Lighting panel edits: the frame's directional light as angles, a colour and a strength,
-// and the ambient colour. Colours are linear, not sRGB-encoded.
+// What the Lighting panel edits: the frame's directional light as angles, a colour and an
+// illuminance in lux, and the ambient light as a colour and a luminance in nits. Colours are
+// linear, not sRGB-encoded, each channel from 0 to 1.
 struct Lighting {
     // The way the light travels, in radians, as EditorCamera measures where it looks: a yaw of 0
     // travels along -Z and a positive one turns left seen from above; a negative pitch travels
@@ -576,32 +606,40 @@ struct Lighting {
     float yaw = 0.0F;
     float pitch = 0.0F;
     glm::vec3 color{1.0F, 1.0F, 1.0F};
-    float strength = 1.0F;
-    glm::vec3 ambientColor{0.0F, 0.0F, 0.0F};
+    float illuminance = 0.0F;
+    glm::vec3 ambientColor{1.0F, 1.0F, 1.0F};
+    float ambientLuminance = 0.0F;
 };
 
-// The renderer's default light and ambient colour, as the Lighting panel shows them.
+// The renderer's default light and ambient light, as the Lighting panel shows them: the ambient
+// luminance split into its brightest channel and a colour relative to it.
 Lighting defaultLighting() {
     const real::render::FrameDesc defaults;
     const glm::vec3 direction = glm::normalize(defaults.light.direction);
+    const float ambientLuminance = std::max(
+        {defaults.ambientLuminance.x, defaults.ambientLuminance.y, defaults.ambientLuminance.z});
     return {.yaw = std::atan2(-direction.x, -direction.z),
             .pitch = std::asin(direction.y),
             .color = defaults.light.color,
-            .strength = 1.0F,
-            .ambientColor = defaults.ambientColor};
+            .illuminance = defaults.light.illuminance,
+            .ambientColor = ambientLuminance > 0.0F ? defaults.ambientLuminance / ambientLuminance
+                                                    : glm::vec3{1.0F, 1.0F, 1.0F},
+            .ambientLuminance = ambientLuminance};
 }
 
 real::render::DirectionalLight directionalLight(const Lighting& lighting) {
     const float horizontal = std::cos(lighting.pitch);
     return {.direction = {-std::sin(lighting.yaw) * horizontal, std::sin(lighting.pitch),
                           -std::cos(lighting.yaw) * horizontal},
-            .color = lighting.color * lighting.strength};
+            .color = lighting.color,
+            .illuminance = lighting.illuminance};
 }
 
-// The Lighting panel: the light's direction in degrees, its colour and strength, and the ambient
-// colour, applied from this frame on, so that normals can be checked by turning the light
-// (docs/adr/0025-one-directional-light-with-lambert-shading.md). Reset goes back to the renderer's
-// defaults. Call it between the tool UI's beginFrame() and endFrame().
+// The Lighting panel: the light's direction in degrees, its colour and illuminance in lux, and the
+// ambient light's colour and luminance in nits, applied from this frame on, so that normals can be
+// checked by turning the light
+// (docs/adr/0026-physically-based-shading-in-physical-light-units.md). Reset goes back to the
+// renderer's defaults. Call it between the tool UI's beginFrame() and endFrame().
 void showLightingPanel(Lighting& lighting) {
     const ImGuiViewport& viewport = *ImGui::GetMainViewport();
     const float margin = ImGui::GetFontSize() / 2.0F;
@@ -632,16 +670,27 @@ void showLightingPanel(Lighting& lighting) {
     if (ImGui::ColorEdit3("Colour", &color.x, kLinear) && finite(color.x, color.y, color.z)) {
         lighting.color = color;
     }
-    constexpr float kMaxStrength = 4.0F;
-    float strength = lighting.strength;
-    if (ImGui::SliderFloat("Strength", &strength, 0.0F, kMaxStrength, "%.2f", kClamp) &&
-        finite(strength)) {
-        lighting.strength = strength;
+    // Logarithmic, since light in the real world spans many orders of magnitude: from a dim room
+    // to a clear sun, from a night sky to a bright day's.
+    constexpr ImGuiSliderFlags kLogarithmic = ImGuiSliderFlags_Logarithmic | kClamp;
+    constexpr float kMaxIlluminance = 150'000.0F; // lux, a little above the brightest sun
+    float illuminance = lighting.illuminance;
+    if (ImGui::SliderFloat("Illuminance", &illuminance, 0.0F, kMaxIlluminance, "%.0f lux",
+                           kLogarithmic) &&
+        finite(illuminance)) {
+        lighting.illuminance = illuminance;
     }
     glm::vec3 ambient = lighting.ambientColor;
-    if (ImGui::ColorEdit3("Ambient", &ambient.x, kLinear) &&
+    if (ImGui::ColorEdit3("Ambient colour", &ambient.x, kLinear) &&
         finite(ambient.x, ambient.y, ambient.z)) {
         lighting.ambientColor = ambient;
+    }
+    constexpr float kMaxAmbientLuminance = 20'000.0F; // nits, a little above a bright sky
+    float ambientLuminance = lighting.ambientLuminance;
+    if (ImGui::SliderFloat("Ambient luminance", &ambientLuminance, 0.0F, kMaxAmbientLuminance,
+                           "%.0f nits", kLogarithmic) &&
+        finite(ambientLuminance)) {
+        lighting.ambientLuminance = ambientLuminance;
     }
 
     if (ImGui::Button("Reset lighting")) {
@@ -656,13 +705,16 @@ constexpr float kMinFieldOfViewDegrees = 20.0F;
 constexpr float kMaxFieldOfViewDegrees = 120.0F;
 constexpr float kMinSensitivity = 0.0005F; // radians per window size unit
 constexpr float kMaxSensitivity = 0.01F;   // radians per window size unit
+constexpr float kMinEv100 = -2.0F;
+constexpr float kMaxEv100 = 18.0F;
 
-// The camera panel (see CONTEXT.md): where the camera is, which way it looks and how wide, and how
-// the camera is steered, the pivot distance included. It shows editorCamera's values as they are
-// this frame, and an edit applies to editorCamera at once, so this frame is already rendered with
-// it. Angles are shown in degrees and kept in radians (docs/math-conventions.md). Reset goes back
-// to startingView and startingPivotDistance, keeping the speed and sensitivity. Call it between
-// the tool UI's beginFrame() and endFrame().
+// The camera panel (see CONTEXT.md): where the camera is, which way it looks and how wide, its
+// exposure, and how the camera is steered, the pivot distance included. It shows editorCamera's
+// values as they are this frame, and an edit applies to editorCamera at once, so this frame is
+// already rendered with it. Angles are shown in degrees and kept in radians
+// (docs/math-conventions.md). Reset goes back to startingView and startingPivotDistance, keeping
+// the exposure, speed and sensitivity, which are settings rather than part of the view. Call it
+// between the tool UI's beginFrame() and endFrame().
 void showCameraPanel(real::editor::EditorCamera& editorCamera,
                      const real::render::Camera& startingView, float startingPivotDistance) {
     using real::editor::EditorCamera;
@@ -705,6 +757,14 @@ void showCameraPanel(real::editor::EditorCamera& editorCamera,
         editorCamera.setVerticalFieldOfView(fieldOfView);
     }
 
+    // A clear sun wants about 15, an overcast day about 12, a lit room about 7. A step up halves
+    // the light the camera lets through.
+    float ev100 = editorCamera.camera().ev100;
+    if (ImGui::SliderFloat("Exposure", &ev100, kMinEv100, kMaxEv100, "%.1f EV100", kClamp) &&
+        finite(ev100)) {
+        editorCamera.setExposure(ev100);
+    }
+
     // Logarithmic, like the wheel's steps, so that slow speeds get as much of the slider as fast
     // ones.
     constexpr ImGuiSliderFlags kLogarithmic = ImGuiSliderFlags_Logarithmic | kClamp;
@@ -729,9 +789,11 @@ void showCameraPanel(real::editor::EditorCamera& editorCamera,
     }
 
     if (ImGui::Button("Reset camera")) {
+        const float keptExposure = editorCamera.camera().ev100;
         const float keptSpeed = editorCamera.speed();
         const float keptSensitivity = editorCamera.sensitivity();
         editorCamera = EditorCamera{startingView, startingPivotDistance};
+        editorCamera.setExposure(keptExposure);
         editorCamera.setSpeed(keptSpeed);
         editorCamera.setSensitivity(keptSensitivity);
     }
@@ -915,6 +977,7 @@ bool run(const Options& options) {
     real::editor::EditorCamera editorCamera{startingView, startingPivotDistance};
     real::editor::CameraDrag cameraDrag = real::editor::CameraDrag::None;
     Lighting lighting = defaultLighting();
+    real::render::ToneMapper toneMapper = real::render::FrameDesc{}.toneMapper;
     bool vsync = options.vsync;
     if (!vsync) {
         REAL_LOG_INFO(Application, "vsync off");
@@ -956,7 +1019,7 @@ bool run(const Options& options) {
         // Panels dock to the window's edges; the scene stays visible in the middle.
         ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
         showCameraPanel(editorCamera, startingView, startingPivotDistance);
-        showRenderingPanel(vsync);
+        showRenderingPanel(vsync, toneMapper);
         showLightingPanel(lighting);
         showStatsOverlay(stats.latest(), vsync);
 
@@ -968,7 +1031,9 @@ bool run(const Options& options) {
                                             .camera = editorCamera.camera(),
                                             .drawables = scene->drawables,
                                             .light = directionalLight(lighting),
-                                            .ambientColor = lighting.ambientColor,
+                                            .ambientLuminance =
+                                                lighting.ambientColor * lighting.ambientLuminance,
+                                            .toneMapper = toneMapper,
                                             .ui = ui->endFrame(),
                                             .vsync = vsync};
         const auto report = renderer->renderFrame(frame);

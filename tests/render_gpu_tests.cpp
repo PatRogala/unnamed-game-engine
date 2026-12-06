@@ -12,6 +12,7 @@
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
+#include <glm/vector_relational.hpp>
 
 #include <array>
 #include <chrono>
@@ -80,16 +81,26 @@ glm::ivec4 pixelAtWindowPosition(const real::render::FrameCapture& capture,
                       capture.pixels.at(offset + 2), capture.pixels.at(offset + 3)};
 }
 
-// Whether two pixels are within one step of each other in every channel.
-bool closeTo(glm::ivec4 actual, glm::ivec4 expected) {
+// Whether two pixels are within the given number of steps of each other in every channel.
+bool within(glm::ivec4 actual, glm::ivec4 expected, int steps) {
     const glm::ivec4 difference = glm::abs(actual - expected);
-    return difference.x <= 1 && difference.y <= 1 && difference.z <= 1 && difference.w <= 1;
+    return difference.x <= steps && difference.y <= steps && difference.z <= steps &&
+           difference.w <= steps;
 }
 
+// Whether two pixels are within one step of each other in every channel.
+bool closeTo(glm::ivec4 actual, glm::ivec4 expected) {
+    return within(actual, expected, 1);
+}
+
+// The EV100 whose exposure multiplier is 1: 1 / (1.2 × 2^EV100) = 1.
+const float kUnitExposure = -std::log2(1.2F);
+
 // A camera at the origin facing -Z whose vertical field of view is a right angle, so that the
-// tangent of half of it is 1.
+// tangent of half of it is 1, and whose exposure lets all of the light through, so that the
+// tests can check what the shader computes without scaling it.
 real::render::Camera rightAngleCamera() {
-    return {.verticalFieldOfView = std::numbers::pi_v<float> / 2.0F};
+    return {.verticalFieldOfView = std::numbers::pi_v<float> / 2.0F, .ev100 = kUnitExposure};
 }
 
 // Where a world-space point lands in NDC, seen by rightAngleCamera() on the captured window. This
@@ -153,29 +164,35 @@ real::render::Drawable drawableOf(const real::render::Mesh& mesh, glm::vec4 base
     return {.mesh = &mesh, .material = {.baseColor = baseColor}, .transform = transform};
 }
 
-// A frame seen by rightAngleCamera() in which the light adds nothing and the ambient colour is
-// white, so that every surface shows exactly its base colour, for the tests that are not about
-// lighting.
+// A frame seen by rightAngleCamera() in which the light adds nothing, the ambient luminance is
+// 1 nit and nothing is tone mapped, so that every surface shows exactly its base colour, for the
+// tests that are not about lighting.
 real::render::FrameDesc unlitFrame(std::span<const real::render::Drawable> drawables,
                                    glm::vec4 clearColor = {0.0F, 0.0F, 0.0F, 1.0F}) {
     return {.clearColor = clearColor,
             .camera = rightAngleCamera(),
             .drawables = drawables,
-            .light = {.direction = {0.0F, -1.0F, 0.0F}, .color = {0.0F, 0.0F, 0.0F}},
-            .ambientColor = {1.0F, 1.0F, 1.0F}};
+            .light = {.direction = {0.0F, -1.0F, 0.0F}, .illuminance = 0.0F},
+            .ambientLuminance = {1.0F, 1.0F, 1.0F},
+            .toneMapper = real::render::ToneMapper::None};
 }
 
-// The colour Lambert shading gives a surface (docs/adr/0025-one-directional-light-with-lambert-
-// shading.md), where cosine is the cosine of the angle between its normal and the way towards the
-// light.
-glm::vec4 lambert(glm::vec4 baseColor, glm::vec3 ambientColor, glm::vec3 lightColor, float cosine) {
-    return {glm::vec3{baseColor} * (ambientColor + (lightColor * glm::max(cosine, 0.0F))),
-            baseColor.w};
+// The colour Lambert shading in physical units gives a surface seen with an exposure multiplier
+// of 1 (docs/adr/0026-physically-based-shading-in-physical-light-units.md): the ambient luminance
+// times the base colour, plus the base colour over pi times the light's colour and illuminance
+// times the cosine of the angle between the surface's normal and the way towards the light.
+glm::vec4 lambert(glm::vec4 baseColor, glm::vec3 ambientLuminance,
+                  const real::render::DirectionalLight& light, float cosine) {
+    const glm::vec3 base{baseColor};
+    const glm::vec3 direct =
+        base / std::numbers::pi_v<float> * light.color * light.illuminance * glm::max(cosine, 0.0F);
+    return {(base * ambientLuminance) + direct, baseColor.w};
 }
 
 } // namespace
 
-TEST_CASE("A frame capture holds the clear colour, encoded to sRGB", "[render][gpu]") {
+TEST_CASE("A frame capture holds the clear colour, encoded to sRGB but not tone mapped",
+          "[render][gpu]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
     const auto window = platform->createWindow({.title = "frame capture test"});
@@ -183,7 +200,8 @@ TEST_CASE("A frame capture holds the clear colour, encoded to sRGB", "[render][g
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
 
-    // One channel in sRGB's linear segment, below 0.0031308, and two on its curve.
+    // One channel in sRGB's linear segment, below 0.0031308, and two on its curve. The default
+    // tone mapper, PBR Neutral, would lower each of them.
     const glm::vec4 clearColor{0.002F, 0.214F, 0.5F, 1.0F};
     const auto capture = renderer->captureFrame({.clearColor = clearColor});
 
@@ -538,28 +556,34 @@ TEST_CASE("The tool UI is drawn over the scene with its sRGB colours as they are
 namespace {
 
 // The lighting tests draw one small square, which faces +Z in its local space, in front of
-// rightAngleCamera() and read the pixel at its centre. Their colours keep every result below 1,
-// where the back buffer would clip it.
+// rightAngleCamera() and read the pixel at its centre, with nothing tone mapped. Their colours and
+// light strengths keep every result below 1, where the back buffer would clip it.
 const glm::vec4 kLitBaseColor{0.5F, 0.4F, 0.3F, 1.0F};
 const glm::vec3 kLitAmbient{0.2F, 0.15F, 0.1F};
 const glm::vec3 kLitLightColor{0.6F, 0.7F, 0.8F};
+// In lux; with the base colour's 1/pi, a surface facing the light gets about half of its base
+// colour from it.
+constexpr float kLitIlluminance = 1.5F;
 
-// The pixel at the centre of the small square, placed by transform and lit by light.
+// The pixel at the centre of the small square, placed by transform, lit by light and seen through
+// camera.
 glm::ivec4 litSquareCentre(real::render::Renderer& renderer, glm::mat4 transform,
-                           const real::render::DirectionalLight& light) {
+                           const real::render::DirectionalLight& light,
+                           const real::render::Camera& camera = rightAngleCamera()) {
     const real::render::Mesh square = smallSquare(renderer);
     const std::array drawables{drawableOf(square, kLitBaseColor, transform)};
-    const auto capture = renderer.captureFrame({.camera = rightAngleCamera(),
+    const auto capture = renderer.captureFrame({.camera = camera,
                                                 .drawables = drawables,
                                                 .light = light,
-                                                .ambientColor = kLitAmbient});
+                                                .ambientLuminance = kLitAmbient,
+                                                .toneMapper = real::render::ToneMapper::None});
     REQUIRE(capture.has_value());
     return pixelAt(*capture, ndcOf(glm::vec3{transform[3]}, *capture));
 }
 
 } // namespace
 
-TEST_CASE("A surface facing the light gets the ambient colour and all of the light",
+TEST_CASE("A surface facing the light gets the ambient light and all of the light's illuminance",
           "[render][gpu][lighting]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
@@ -569,14 +593,14 @@ TEST_CASE("A surface facing the light gets the ambient colour and all of the lig
     REQUIRE(renderer.has_value());
 
     // Travelling along -Z, straight into the square's face; its length does not matter.
-    const real::render::DirectionalLight light{.direction = {0.0F, 0.0F, -3.0F},
-                                               .color = kLitLightColor};
+    const real::render::DirectionalLight light{
+        .direction = {0.0F, 0.0F, -3.0F}, .color = kLitLightColor, .illuminance = kLitIlluminance};
 
     CHECK(closeTo(litSquareCentre(*renderer, translation({0.0F, 0.0F, -1.0F}), light),
-                  expectedBytes(lambert(kLitBaseColor, kLitAmbient, kLitLightColor, 1.0F))));
+                  expectedBytes(lambert(kLitBaseColor, kLitAmbient, light, 1.0F))));
 }
 
-TEST_CASE("A surface facing away from the light gets only the ambient colour",
+TEST_CASE("A surface facing away from the light gets only the ambient light",
           "[render][gpu][lighting]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
@@ -586,8 +610,8 @@ TEST_CASE("A surface facing away from the light gets only the ambient colour",
     REQUIRE(renderer.has_value());
 
     // Travelling along +Z, so it reaches the square from behind.
-    const real::render::DirectionalLight light{.direction = {0.0F, 0.0F, 1.0F},
-                                               .color = kLitLightColor};
+    const real::render::DirectionalLight light{
+        .direction = {0.0F, 0.0F, 1.0F}, .color = kLitLightColor, .illuminance = kLitIlluminance};
 
     CHECK(closeTo(litSquareCentre(*renderer, translation({0.0F, 0.0F, -1.0F}), light),
                   expectedBytes(glm::vec4{glm::vec3{kLitBaseColor} * kLitAmbient, 1.0F})));
@@ -605,10 +629,11 @@ TEST_CASE("A surface at 60 degrees to the light gets half of it", "[render][gpu]
     const float angle = std::numbers::pi_v<float> / 3.0F;
     const real::render::DirectionalLight light{
         .direction = {std::sin(angle) * 0.6F, -std::sin(angle) * 0.8F, -std::cos(angle)},
-        .color = kLitLightColor};
+        .color = kLitLightColor,
+        .illuminance = kLitIlluminance};
 
     CHECK(closeTo(litSquareCentre(*renderer, translation({0.0F, 0.0F, -1.0F}), light),
-                  expectedBytes(lambert(kLitBaseColor, kLitAmbient, kLitLightColor, 0.5F))));
+                  expectedBytes(lambert(kLitBaseColor, kLitAmbient, light, 0.5F))));
 }
 
 TEST_CASE("A turned and unevenly stretched surface is lit by the way it truly faces",
@@ -630,10 +655,162 @@ TEST_CASE("A turned and unevenly stretched surface is lit by the way it truly fa
     const glm::vec3 across{transform * glm::vec4{1.0F, 0.0F, 0.0F, 0.0F}};
     const glm::vec3 up{transform * glm::vec4{0.0F, 1.0F, 0.0F, 0.0F}};
     const glm::vec3 facing = glm::normalize(glm::cross(across, up));
-    const real::render::DirectionalLight light{.direction = -facing, .color = kLitLightColor};
+    const real::render::DirectionalLight light{
+        .direction = -facing, .color = kLitLightColor, .illuminance = kLitIlluminance};
 
     CHECK(closeTo(litSquareCentre(*renderer, transform, light),
-                  expectedBytes(lambert(kLitBaseColor, kLitAmbient, kLitLightColor, 1.0F))));
+                  expectedBytes(lambert(kLitBaseColor, kLitAmbient, light, 1.0F))));
+}
+
+TEST_CASE("Each EV100 step up halves the light that reaches the back buffer",
+          "[render][gpu][lighting]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "exposure test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    // Two steps up from an exposure multiplier of 1 lets a quarter of the light through, so four
+    // times the light and ambient give what the unscaled formula gives.
+    real::render::Camera stoppedDown = rightAngleCamera();
+    stoppedDown.ev100 += 2.0F;
+    const real::render::DirectionalLight light{.direction = {0.0F, 0.0F, -1.0F},
+                                               .color = kLitLightColor,
+                                               .illuminance = 4.0F * kLitIlluminance};
+    const real::render::Mesh square = smallSquare(*renderer);
+    const glm::vec3 centre{0.0F, 0.0F, -1.0F};
+    const std::array drawables{drawableOf(square, kLitBaseColor, translation(centre))};
+    const auto capture = renderer->captureFrame({.camera = stoppedDown,
+                                                 .drawables = drawables,
+                                                 .light = light,
+                                                 .ambientLuminance = 4.0F * kLitAmbient,
+                                                 .toneMapper = real::render::ToneMapper::None});
+    REQUIRE(capture.has_value());
+
+    const real::render::DirectionalLight unscaled{
+        .direction = light.direction, .color = kLitLightColor, .illuminance = kLitIlluminance};
+    CHECK(closeTo(pixelAt(*capture, ndcOf(centre, *capture)),
+                  expectedBytes(lambert(kLitBaseColor, kLitAmbient, unscaled, 1.0F))));
+}
+
+namespace {
+
+// Khronos PBR Neutral as its reference implementation computes it, on the CPU, to check the
+// shader's against: https://github.com/KhronosGroup/ToneMapping/tree/main/PBR_Neutral
+glm::vec3 pbrNeutral(glm::vec3 color) {
+    constexpr float kStartCompression = 0.8F - 0.04F;
+    constexpr float kDesaturation = 0.15F;
+    const float x = glm::min(color.x, glm::min(color.y, color.z));
+    const float offset = x < 0.08F ? x - (6.25F * x * x) : 0.04F;
+    color -= offset;
+    const float peak = glm::max(color.x, glm::max(color.y, color.z));
+    if (peak < kStartCompression) {
+        return color;
+    }
+    constexpr float kD = 1.0F - kStartCompression;
+    const float newPeak = 1.0F - (kD * kD / (peak + kD - kStartCompression));
+    color *= newPeak / peak;
+    const float g = 1.0F - (1.0F / ((kDesaturation * (peak - newPeak)) + 1.0F));
+    return glm::mix(color, glm::vec3{newPeak}, g);
+}
+
+// The pixel at the centre of a small square lit only by an ambient luminance of 1 nit and seen
+// with an exposure multiplier of 1, so that the high dynamic range target holds exactly its base
+// colour, then tone mapped with the given tone mapper.
+glm::ivec4 toneMappedSquareCentre(real::render::Renderer& renderer, glm::vec4 baseColor,
+                                  real::render::ToneMapper toneMapper) {
+    const real::render::Mesh square = smallSquare(renderer);
+    const glm::vec3 centre{0.0F, 0.0F, -1.0F};
+    const std::array drawables{drawableOf(square, baseColor, translation(centre))};
+    real::render::FrameDesc frame = unlitFrame(drawables);
+    frame.toneMapper = toneMapper;
+    const auto capture = renderer.captureFrame(frame);
+    REQUIRE(capture.has_value());
+    return pixelAt(*capture, ndcOf(centre, *capture));
+}
+
+} // namespace
+
+TEST_CASE("PBR Neutral leaves a mid-grey below its compression threshold as the reference does",
+          "[render][gpu][tone_mapping]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "tone mapping test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    // Below the threshold PBR Neutral only takes away the 4% a dielectric's specular reflection
+    // adds to a lit surface, so 0.18 grey with that 4% on top comes out as 0.18 grey: unchanged
+    // in hue, saturation and brightness.
+    const glm::vec4 midGreyWithSpecular{0.22F, 0.22F, 0.22F, 1.0F};
+    const glm::vec3 reference = pbrNeutral(glm::vec3{midGreyWithSpecular});
+    REQUIRE(glm::all(glm::lessThan(glm::abs(reference - glm::vec3{0.18F}), glm::vec3{1e-6F})));
+
+    CHECK(closeTo(toneMappedSquareCentre(*renderer, midGreyWithSpecular,
+                                         real::render::ToneMapper::PbrNeutral),
+                  expectedBytes(glm::vec4{0.18F, 0.18F, 0.18F, 1.0F})));
+}
+
+TEST_CASE("PBR Neutral keeps a very bright colour below 1 as the reference does",
+          "[render][gpu][tone_mapping]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "tone mapping test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    // Four times brighter than the display's white, and tinted, so that the desaturation of the
+    // highlights shows. Much brighter inputs come so close to 1 that 8 bits cannot tell them
+    // from it.
+    const glm::vec4 bright{4.0F, 3.0F, 2.0F, 1.0F};
+    const glm::vec3 reference = pbrNeutral(glm::vec3{bright});
+    REQUIRE(glm::all(glm::lessThan(reference, glm::vec3{1.0F})));
+
+    const glm::ivec4 pixel =
+        toneMappedSquareCentre(*renderer, bright, real::render::ToneMapper::PbrNeutral);
+    CHECK(closeTo(pixel, expectedBytes(glm::vec4{reference, 1.0F})));
+    CHECK(pixel.x < 255);
+    CHECK(pixel.y < 255);
+    CHECK(pixel.z < 255);
+}
+
+TEST_CASE("Without tone mapping a colour brighter than 1 is clipped",
+          "[render][gpu][tone_mapping]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "tone mapping test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    CHECK(closeTo(
+        toneMappedSquareCentre(*renderer, {4.0F, 0.5F, 2.0F, 1.0F}, real::render::ToneMapper::None),
+        expectedBytes(glm::vec4{1.0F, 0.5F, 1.0F, 1.0F})));
+}
+
+TEST_CASE("AgX keeps a very bright colour below 1 and black black", "[render][gpu][tone_mapping]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "tone mapping test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const glm::ivec4 bright =
+        toneMappedSquareCentre(*renderer, {4.0F, 3.0F, 2.0F, 1.0F}, real::render::ToneMapper::AgX);
+    CHECK(bright.x < 255);
+    CHECK(bright.y < 255);
+    CHECK(bright.z < 255);
+    // Brighter channels stay brighter.
+    CHECK(bright.x > bright.y);
+    CHECK(bright.y > bright.z);
+
+    const glm::ivec4 black =
+        toneMappedSquareCentre(*renderer, {0.0F, 0.0F, 0.0F, 1.0F}, real::render::ToneMapper::AgX);
+    CHECK(within(black, {0, 0, 0, 255}, 2));
 }
 
 namespace {
@@ -668,13 +845,6 @@ glm::vec4 decoded(Texel texel) {
     const glm::vec4 encoded =
         glm::vec4{texel.at(0), texel.at(1), texel.at(2), texel.at(3)} / 255.0F;
     return {glm::convertSRGBToLinear(glm::vec3{encoded}), encoded.w};
-}
-
-// Whether two pixels are within the given number of steps of each other in every channel.
-bool within(glm::ivec4 actual, glm::ivec4 expected, int steps) {
-    const glm::ivec4 difference = glm::abs(actual - expected);
-    return difference.x <= steps && difference.y <= steps && difference.z <= steps &&
-           difference.w <= steps;
 }
 
 } // namespace
