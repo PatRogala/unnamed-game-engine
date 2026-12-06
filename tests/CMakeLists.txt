@@ -6,6 +6,7 @@ add_executable(real_engine_tests
     assert_tests.cpp
     editor_fly_camera_tests.cpp
     frame_clock_tests.cpp
+    frame_stats_tests.cpp
     io_file_tests.cpp
     log_tests.cpp
     math_conventions_tests.cpp

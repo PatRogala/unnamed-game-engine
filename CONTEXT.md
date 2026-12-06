@@ -95,6 +95,12 @@ The real time between the start of the previous frame and the start of this one.
 the first frame, and a stall, such as a debugger breakpoint, shows up in it unchanged.
 _Avoid_: Delta time, dt, elapsed time, tick
 
+**CPU time**:
+The part of a frame's frame time the CPU spends on the frame's own work, leaving out the time it
+waits for the GPU or the display. With vsync, frame time follows the display's refresh rate, but
+CPU time still shows how much work the frame took.
+_Avoid_: Frame time (which includes the waiting), CPU frame time, update time
+
 **Key**:
 A physical key, identified by its position on the keyboard rather than the character the
 keyboard layout prints on it. The key above S is the same key on QWERTY and AZERTY layouts.
@@ -204,6 +210,12 @@ A frame the CPU has finished recording that the GPU may still be executing. The 
 in flight limits how far the CPU can run ahead of the GPU.
 _Avoid_: Buffered frame, queued frame
 
+**GPU time**:
+How long the GPU spends executing one frame's work, from its first command to its last, tool UI
+included. It is known only once the GPU has finished that frame, so it arrives a frame or two
+after the CPU recorded it.
+_Avoid_: GPU frame time, render time, draw time
+
 ### Tools
 
 **Tool UI**:
@@ -212,9 +224,14 @@ what is running. It is never part of what a player of the game sees.
 _Avoid_: Debug UI, editor UI, GUI, HUD (which is in-game UI)
 
 **Panel**:
-One window of the tool UI, with its own title, showing one area of the engine, such as the camera
-or frame statistics.
+One window of the tool UI, with its own title, showing one area of the engine, such as the camera.
 _Avoid_: Window (kept for the operating-system window), widget, view
+
+**Stats overlay**:
+A small piece of tool UI fixed in a corner of the window, without a title, showing how fast frames
+run: frames per second, frame time, CPU time and GPU time. Unlike a panel, it cannot be moved,
+docked or clicked.
+_Avoid_: Panel (which has a title and can be moved), HUD, FPS counter, debug text
 
 **Fly camera**:
 A way of steering the camera through world space while the right mouse button is held: the mouse
