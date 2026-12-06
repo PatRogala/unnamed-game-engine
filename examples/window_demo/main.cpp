@@ -84,8 +84,8 @@ int main() {
     REAL_LOG_INFO(Platform, "window open, {}x{} pixels; press Escape to quit", pixelSize.x,
                   pixelSize.y);
 
-    // Without a renderer nothing waits for the display, so this loop keeps one CPU core busy.
-    // Presenting with vsync will pace it once there is one.
+    // Without a renderer nothing waits for the display, so this loop keeps one CPU core busy. The
+    // sandbox's loop is paced by presenting with vsync.
     bool running = true;
     while (running) {
         for (const auto& event : platform->pollEvents()) {

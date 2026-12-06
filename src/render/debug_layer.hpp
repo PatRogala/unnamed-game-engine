@@ -45,6 +45,10 @@ class DebugLayer {
     bool m_gpuBasedValidationEnabled = false;
 };
 
+// Logs why the device was removed and, if DRED was on (see DebugLayer::enable), which commands
+// the GPU had and had not finished and what memory a page fault hit.
+void logDeviceRemoval(ID3D12Device& device);
+
 } // namespace real::render::detail
 
 #endif // REAL_RENDER_DEBUG_LAYER_HPP

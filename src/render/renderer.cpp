@@ -1,11 +1,16 @@
 #include "real/render/renderer.hpp"
 
+#include "real/assert.hpp"
 #include "real/log.hpp"
+#include "real/platform/window.hpp"
 #include "real/render/adapter.hpp"
 
 #include <directx/d3dx12_check_feature_support.h>
+#include <glm/common.hpp>
+#include <glm/vec2.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -20,7 +25,29 @@
 
 namespace real::render {
 
+namespace {
+
+// See docs/adr/0011-presenting-to-the-window.md for these numbers and the format.
+constexpr std::size_t kFramesInFlight = 2;
+constexpr UINT kBackBufferCount = 3;
+constexpr DXGI_FORMAT kBackBufferFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
+// Flip-model swap chains reject sRGB formats, so the buffers are UNORM and the views that draw
+// into them encode linear colour to sRGB.
+constexpr DXGI_FORMAT kBackBufferViewFormat = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+
+} // namespace
+
 namespace detail {
+
+// What one frame in flight needs for itself while the GPU may still be executing it.
+struct FrameSlot {
+    // Holds the memory the frame's commands were recorded into; it cannot be reset until the
+    // GPU has finished them.
+    ComPtr<ID3D12CommandAllocator> allocator;
+    // The fence value signalled after the frame's commands; once the fence reaches it, the slot
+    // is free again.
+    UINT64 fenceValue = 0;
+};
 
 struct RendererState {
     RendererState() = default;
@@ -30,14 +57,36 @@ struct RendererState {
     RendererState& operator=(RendererState&&) = delete;
     ~RendererState();
 
+    // Blocks until the GPU has finished all work submitted before the fence was told to signal
+    // the value. On a removed device the fence reports every value as reached, so this cannot
+    // hang.
+    void waitForFence(UINT64 value) const {
+        if (fence->GetCompletedValue() < value) {
+            // A null event makes the call block until the fence reaches the value.
+            static_cast<void>(fence->SetEventOnCompletion(value, nullptr));
+        }
+    }
+
     // Declared first so that it is destroyed last, after every object that reports to it.
     DebugLayer debugLayer;
+    const platform::Window* window = nullptr;
     ComPtr<IDXGIFactory6> factory;
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> queue;
     ComPtr<ID3D12Fence> fence;
     // The value the queue was last told to signal the fence with.
     UINT64 lastFenceValue = 0;
+
+    ComPtr<IDXGISwapChain3> swapChain;
+    glm::ivec2 swapChainSize{0, 0};
+    std::array<ComPtr<ID3D12Resource>, kBackBufferCount> backBuffers;
+    // One render-target view per back buffer, in the same order.
+    ComPtr<ID3D12DescriptorHeap> rtvHeap;
+    UINT rtvDescriptorSize = 0;
+
+    std::array<FrameSlot, kFramesInFlight> frames;
+    ComPtr<ID3D12GraphicsCommandList7> commandList;
+    std::uint64_t frameNumber = 0;
 };
 
 // The GPU may still be using what the renderer owns, and releasing an object the GPU is using is
@@ -48,10 +97,8 @@ RendererState::~RendererState() {
         ++lastFenceValue;
         if (const HRESULT result = queue->Signal(fence.Get(), lastFenceValue); FAILED(result)) {
             REAL_LOG_ERROR(Render, "could not signal the fence at shutdown: {}", describe(result));
-        } else if (fence->GetCompletedValue() < lastFenceValue) {
-            // A null event makes the call block until the fence reaches the value. On a removed
-            // device the fence reports every value as reached, so this cannot hang.
-            static_cast<void>(fence->SetEventOnCompletion(lastFenceValue, nullptr));
+        } else {
+            waitForFence(lastFenceValue);
         }
     }
     if (device != nullptr) {
@@ -264,10 +311,228 @@ std::expected<void, Error> createQueue(detail::RendererState& state) {
     return {};
 }
 
+// Direct3D reports device removal through whichever call happens to notice it, so a failed call
+// is checked against the device before it is reported as anything else.
+Error frameFailure(detail::RendererState& state, std::string_view call, HRESULT result) {
+    if (FAILED(state.device->GetDeviceRemovedReason())) {
+        detail::logDeviceRemoval(*state.device.Get());
+        return Error::DeviceLost;
+    }
+    REAL_LOG_ERROR(Render, "{} failed: {}", call, describe(result));
+    return Error::FrameFailed;
+}
+
+std::expected<void, Error> createFrameResources(detail::RendererState& state) {
+    for (std::size_t index = 0; index < state.frames.size(); ++index) {
+        ComPtr<ID3D12CommandAllocator>& allocator = state.frames.at(index).allocator;
+        if (const HRESULT result = state.device->CreateCommandAllocator(
+                D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator));
+            FAILED(result)) {
+            REAL_LOG_ERROR(Render, "CreateCommandAllocator failed: {}", describe(result));
+            return std::unexpected(Error::DeviceCreationFailed);
+        }
+        allocator->SetName(std::format(L"frame {} command allocator", index).c_str());
+    }
+
+    // ID3D12Device4::CreateCommandList1 creates the list closed, ready for its first Reset, and
+    // version 7 of the list records Enhanced Barriers (docs/adr/0007-direct3d-12-on-windows.md).
+    ComPtr<ID3D12Device4> device4;
+    if (const HRESULT result = state.device.As(&device4); FAILED(result)) {
+        REAL_LOG_ERROR(Render, "ID3D12Device4 is not available: {}", describe(result));
+        return std::unexpected(Error::DeviceCreationFailed);
+    }
+    if (const HRESULT result = device4->CreateCommandList1(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                                           D3D12_COMMAND_LIST_FLAG_NONE,
+                                                           IID_PPV_ARGS(&state.commandList));
+        FAILED(result)) {
+        REAL_LOG_ERROR(Render, "CreateCommandList1 failed: {}", describe(result));
+        return std::unexpected(Error::DeviceCreationFailed);
+    }
+    state.commandList->SetName(L"frame command list");
+    return {};
+}
+
+// Gets the swap chain's buffers and creates a render-target view for each.
+std::expected<void, HRESULT> createBackBufferViews(detail::RendererState& state) {
+    D3D12_CPU_DESCRIPTOR_HANDLE view = state.rtvHeap->GetCPUDescriptorHandleForHeapStart();
+    for (UINT index = 0; index < kBackBufferCount; ++index) {
+        ComPtr<ID3D12Resource>& buffer = state.backBuffers.at(index);
+        if (const HRESULT result = state.swapChain->GetBuffer(index, IID_PPV_ARGS(&buffer));
+            FAILED(result)) {
+            return std::unexpected(result);
+        }
+        buffer->SetName(std::format(L"back buffer {}", index).c_str());
+        const D3D12_RENDER_TARGET_VIEW_DESC viewDesc{
+            .Format = kBackBufferViewFormat,
+            .ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D,
+            .Texture2D = {.MipSlice = 0, .PlaneSlice = 0},
+        };
+        state.device->CreateRenderTargetView(buffer.Get(), &viewDesc, view);
+        view.ptr += state.rtvDescriptorSize;
+    }
+    return {};
+}
+
+std::expected<void, Error> createSwapChain(detail::RendererState& state) {
+    auto* const hwnd = static_cast<HWND>(state.window->nativeHandle());
+    if (hwnd == nullptr) {
+        REAL_LOG_ERROR(Render, "the window has no operating-system window to present to; SDL's "
+                               "offscreen video driver has none");
+        return std::unexpected(Error::SwapChainCreationFailed);
+    }
+
+    // A swap chain cannot have zero size. If the window has no pixels yet, the first frame in
+    // which it has some resizes the swap chain to them.
+    state.swapChainSize = glm::max(state.window->pixelSize(), glm::ivec2{1, 1});
+    const DXGI_SWAP_CHAIN_DESC1 desc{
+        .Width = static_cast<UINT>(state.swapChainSize.x),
+        .Height = static_cast<UINT>(state.swapChainSize.y),
+        .Format = kBackBufferFormat,
+        .Stereo = FALSE,
+        .SampleDesc = {.Count = 1, .Quality = 0},
+        .BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT,
+        .BufferCount = kBackBufferCount,
+        .Scaling = DXGI_SCALING_STRETCH,
+        .SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD,
+        .AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED,
+        .Flags = 0,
+    };
+    // Direct3D 12 presents through the queue, not the device.
+    ComPtr<IDXGISwapChain1> swapChain;
+    if (const HRESULT result = state.factory->CreateSwapChainForHwnd(state.queue.Get(), hwnd, &desc,
+                                                                     nullptr, nullptr, &swapChain);
+        FAILED(result)) {
+        REAL_LOG_ERROR(Render, "CreateSwapChainForHwnd failed: {}", describe(result));
+        return std::unexpected(Error::SwapChainCreationFailed);
+    }
+    if (const HRESULT result = swapChain.As(&state.swapChain); FAILED(result)) {
+        REAL_LOG_ERROR(Render, "IDXGISwapChain3 is not available: {}", describe(result));
+        return std::unexpected(Error::SwapChainCreationFailed);
+    }
+    // DXGI's own Alt+Enter fullscreen toggle would fight SDL, which owns the window.
+    if (const HRESULT result = state.factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+        FAILED(result)) {
+        REAL_LOG_WARN(Render, "could not turn off DXGI's Alt+Enter: {}", describe(result));
+    }
+
+    const D3D12_DESCRIPTOR_HEAP_DESC heapDesc{
+        .Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+        .NumDescriptors = kBackBufferCount,
+        .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
+        .NodeMask = 0,
+    };
+    if (const HRESULT result =
+            state.device->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&state.rtvHeap));
+        FAILED(result)) {
+        REAL_LOG_ERROR(Render, "CreateDescriptorHeap failed: {}", describe(result));
+        return std::unexpected(Error::SwapChainCreationFailed);
+    }
+    state.rtvHeap->SetName(L"back buffer views");
+    state.rtvDescriptorSize =
+        state.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+
+    if (auto views = createBackBufferViews(state); !views) {
+        REAL_LOG_ERROR(Render, "IDXGISwapChain::GetBuffer failed: {}", describe(views.error()));
+        return std::unexpected(Error::SwapChainCreationFailed);
+    }
+    REAL_LOG_INFO(Render, "swap chain: {}x{} pixels, {} buffers, vsync on", state.swapChainSize.x,
+                  state.swapChainSize.y, kBackBufferCount);
+    return {};
+}
+
+// ResizeBuffers needs every reference to the old buffers released and the GPU done with them.
+std::expected<void, Error> resizeSwapChain(detail::RendererState& state, glm::ivec2 pixelSize) {
+    state.waitForFence(state.lastFenceValue);
+    for (ComPtr<ID3D12Resource>& buffer : state.backBuffers) {
+        buffer.Reset();
+    }
+    if (const HRESULT result =
+            state.swapChain->ResizeBuffers(0, static_cast<UINT>(pixelSize.x),
+                                           static_cast<UINT>(pixelSize.y), DXGI_FORMAT_UNKNOWN, 0);
+        FAILED(result)) {
+        const Error error = frameFailure(state, "IDXGISwapChain::ResizeBuffers", result);
+        return std::unexpected(error == Error::DeviceLost ? error : Error::SwapChainCreationFailed);
+    }
+    if (auto views = createBackBufferViews(state); !views) {
+        const Error error = frameFailure(state, "IDXGISwapChain::GetBuffer", views.error());
+        return std::unexpected(error == Error::DeviceLost ? error : Error::SwapChainCreationFailed);
+    }
+    state.swapChainSize = pixelSize;
+    REAL_LOG_DEBUG(Render, "swap chain resized to {}x{} pixels", pixelSize.x, pixelSize.y);
+    return {};
+}
+
+// A back buffer between frames is in the layout the display reads (PRESENT, which is COMMON);
+// drawing needs RENDER_TARGET. Enhanced Barriers state what the GPU must finish before
+// (sync and access) as well as the layout change.
+D3D12_TEXTURE_BARRIER backBufferBarrier(ID3D12Resource& buffer, bool toRenderTarget) {
+    D3D12_TEXTURE_BARRIER barrier{
+        .SyncBefore = D3D12_BARRIER_SYNC_NONE,
+        .SyncAfter = D3D12_BARRIER_SYNC_RENDER_TARGET,
+        .AccessBefore = D3D12_BARRIER_ACCESS_NO_ACCESS,
+        .AccessAfter = D3D12_BARRIER_ACCESS_RENDER_TARGET,
+        .LayoutBefore = D3D12_BARRIER_LAYOUT_PRESENT,
+        .LayoutAfter = D3D12_BARRIER_LAYOUT_RENDER_TARGET,
+        .pResource = &buffer,
+        // 0xffffffff as the first mip level means every subresource.
+        .Subresources = {.IndexOrFirstMipLevel = 0xffffffff,
+                         .NumMipLevels = 0,
+                         .FirstArraySlice = 0,
+                         .NumArraySlices = 0,
+                         .FirstPlane = 0,
+                         .NumPlanes = 0},
+        .Flags = D3D12_TEXTURE_BARRIER_FLAG_NONE,
+    };
+    if (!toRenderTarget) {
+        std::swap(barrier.SyncBefore, barrier.SyncAfter);
+        std::swap(barrier.AccessBefore, barrier.AccessAfter);
+        std::swap(barrier.LayoutBefore, barrier.LayoutAfter);
+    }
+    return barrier;
+}
+
+void recordBarrier(ID3D12GraphicsCommandList7& list, const D3D12_TEXTURE_BARRIER& barrier) {
+    const D3D12_BARRIER_GROUP group{
+        .Type = D3D12_BARRIER_TYPE_TEXTURE,
+        .NumBarriers = 1,
+        .pTextureBarriers = &barrier,
+    };
+    list.Barrier(1, &group);
+}
+
+std::expected<void, Error> recordFrame(detail::RendererState& state, detail::FrameSlot& slot,
+                                       const FrameDesc& frame) {
+    if (const HRESULT result = slot.allocator->Reset(); FAILED(result)) {
+        return std::unexpected(frameFailure(state, "ID3D12CommandAllocator::Reset", result));
+    }
+    ID3D12GraphicsCommandList7& list = *state.commandList.Get();
+    if (const HRESULT result = list.Reset(slot.allocator.Get(), nullptr); FAILED(result)) {
+        return std::unexpected(frameFailure(state, "ID3D12GraphicsCommandList::Reset", result));
+    }
+
+    const UINT backBufferIndex = state.swapChain->GetCurrentBackBufferIndex();
+    ID3D12Resource& backBuffer = *state.backBuffers.at(backBufferIndex).Get();
+    D3D12_CPU_DESCRIPTOR_HANDLE view = state.rtvHeap->GetCPUDescriptorHandleForHeapStart();
+    view.ptr += static_cast<SIZE_T>(backBufferIndex) * state.rtvDescriptorSize;
+
+    recordBarrier(list, backBufferBarrier(backBuffer, true));
+    const std::array color{frame.clearColor.x, frame.clearColor.y, frame.clearColor.z,
+                           frame.clearColor.w};
+    list.ClearRenderTargetView(view, color.data(), 0, nullptr);
+    recordBarrier(list, backBufferBarrier(backBuffer, false));
+
+    if (const HRESULT result = list.Close(); FAILED(result)) {
+        return std::unexpected(frameFailure(state, "ID3D12GraphicsCommandList::Close", result));
+    }
+    return {};
+}
+
 } // namespace
 
-std::expected<Renderer, Error> Renderer::create(const RendererDesc& desc) {
+std::expected<Renderer, Error> Renderer::create(const platform::Window& window,
+                                                const RendererDesc& desc) {
     auto state = std::make_unique<detail::RendererState>();
+    state->window = &window;
 
     if constexpr (kValidate) {
         state->debugLayer = detail::DebugLayer::enable(desc.gpuBasedValidation);
@@ -304,6 +569,13 @@ std::expected<Renderer, Error> Renderer::create(const RendererDesc& desc) {
     if (auto queue = createQueue(*state); !queue) {
         return std::unexpected(queue.error());
     }
+    if (auto frames = createFrameResources(*state); !frames) {
+        return std::unexpected(frames.error());
+    }
+    if (auto swapChain = createSwapChain(*state); !swapChain) {
+        state->debugLayer.logDxgiMessages();
+        return std::unexpected(swapChain.error());
+    }
 
     logRuntime(*state->device.Get());
     REAL_LOG_INFO(Render, "using {} ({} MiB dedicated video memory, driver {})",
@@ -326,5 +598,46 @@ Renderer::Renderer(std::unique_ptr<detail::RendererState> state) noexcept
 Renderer::Renderer(Renderer&& other) noexcept = default;
 Renderer& Renderer::operator=(Renderer&& other) noexcept = default;
 Renderer::~Renderer() = default;
+
+std::expected<void, Error> Renderer::renderFrame(const FrameDesc& frame) {
+    REAL_ASSERT(m_state != nullptr, "renderFrame on a moved-from renderer");
+    detail::RendererState& state = *m_state;
+
+    const glm::ivec2 pixelSize = state.window->pixelSize();
+    if (pixelSize.x <= 0 || pixelSize.y <= 0) {
+        return {};
+    }
+    if (pixelSize != state.swapChainSize) {
+        if (auto resized = resizeSwapChain(state, pixelSize); !resized) {
+            return resized;
+        }
+    }
+
+    detail::FrameSlot& slot = state.frames.at(state.frameNumber % kFramesInFlight);
+    state.waitForFence(slot.fenceValue);
+    if (auto recorded = recordFrame(state, slot, frame); !recorded) {
+        return recorded;
+    }
+
+    const std::array<ID3D12CommandList*, 1> lists{state.commandList.Get()};
+    state.queue->ExecuteCommandLists(static_cast<UINT>(lists.size()), lists.data());
+
+    // With a sync interval of 1, Present waits for the display's next refresh once the swap
+    // chain's queue of frames is full, which paces the main loop.
+    const HRESULT presented = state.swapChain->Present(1, 0);
+    state.debugLayer.logDxgiMessages();
+    if (FAILED(presented)) {
+        return std::unexpected(frameFailure(state, "IDXGISwapChain::Present", presented));
+    }
+
+    ++state.lastFenceValue;
+    if (const HRESULT result = state.queue->Signal(state.fence.Get(), state.lastFenceValue);
+        FAILED(result)) {
+        return std::unexpected(frameFailure(state, "ID3D12CommandQueue::Signal", result));
+    }
+    slot.fenceValue = state.lastFenceValue;
+    ++state.frameNumber;
+    return {};
+}
 
 } // namespace real::render

@@ -150,8 +150,10 @@ CI.
 `apps/sandbox` is the application the engine is developed against; each example, by contrast,
 shows one part of the engine's API. It opens a window, starts the renderer, and runs the main
 loop until the window is closed or Escape is pressed, then shuts down, logging each step under the
-`application` log category. The renderer logs the adapter it chose, the Direct3D 12 runtime it
-loaded, and which validation is on under the `render` category. The last line before shutdown gives the number of frames, the run time, and the average
+`application` log category. Each frame it clears the window to dark blue and presents it with
+vsync, so the loop runs at the display's refresh rate. The renderer logs the adapter it chose, the
+swap chain, the Direct3D 12 runtime it loaded, and which validation is on under the `render`
+category. The last line before shutdown gives the number of frames, the run time, and the average
 frame time:
 
 ```powershell
@@ -159,9 +161,9 @@ frame time:
 ```
 
 `--max-frames <count>` stops it after that many frames, as if it had been closed. The
-`sandbox.lifecycle` test uses it to run the whole lifecycle on SDL's offscreen video driver.
-Because the sandbox creates a renderer, that test needs a DirectX 12 Ultimate GPU; it has the
-CTest label `gpu`, so `ctest --label-exclude gpu` runs everything else on a machine without one.
+`sandbox.lifecycle` test uses it to run the whole lifecycle. Presenting needs a real window, so the
+test briefly opens one on the desktop, and it needs a DirectX 12 Ultimate GPU; it has the CTest
+label `gpu`, so `ctest --label-exclude gpu` runs everything else on a machine without either.
 
 `--gpu-validation` turns on Direct3D 12's GPU-based validation, which also checks what shaders
 access, at a large cost in speed. It has an effect only in builds with assertions enabled, where

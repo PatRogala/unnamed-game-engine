@@ -49,6 +49,15 @@ TEST_CASE("A window has the window size it was created with", "[platform]") {
     CHECK(window->pixelSize() == glm::ivec2{320, 240});
 }
 
+TEST_CASE("A window without an operating-system window has no native handle", "[platform]") {
+    auto platform = createOffscreenPlatform();
+
+    const auto window = platform.createWindow({.title = "test"});
+
+    REQUIRE(window.has_value());
+    CHECK(window->nativeHandle() == nullptr);
+}
+
 TEST_CASE("A key event from the operating system reaches the input state", "[platform]") {
     auto platform = createOffscreenPlatform();
 

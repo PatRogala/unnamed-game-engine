@@ -10,6 +10,12 @@ std::string_view toString(Error error) noexcept {
         return "no suitable adapter";
     case Error::DeviceCreationFailed:
         return "device creation failed";
+    case Error::SwapChainCreationFailed:
+        return "swap chain creation failed";
+    case Error::DeviceLost:
+        return "device lost";
+    case Error::FrameFailed:
+        return "frame failed";
     }
     REAL_UNREACHABLE();
 }

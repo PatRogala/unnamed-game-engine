@@ -133,6 +133,26 @@ size: a 1280×720 window at 200 % scaling is 2560×1440 pixels. The renderer onl
 pixel size.
 _Avoid_: Resolution (on its own), framebuffer size, drawable size
 
+**Swap chain**:
+The set of images the renderer draws into and the operating system shows in a window, taking
+turns. There is one per renderer, and its images always have the window's pixel size.
+_Avoid_: Surface, framebuffer, presentation path
+
+**Back buffer**:
+One image of the swap chain: the one the renderer draws the current frame into, while another
+image is on the display.
+_Avoid_: Framebuffer, render target (which can be any image the GPU draws into)
+
+**Present**:
+To hand a finished back buffer to the operating system to show on the window, at the display's
+next refresh.
+_Avoid_: Flip, swap, display
+
+**Device loss**:
+The GPU or its driver stops accepting the renderer's work, for example after a driver crash, a
+driver update, or a fault in the renderer's own commands. Nothing the renderer made survives it.
+_Avoid_: Device removal (Direct3D's term), GPU crash, TDR
+
 **Frame in flight**:
 A frame the CPU has finished recording that the GPU may still be executing. The number of frames
 in flight limits how far the CPU can run ahead of the GPU.
