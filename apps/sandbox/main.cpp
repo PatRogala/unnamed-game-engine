@@ -1,5 +1,6 @@
 #include "real/editor/fly_camera.hpp"
 #include "real/frame_clock.hpp"
+#include "real/frame_stats.hpp"
 #include "real/log.hpp"
 #include "real/platform/event.hpp"
 #include "real/platform/input_state.hpp"
@@ -23,11 +24,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <format>
 #include <iterator>
 #include <memory>
 #include <numbers>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <system_error>
 #include <variant>
@@ -156,6 +159,53 @@ void updateMouseCapture(real::platform::Platform& platform) {
     }
 }
 
+// A time in milliseconds, right-aligned to the same width as a missing one ("--"), so that the
+// overlay's columns stay put while the numbers change.
+std::string milliseconds(std::chrono::nanoseconds time) {
+    return std::format("{:6.2f}", std::chrono::duration<double, std::milli>(time).count());
+}
+
+// One line of the stats overlay for one kind of time: its average and its longest.
+std::string timeLine(std::string_view label, const std::optional<real::TimeSummary>& summary) {
+    if (!summary) {
+        return std::format("{} {:>6} ms  max {:>6}", label, "--", "--");
+    }
+    return std::format("{} {} ms  max {}", label, milliseconds(summary->average),
+                       milliseconds(summary->longest));
+}
+
+// The stats overlay (see CONTEXT.md): fixed in the window's top-right corner, without a title,
+// and letting every click through to the scene. Shows "--" for what has not been measured yet.
+// Call it between the tool UI's beginFrame() and endFrame().
+void showStatsOverlay(const std::optional<real::FrameSummary>& summary) {
+    const ImGuiViewport& viewport = *ImGui::GetMainViewport();
+    // Half a line from the corner, so that the margin grows with the display scale like the text.
+    const float margin = ImGui::GetFontSize() / 2.0F;
+    ImGui::SetNextWindowPos(
+        {viewport.WorkPos.x + viewport.WorkSize.x - margin, viewport.WorkPos.y + margin},
+        ImGuiCond_Always, {1.0F, 0.0F});
+    constexpr float kBackgroundAlpha = 0.35F;
+    ImGui::SetNextWindowBgAlpha(kBackgroundAlpha);
+    constexpr ImGuiWindowFlags kFlags =
+        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoDocking |
+        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+        ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing |
+        ImGuiWindowFlags_NoNav;
+    if (ImGui::Begin("##stats overlay", nullptr, kFlags)) {
+        const std::string frameLine =
+            summary ? std::format("{:4.0f} FPS {} ms", summary->framesPerSecond,
+                                  milliseconds(summary->frameTime.average))
+                    : std::format("{:>4} FPS {:>6} ms", "--", "--");
+        ImGui::TextUnformatted(frameLine.c_str());
+        const std::string cpuLine =
+            timeLine("CPU", summary ? std::optional{summary->cpuTime} : std::nullopt);
+        ImGui::TextUnformatted(cpuLine.c_str());
+        const std::string gpuLine = timeLine("GPU", summary ? summary->gpuTime : std::nullopt);
+        ImGui::TextUnformatted(gpuLine.c_str());
+    }
+    ImGui::End();
+}
+
 struct Options {
     // Stop after this many frames, as if the user had quit. Lets the smoke test run the whole
     // lifecycle without anyone closing the window.
@@ -260,6 +310,10 @@ bool run(const Options& options) {
 
     // A reason to stop ends the loop after the current frame finishes, never partway through it.
     real::FrameClock clock;
+    real::FrameStats stats;
+    // How long the previous frame's renderFrame() waited for the GPU and the display. That wait
+    // ended before this frame began, so it lies inside this frame's frame time.
+    std::chrono::nanoseconds previousWaitTime{0};
     std::chrono::nanoseconds runTime{0};
     std::uint64_t frameCount = 0;
     bool running = true;
@@ -283,6 +337,7 @@ bool run(const Options& options) {
         // Panels dock to the window's edges; the scene stays visible in the middle.
         ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
         ImGui::ShowDemoWindow();
+        showStatsOverlay(stats.latest());
 
         updateMouseCapture(*platform);
         flyCamera.update(flyCameraInput(platform->input()), frameTime);
@@ -300,11 +355,15 @@ bool run(const Options& options) {
                                             .camera = flyCamera.camera(),
                                             .drawables = drawables,
                                             .ui = ui->endFrame()};
-        if (auto rendered = renderer->renderFrame(frame); !rendered) {
+        const auto report = renderer->renderFrame(frame);
+        if (!report) {
             REAL_LOG_CRITICAL(Application, "could not render a frame: {}",
-                              real::render::toString(rendered.error()));
+                              real::render::toString(report.error()));
             return false;
         }
+        stats.add(
+            {.frameTime = frameTime, .waitTime = previousWaitTime, .gpuTime = report->gpuTime});
+        previousWaitTime = report->waitTime;
 
         ++frameCount;
         if (options.maxFrames && frameCount >= *options.maxFrames) {

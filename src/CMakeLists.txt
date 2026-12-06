@@ -8,6 +8,7 @@ add_library(real_engine STATIC
     assert.cpp
     editor/fly_camera.cpp
     frame_clock.cpp
+    frame_stats.cpp
     io/error.cpp
     io/file.cpp
     language_standard.cpp

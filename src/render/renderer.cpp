@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -48,6 +49,9 @@ constexpr DXGI_FORMAT kToolUiViewFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
 // cleared to 0, the depth of points infinitely far away (docs/math-conventions.md).
 constexpr DXGI_FORMAT kDepthFormat = DXGI_FORMAT_D32_FLOAT;
 constexpr float kDepthClearValue = 0.0F;
+// Each frame slot has two timestamp queries: one when the GPU starts the frame's commands, one
+// when it has finished them.
+constexpr UINT kTimestampsPerFrame = 2;
 
 // The triangles are copied byte for byte into a structured buffer, which the vertex shader reads
 // as its own Vertex struct (src/render/shaders/triangle.hlsl): three floats of position, then
@@ -95,6 +99,8 @@ struct FrameSlot {
     // The fence value signalled after the frame's commands; once the fence reaches it, the slot
     // is free again.
     UINT64 fenceValue = 0;
+    // Whether the slot's previous frame wrote timestamps that have not been read yet.
+    bool hasTimestamps = false;
 
     // The frame's triangles, in an upload heap: memory the CPU writes and the GPU reads directly.
     // Created on the first frame with triangles and replaced by a larger one when a frame has
@@ -116,10 +122,13 @@ struct RendererState {
     // Blocks until the GPU has finished all work submitted before the fence was told to signal
     // the value. On a removed device the fence reports every value as reached, so this cannot
     // hang.
-    void waitForFence(UINT64 value) const {
+    // The time it blocks is added to waitTime.
+    void waitForFence(UINT64 value) {
         if (fence->GetCompletedValue() < value) {
+            const auto start = std::chrono::steady_clock::now();
             // A null event makes the call block until the fence reaches the value.
             static_cast<void>(fence->SetEventOnCompletion(value, nullptr));
+            waitTime += std::chrono::steady_clock::now() - start;
         }
     }
 
@@ -149,6 +158,17 @@ struct RendererState {
     std::array<FrameSlot, kFramesInFlight> frames;
     ComPtr<ID3D12GraphicsCommandList7> commandList;
     std::uint64_t frameNumber = 0;
+    // How long the current renderFrame() or captureFrame() call has blocked so far, waiting for
+    // the GPU or the display.
+    std::chrono::nanoseconds waitTime{0};
+
+    // kTimestampsPerFrame timestamp queries per frame slot, in slot order, and the readback buffer
+    // the GPU copies their values into, in the same order, for the CPU to read once the slot's
+    // frame has finished.
+    ComPtr<ID3D12QueryHeap> timestampHeap;
+    ComPtr<ID3D12Resource> timestampReadback;
+    // How many timestamp ticks the queue counts per second.
+    UINT64 timestampFrequency = 0;
 
     ComPtr<ID3D12RootSignature> rootSignature;
     ComPtr<ID3D12PipelineState> trianglePipeline;
@@ -395,6 +415,58 @@ Error frameFailure(detail::RendererState& state, std::string_view call, HRESULT 
     return Error::FrameFailed;
 }
 
+// The timestamp queries that measure each frame's GPU time, and the buffer they are read through.
+std::expected<void, Error> createTimestampResources(detail::RendererState& state) {
+    if (const HRESULT result = state.queue->GetTimestampFrequency(&state.timestampFrequency);
+        FAILED(result)) {
+        REAL_LOG_ERROR(Render, "GetTimestampFrequency failed: {}", describe(result));
+        return std::unexpected(Error::DeviceCreationFailed);
+    }
+    constexpr UINT kQueryCount = static_cast<UINT>(kFramesInFlight) * kTimestampsPerFrame;
+    const D3D12_QUERY_HEAP_DESC heapDesc{
+        .Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
+        .Count = kQueryCount,
+        .NodeMask = 0,
+    };
+    if (const HRESULT result =
+            state.device->CreateQueryHeap(&heapDesc, IID_PPV_ARGS(&state.timestampHeap));
+        FAILED(result)) {
+        REAL_LOG_ERROR(Render, "CreateQueryHeap failed: {}", describe(result));
+        return std::unexpected(Error::DeviceCreationFailed);
+    }
+    state.timestampHeap->SetName(L"frame timestamps");
+
+    const D3D12_HEAP_PROPERTIES heap{
+        .Type = D3D12_HEAP_TYPE_READBACK,
+        .CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
+        .MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN,
+        .CreationNodeMask = 0,
+        .VisibleNodeMask = 0,
+    };
+    const D3D12_RESOURCE_DESC bufferDesc{
+        .Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
+        .Alignment = 0,
+        .Width = sizeof(UINT64) * kQueryCount,
+        .Height = 1,
+        .DepthOrArraySize = 1,
+        .MipLevels = 1,
+        .Format = DXGI_FORMAT_UNKNOWN,
+        .SampleDesc = {.Count = 1, .Quality = 0},
+        .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        .Flags = D3D12_RESOURCE_FLAG_NONE,
+    };
+    // A buffer in a readback heap must be created ready to be copied into.
+    if (const HRESULT result = state.device->CreateCommittedResource(
+            &heap, D3D12_HEAP_FLAG_NONE, &bufferDesc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+            IID_PPV_ARGS(&state.timestampReadback));
+        FAILED(result)) {
+        REAL_LOG_ERROR(Render, "CreateCommittedResource failed: {}", describe(result));
+        return std::unexpected(Error::DeviceCreationFailed);
+    }
+    state.timestampReadback->SetName(L"frame timestamps readback");
+    return {};
+}
+
 std::expected<void, Error> createFrameResources(detail::RendererState& state) {
     for (std::size_t index = 0; index < state.frames.size(); ++index) {
         ComPtr<ID3D12CommandAllocator>& allocator = state.frames.at(index).allocator;
@@ -422,7 +494,7 @@ std::expected<void, Error> createFrameResources(detail::RendererState& state) {
         return std::unexpected(Error::DeviceCreationFailed);
     }
     state.commandList->SetName(L"frame command list");
-    return {};
+    return createTimestampResources(state);
 }
 
 // The render-target view at the given index of the RTV heap.
@@ -759,7 +831,7 @@ std::expected<FrameCapture, Error> readPixels(detail::RendererState& state,
     const std::span source{static_cast<const std::uint8_t*>(mapped),
                            static_cast<std::size_t>(readback.size)};
 
-    FrameCapture capture{.pixelSize = state.swapChainSize, .pixels = {}};
+    FrameCapture capture{.pixelSize = state.swapChainSize, .pixels = {}, .report = {}};
     const auto rowSize = static_cast<std::size_t>(readback.rowSize);
     capture.pixels.reserve(rowSize * readback.rowCount);
     for (UINT row = 0; row < readback.rowCount; ++row) {
@@ -966,6 +1038,8 @@ std::expected<void, Error> recordFrame(detail::RendererState& state, detail::Fra
     if (const HRESULT result = list.Reset(slot.allocator.Get(), nullptr); FAILED(result)) {
         return std::unexpected(frameFailure(state, "ID3D12GraphicsCommandList::Reset", result));
     }
+    const UINT firstTimestamp = slotIndex * kTimestampsPerFrame;
+    list.EndQuery(state.timestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, firstTimestamp);
 
     const UINT backBufferIndex = state.swapChain->GetCurrentBackBufferIndex();
     ID3D12Resource& backBuffer = *state.backBuffers.at(backBufferIndex).Get();
@@ -991,6 +1065,12 @@ std::expected<void, Error> recordFrame(detail::RendererState& state, detail::Fra
         recordBarrier(list, backBuffer, kDrawing, kPresenting);
     }
 
+    list.EndQuery(state.timestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, firstTimestamp + 1);
+    list.ResolveQueryData(state.timestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, firstTimestamp,
+                          kTimestampsPerFrame, state.timestampReadback.Get(),
+                          sizeof(UINT64) * firstTimestamp);
+    slot.hasTimestamps = true;
+
     if (const HRESULT result = list.Close(); FAILED(result)) {
         return std::unexpected(frameFailure(state, "ID3D12GraphicsCommandList::Close", result));
     }
@@ -1012,9 +1092,45 @@ std::expected<bool, Error> prepareSwapChain(detail::RendererState& state) {
     return true;
 }
 
-// Records, submits, and presents one frame, with an optional copy for a frame capture.
-std::expected<void, Error> submitFrame(detail::RendererState& state, const FrameDesc& frame,
-                                       const Readback* readback) {
+// The GPU time of the slot's previous frame, from its timestamps, if it has any that have not been
+// read. The GPU must have finished that frame.
+std::expected<std::optional<std::chrono::nanoseconds>, Error>
+readGpuTime(detail::RendererState& state, detail::FrameSlot& slot, UINT slotIndex) {
+    if (!slot.hasTimestamps) {
+        return std::nullopt;
+    }
+    slot.hasTimestamps = false;
+
+    const std::size_t firstByte = sizeof(UINT64) * slotIndex * kTimestampsPerFrame;
+    const D3D12_RANGE readRange{.Begin = firstByte,
+                                .End = firstByte + (sizeof(UINT64) * kTimestampsPerFrame)};
+    void* mapped = nullptr;
+    if (const HRESULT result = state.timestampReadback->Map(0, &readRange, &mapped);
+        FAILED(result)) {
+        return std::unexpected(frameFailure(state, "ID3D12Resource::Map", result));
+    }
+    std::array<UINT64, kTimestampsPerFrame> ticks{};
+    std::memcpy(ticks.data(), static_cast<const std::byte*>(mapped) + firstByte, sizeof(ticks));
+    // An empty written range tells Direct3D the CPU wrote nothing.
+    const D3D12_RANGE writtenRange{.Begin = 0, .End = 0};
+    state.timestampReadback->Unmap(0, &writtenRange);
+
+    // Both come from the same queue, so the second is never earlier unless the values are
+    // meaningless, as after device loss.
+    if (ticks.at(1) < ticks.at(0) || state.timestampFrequency == 0) {
+        return std::nullopt;
+    }
+    // In double, as ticks times a billion can overflow 64 bits after a long run.
+    const double seconds = static_cast<double>(ticks.at(1) - ticks.at(0)) /
+                           static_cast<double>(state.timestampFrequency);
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::duration<double>(seconds));
+}
+
+// Records, submits, and presents one frame, with an optional copy for a frame capture. Returns
+// the GPU time of the frame the same frame slot held before, if it has one.
+std::expected<std::optional<std::chrono::nanoseconds>, Error>
+submitFrame(detail::RendererState& state, const FrameDesc& frame, const Readback* readback) {
     REAL_ASSERT(frame.ui == nullptr || state.toolUi != nullptr,
                 "FrameDesc::ui needs a renderer created with RendererDesc::toolUi");
     const auto slotIndex = static_cast<UINT>(state.frameNumber % kFramesInFlight);
@@ -1022,11 +1138,15 @@ std::expected<void, Error> submitFrame(detail::RendererState& state, const Frame
     // Until the GPU has finished the slot's previous frame, it may still read the slot's command
     // allocator and vertex buffer.
     state.waitForFence(slot.fenceValue);
+    const auto gpuTime = readGpuTime(state, slot, slotIndex);
+    if (!gpuTime) {
+        return std::unexpected(gpuTime.error());
+    }
     if (auto uploaded = uploadTriangles(state, slot, slotIndex, frame); !uploaded) {
-        return uploaded;
+        return std::unexpected(uploaded.error());
     }
     if (auto recorded = recordFrame(state, slot, slotIndex, frame, readback); !recorded) {
-        return recorded;
+        return std::unexpected(recorded.error());
     }
 
     const std::array<ID3D12CommandList*, 1> lists{state.commandList.Get()};
@@ -1034,7 +1154,9 @@ std::expected<void, Error> submitFrame(detail::RendererState& state, const Frame
 
     // With a sync interval of 1, Present waits for the display's next refresh once the swap
     // chain's queue of frames is full, which paces the main loop.
+    const auto presentStart = std::chrono::steady_clock::now();
     const HRESULT presented = state.swapChain->Present(1, 0);
+    state.waitTime += std::chrono::steady_clock::now() - presentStart;
     state.debugLayer.logDxgiMessages();
     if (FAILED(presented)) {
         return std::unexpected(frameFailure(state, "IDXGISwapChain::Present", presented));
@@ -1047,7 +1169,7 @@ std::expected<void, Error> submitFrame(detail::RendererState& state, const Frame
     }
     slot.fenceValue = state.lastFenceValue;
     ++state.frameNumber;
-    return {};
+    return *gpuTime;
 }
 
 } // namespace
@@ -1135,40 +1257,52 @@ Renderer::Renderer(Renderer&& other) noexcept = default;
 Renderer& Renderer::operator=(Renderer&& other) noexcept = default;
 Renderer::~Renderer() = default;
 
-std::expected<void, Error> Renderer::renderFrame(const FrameDesc& frame) {
+std::expected<FrameReport, Error> Renderer::renderFrame(const FrameDesc& frame) {
     REAL_ASSERT(m_state != nullptr, "renderFrame on a moved-from renderer");
     detail::RendererState& state = *m_state;
+    state.waitTime = std::chrono::nanoseconds{0};
 
     const auto drawable = prepareSwapChain(state);
     if (!drawable) {
         return std::unexpected(drawable.error());
     }
     if (!*drawable) {
-        return {};
+        return FrameReport{.gpuTime = std::nullopt, .waitTime = state.waitTime};
     }
-    return submitFrame(state, frame, nullptr);
+    const auto gpuTime = submitFrame(state, frame, nullptr);
+    if (!gpuTime) {
+        return std::unexpected(gpuTime.error());
+    }
+    return FrameReport{.gpuTime = *gpuTime, .waitTime = state.waitTime};
 }
 
 std::expected<FrameCapture, Error> Renderer::captureFrame(const FrameDesc& frame) {
     REAL_ASSERT(m_state != nullptr, "captureFrame on a moved-from renderer");
     detail::RendererState& state = *m_state;
+    state.waitTime = std::chrono::nanoseconds{0};
 
     const auto drawable = prepareSwapChain(state);
     if (!drawable) {
         return std::unexpected(drawable.error());
     }
     if (!*drawable) {
-        return FrameCapture{};
+        return FrameCapture{.pixelSize = {0, 0},
+                            .pixels = {},
+                            .report = {.gpuTime = std::nullopt, .waitTime = state.waitTime}};
     }
     const auto readback = createReadback(state);
     if (!readback) {
         return std::unexpected(readback.error());
     }
-    if (auto submitted = submitFrame(state, frame, &*readback); !submitted) {
-        return std::unexpected(submitted.error());
+    const auto gpuTime = submitFrame(state, frame, &*readback);
+    if (!gpuTime) {
+        return std::unexpected(gpuTime.error());
     }
     state.waitForFence(state.lastFenceValue);
-    return readPixels(state, *readback);
+    return readPixels(state, *readback).transform([&state, &gpuTime](FrameCapture capture) {
+        capture.report = {.gpuTime = *gpuTime, .waitTime = state.waitTime};
+        return capture;
+    });
 }
 
 } // namespace real::render

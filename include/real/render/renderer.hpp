@@ -10,9 +10,11 @@
 #include <glm/vec4.hpp>
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -90,6 +92,19 @@ struct FrameDesc {
     ImDrawData* ui = nullptr;
 };
 
+// What the renderer measured during one renderFrame() or captureFrame() call.
+struct FrameReport {
+    // The GPU time (see CONTEXT.md) of an earlier frame, one or two frames back, measured with
+    // timestamp queries around all of its commands, tool UI included. A frame's GPU time is known
+    // only once the GPU has finished it, which the call waits for before it reuses that frame's
+    // resources, so each frame's GPU time is reported exactly once. Empty when no earlier frame
+    // finished during the call, as in the first frames and while the window's pixel size is zero.
+    std::optional<std::chrono::nanoseconds> gpuTime;
+    // How long the call was blocked, waiting for the GPU to finish an earlier frame or for the
+    // display to take this one. The rest of the time between two frames is CPU time.
+    std::chrono::nanoseconds waitTime{0};
+};
+
 // A frame capture (see CONTEXT.md): a back buffer's pixels as the display gets them.
 struct FrameCapture {
     // The window's pixel size when the frame was rendered; zero if it had no pixels.
@@ -97,6 +112,9 @@ struct FrameCapture {
     // Four bytes per pixel, red, green, blue, alpha, with the colour sRGB-encoded. Rows run from
     // the top of the window down, with no padding between them.
     std::vector<std::uint8_t> pixels;
+    // What renderFrame() would have reported for the frame. Its wait includes waiting for the
+    // GPU to finish the captured frame.
+    FrameReport report;
 };
 
 // The owner of all GPU work for one window (see CONTEXT.md). It picks the adapter, creates the
@@ -128,17 +146,17 @@ class Renderer {
     Renderer& operator=(const Renderer&) = delete;
     ~Renderer();
 
-    // Records the frame, presents it, and returns once the CPU may describe the next one. With
-    // vsync this paces the main loop to the display. While the window's pixel size is zero,
-    // nothing is drawn and this succeeds. The swap chain follows the window's pixel size by
-    // itself.
+    // Records the frame, presents it, and returns once the CPU may describe the next one, with
+    // what it measured. With vsync this paces the main loop to the display. While the window's
+    // pixel size is zero, nothing is drawn and this succeeds. The swap chain follows the window's
+    // pixel size by itself.
     //
     //   DeviceLost               the GPU stopped accepting work; the reason and DRED's report
     //                            are logged, and the renderer cannot be used any further
     //   SwapChainCreationFailed  the swap chain could not be resized to the window
     //   FrameFailed              a Direct3D call failed for another reason, such as running out
     //                            of memory for the frame's triangles; it is logged
-    [[nodiscard]] std::expected<void, Error> renderFrame(const FrameDesc& frame);
+    [[nodiscard]] std::expected<FrameReport, Error> renderFrame(const FrameDesc& frame);
 
     // Like renderFrame(), and also returns a frame capture of what was presented. It waits until
     // the GPU has finished the frame, so it is slow: use it for tests and screenshots, not every

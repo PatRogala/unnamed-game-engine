@@ -12,6 +12,7 @@
 #include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -163,6 +164,32 @@ TEST_CASE("A frame capture shows the frame it was asked for, not an earlier one"
 
     REQUIRE(capture.has_value());
     CHECK(everyPixelIs(*capture, expectedBytes(requested)));
+}
+
+TEST_CASE("Each frame's GPU time is reported once the GPU has finished it", "[render][gpu]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "GPU time test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    // No earlier frame exists, so none can have finished.
+    const auto first = renderer->renderFrame({});
+    REQUIRE(first.has_value());
+    CHECK_FALSE(first->gpuTime.has_value());
+
+    // Once every frame slot has been used, each call reuses one and reports its previous frame.
+    // How long the GPU took depends on the machine, so only that it took some time is checked.
+    for (int frame = 0; frame < 2; ++frame) {
+        REQUIRE(renderer->renderFrame({}).has_value());
+    }
+    for (int frame = 0; frame < 3; ++frame) {
+        const auto report = renderer->renderFrame({});
+        REQUIRE(report.has_value());
+        REQUIRE(report->gpuTime.has_value());
+        CHECK(report->gpuTime.value_or(std::chrono::nanoseconds{0}) > std::chrono::nanoseconds{0});
+    }
 }
 
 TEST_CASE("A triangle covers its pixels with its colour and leaves the rest cleared",

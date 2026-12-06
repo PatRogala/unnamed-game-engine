@@ -178,7 +178,10 @@ Without the right button held they do nothing, and a right click that starts ove
 is left to the panel. The frame is presented with vsync, so the loop runs at the display's refresh
 rate. Over
 the scene it shows the tool UI: Dear ImGui's demo window, which can be moved, resized and docked
-to the window's edges ([ADR-0015](docs/adr/0015-dear-imgui-for-the-tool-ui.md)). The
+to the window's edges ([ADR-0015](docs/adr/0015-dear-imgui-for-the-tool-ui.md)), and in the
+top-right corner the stats overlay (see `CONTEXT.md`): frames per second and frame time, then CPU
+time and GPU time, each averaged over the last half second with the longest frame next to it, or
+`--` until they have been measured. Clicks pass through it to the scene. The
 renderer logs the adapter it chose, the swap chain, the Direct3D 12 runtime it loaded, and which
 validation is on under the `render` category. The last line before shutdown gives the number of frames, the run time, and the average
 frame time:
