@@ -28,6 +28,7 @@
 #include "d3d12.hpp"
 #include "debug_layer.hpp"
 #include "pipeline.hpp"
+#include "tool_ui_backend.hpp"
 
 namespace real::render {
 
@@ -40,6 +41,9 @@ constexpr DXGI_FORMAT kBackBufferFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
 // Flip-model swap chains reject sRGB formats, so the buffers are UNORM and the views that draw
 // into them encode linear colour to sRGB.
 constexpr DXGI_FORMAT kBackBufferViewFormat = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+// The tool UI's colours are already sRGB-encoded, so it is drawn through views that write them as
+// they are (docs/adr/0015-dear-imgui-for-the-tool-ui.md).
+constexpr DXGI_FORMAT kToolUiViewFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
 
 // The triangles are copied byte for byte into a structured buffer, which the vertex shader reads
 // as its own Vertex struct (src/render/shaders/triangle.hlsl): three floats of position, then
@@ -128,7 +132,8 @@ struct RendererState {
     ComPtr<IDXGISwapChain3> swapChain;
     glm::ivec2 swapChainSize{0, 0};
     std::array<ComPtr<ID3D12Resource>, kBackBufferCount> backBuffers;
-    // One render-target view per back buffer, in the same order.
+    // Two render-target views per back buffer: first one sRGB view per back buffer, in the same
+    // order, then one non-sRGB view per back buffer for the tool UI.
     ComPtr<ID3D12DescriptorHeap> rtvHeap;
     UINT rtvDescriptorSize = 0;
 
@@ -139,9 +144,13 @@ struct RendererState {
     ComPtr<ID3D12RootSignature> rootSignature;
     ComPtr<ID3D12PipelineState> trianglePipeline;
     // The descriptors shaders find their resources through. Descriptor i is the view of frame
-    // slot i's vertex buffer.
+    // slot i's vertex buffer; the kToolUiDescriptorCount after those belong to the tool UI.
     ComPtr<ID3D12DescriptorHeap> shaderHeap;
     UINT shaderDescriptorSize = 0;
+
+    // Only with RendererDesc::toolUi. Declared last, so that it shuts down first, while
+    // everything it uses still exists.
+    std::unique_ptr<ToolUiBackend> toolUi;
 };
 
 // The GPU may still be using what the renderer owns, and releasing an object the GPU is using is
@@ -407,9 +416,15 @@ std::expected<void, Error> createFrameResources(detail::RendererState& state) {
     return {};
 }
 
-// Gets the swap chain's buffers and creates a render-target view for each.
-std::expected<void, HRESULT> createBackBufferViews(detail::RendererState& state) {
+// The render-target view at the given index of the RTV heap.
+D3D12_CPU_DESCRIPTOR_HANDLE rtvAt(const detail::RendererState& state, UINT index) {
     D3D12_CPU_DESCRIPTOR_HANDLE view = state.rtvHeap->GetCPUDescriptorHandleForHeapStart();
+    view.ptr += static_cast<SIZE_T>(index) * state.rtvDescriptorSize;
+    return view;
+}
+
+// Gets the swap chain's buffers and creates their render-target views.
+std::expected<void, HRESULT> createBackBufferViews(detail::RendererState& state) {
     for (UINT index = 0; index < kBackBufferCount; ++index) {
         ComPtr<ID3D12Resource>& buffer = state.backBuffers.at(index);
         if (const HRESULT result = state.swapChain->GetBuffer(index, IID_PPV_ARGS(&buffer));
@@ -417,13 +432,15 @@ std::expected<void, HRESULT> createBackBufferViews(detail::RendererState& state)
             return std::unexpected(result);
         }
         buffer->SetName(std::format(L"back buffer {}", index).c_str());
-        const D3D12_RENDER_TARGET_VIEW_DESC viewDesc{
+        D3D12_RENDER_TARGET_VIEW_DESC viewDesc{
             .Format = kBackBufferViewFormat,
             .ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D,
             .Texture2D = {.MipSlice = 0, .PlaneSlice = 0},
         };
-        state.device->CreateRenderTargetView(buffer.Get(), &viewDesc, view);
-        view.ptr += state.rtvDescriptorSize;
+        state.device->CreateRenderTargetView(buffer.Get(), &viewDesc, rtvAt(state, index));
+        viewDesc.Format = kToolUiViewFormat;
+        state.device->CreateRenderTargetView(buffer.Get(), &viewDesc,
+                                             rtvAt(state, kBackBufferCount + index));
     }
     return {};
 }
@@ -472,7 +489,7 @@ std::expected<void, Error> createSwapChain(detail::RendererState& state) {
 
     const D3D12_DESCRIPTOR_HEAP_DESC heapDesc{
         .Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
-        .NumDescriptors = kBackBufferCount,
+        .NumDescriptors = 2 * kBackBufferCount,
         .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
         .NodeMask = 0,
     };
@@ -515,7 +532,7 @@ std::expected<void, Error> createDrawingResources(detail::RendererState& state) 
     // while recording them.
     const D3D12_DESCRIPTOR_HEAP_DESC heapDesc{
         .Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-        .NumDescriptors = static_cast<UINT>(kFramesInFlight),
+        .NumDescriptors = static_cast<UINT>(kFramesInFlight) + detail::kToolUiDescriptorCount,
         .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
         .NodeMask = 0,
     };
@@ -841,8 +858,20 @@ void recordDrawables(detail::RendererState& state, UINT slotIndex, const FrameDe
     }
 }
 
-// Records clearing the current back buffer, drawing the frame's triangles and, if a readback is
-// given, copying the back buffer there.
+// Records drawing the tool UI into the render target the view points to.
+void recordToolUi(detail::RendererState& state, ImDrawData& ui,
+                  D3D12_CPU_DESCRIPTOR_HANDLE renderTarget) {
+    ID3D12GraphicsCommandList7& list = *state.commandList.Get();
+    // ImGui's backend sets its own root signature, pipeline, viewport and scissor, but reads its
+    // textures through the heap the list has set.
+    std::array<ID3D12DescriptorHeap*, 1> heaps{state.shaderHeap.Get()};
+    list.SetDescriptorHeaps(static_cast<UINT>(heaps.size()), heaps.data());
+    list.OMSetRenderTargets(1, &renderTarget, FALSE, nullptr);
+    state.toolUi->record(list, ui);
+}
+
+// Records clearing the current back buffer, drawing the frame's triangles and tool UI and, if a
+// readback is given, copying the back buffer there.
 std::expected<void, Error> recordFrame(detail::RendererState& state, detail::FrameSlot& slot,
                                        UINT slotIndex, const FrameDesc& frame,
                                        const Readback* readback) {
@@ -856,8 +885,7 @@ std::expected<void, Error> recordFrame(detail::RendererState& state, detail::Fra
 
     const UINT backBufferIndex = state.swapChain->GetCurrentBackBufferIndex();
     ID3D12Resource& backBuffer = *state.backBuffers.at(backBufferIndex).Get();
-    D3D12_CPU_DESCRIPTOR_HANDLE view = state.rtvHeap->GetCPUDescriptorHandleForHeapStart();
-    view.ptr += static_cast<SIZE_T>(backBufferIndex) * state.rtvDescriptorSize;
+    const D3D12_CPU_DESCRIPTOR_HANDLE view = rtvAt(state, backBufferIndex);
 
     recordBarrier(list, backBuffer, kPresenting, kDrawing);
     const std::array color{frame.clearColor.x, frame.clearColor.y, frame.clearColor.z,
@@ -865,6 +893,9 @@ std::expected<void, Error> recordFrame(detail::RendererState& state, detail::Fra
     list.ClearRenderTargetView(view, color.data(), 0, nullptr);
     if (frameVertexCount(frame) > 0) {
         recordDrawables(state, slotIndex, frame, view);
+    }
+    if (frame.ui != nullptr) {
+        recordToolUi(state, *frame.ui, rtvAt(state, kBackBufferCount + backBufferIndex));
     }
     if (readback != nullptr) {
         recordBarrier(list, backBuffer, kDrawing, kCopying);
@@ -898,6 +929,8 @@ std::expected<bool, Error> prepareSwapChain(detail::RendererState& state) {
 // Records, submits, and presents one frame, with an optional copy for a frame capture.
 std::expected<void, Error> submitFrame(detail::RendererState& state, const FrameDesc& frame,
                                        const Readback* readback) {
+    REAL_ASSERT(frame.ui == nullptr || state.toolUi != nullptr,
+                "FrameDesc::ui needs a renderer created with RendererDesc::toolUi");
     const auto slotIndex = static_cast<UINT>(state.frameNumber % kFramesInFlight);
     detail::FrameSlot& slot = state.frames.at(slotIndex);
     // Until the GPU has finished the slot's previous frame, it may still read the slot's command
@@ -982,6 +1015,16 @@ std::expected<Renderer, Error> Renderer::create(const platform::Window& window,
     }
     if (auto drawing = createDrawingResources(*state); !drawing) {
         return std::unexpected(drawing.error());
+    }
+    if (desc.toolUi) {
+        auto toolUi = detail::ToolUiBackend::create(
+            *state->device.Get(), *state->queue.Get(), *state->shaderHeap.Get(),
+            static_cast<UINT>(kFramesInFlight), static_cast<UINT>(kFramesInFlight),
+            kToolUiViewFormat);
+        if (!toolUi) {
+            return std::unexpected(toolUi.error());
+        }
+        state->toolUi = std::move(*toolUi);
     }
 
     logRuntime(*state->device.Get());

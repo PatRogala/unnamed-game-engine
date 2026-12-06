@@ -16,6 +16,9 @@
 #include <span>
 #include <vector>
 
+// Declared, not included: only an application that draws the tool UI needs ImGui's headers.
+struct ImDrawData;
+
 namespace real::platform {
 class Window;
 } // namespace real::platform
@@ -32,6 +35,10 @@ struct RendererDesc {
     // Has the GPU check shader resource accesses as well. Much slower; only takes effect in builds
     // with assertions enabled, where the debug layer is on.
     bool gpuBasedValidation = false;
+    // Starts ImGui's Direct3D 12 backend, so that frames can draw the tool UI (FrameDesc::ui). The
+    // tool UI context must already exist, and must outlive the renderer
+    // (docs/adr/0015-dear-imgui-for-the-tool-ui.md).
+    bool toolUi = false;
 };
 
 // One corner of a triangle. The renderer copies it to the GPU byte for byte, so its layout is
@@ -74,6 +81,11 @@ struct FrameDesc {
     // The initializer lets a frame be described as {.clearColor = ...} without clang warning that
     // drawables is missing; clang-tidy calls it redundant.
     std::span<const Drawable> drawables{}; // NOLINT(readability-redundant-member-init)
+    // The tool UI, from tool_ui::Context::endFrame(), drawn over the drawables; nothing if null.
+    // Needs a renderer created with RendererDesc::toolUi. Unlike every other colour here, its
+    // colours are sRGB-encoded, as ImGui makes them. Not const, because drawing it updates the
+    // textures it points to.
+    ImDrawData* ui = nullptr;
 };
 
 // A frame capture (see CONTEXT.md): a back buffer's pixels as the display gets them.
@@ -103,7 +115,8 @@ class Renderer {
     //   DeviceCreationFailed     Direct3D 12 could not be started on the chosen adapter
     //   SwapChainCreationFailed  the window cannot be presented to, for example because it has
     //                            no operating-system window
-    //   PipelineCreationFailed   the device could not create what drawing needs
+    //   PipelineCreationFailed   the device could not create what drawing needs, ImGui's backend
+    //                            included
     [[nodiscard]] static std::expected<Renderer, Error> create(const platform::Window& window,
                                                                const RendererDesc& desc = {});
 

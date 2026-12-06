@@ -97,13 +97,15 @@ void applyWheelEvent(InputState& input, const SDL_MouseWheelEvent& event) {
 Platform::Platform() noexcept : m_ownsSdl(true) {}
 
 Platform::Platform(Platform&& other) noexcept
-    : m_input(other.m_input), m_ownsSdl(std::exchange(other.m_ownsSdl, false)) {}
+    : m_input(other.m_input), m_eventObserver(std::exchange(other.m_eventObserver, nullptr)),
+      m_ownsSdl(std::exchange(other.m_ownsSdl, false)) {}
 
 Platform::~Platform() {
     if (!m_ownsSdl) {
         return;
     }
     REAL_ASSERT(openWindowCount() == 0, "destroy every window before the platform");
+    REAL_ASSERT(!m_eventObserver, "destroy the tool UI context before the platform");
     SDL_Quit();
 }
 
@@ -150,6 +152,9 @@ std::vector<Event> Platform::pollEvents() {
     std::vector<Event> events;
     SDL_Event event{};
     while (SDL_PollEvent(&event)) {
+        if (m_eventObserver) {
+            m_eventObserver(event);
+        }
         switch (event.type) {
         case SDL_EVENT_QUIT:
             // Closing the only window also arrives as SDL_EVENT_QUIT, so window close requests

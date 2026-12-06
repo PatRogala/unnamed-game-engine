@@ -1,4 +1,5 @@
 find_package(glm CONFIG REQUIRED)
+find_package(imgui CONFIG REQUIRED)
 find_package(SDL3 CONFIG REQUIRED)
 # directx-headers is found by cmake/AgilitySdk.cmake.
 find_package(spdlog CONFIG REQUIRED)
@@ -21,6 +22,9 @@ add_library(real_engine STATIC
     render/error.cpp
     render/pipeline.cpp
     render/renderer.cpp
+    render/tool_ui_backend.cpp
+    tool_ui/context.cpp
+    tool_ui/error.cpp
     version.cpp)
 
 add_library(real::engine ALIAS real_engine)
@@ -42,8 +46,16 @@ target_link_libraries(real_engine
     PUBLIC
         glm::glm)
 
+# PUBLIC because applications build the tool UI with ImGui's own functions, and FrameDesc carries
+# ImGui's draw data. The port also builds ImGui's SDL3 and Direct3D 12 backends, which only
+# tool_ui/*.cpp and render/*.cpp use. See docs/adr/0015-dear-imgui-for-the-tool-ui.md.
+target_link_libraries(real_engine
+    PUBLIC
+        imgui::imgui)
+
 # PRIVATE because SDL appears only in the platform subsystem's implementation; its public
-# headers neither include SDL nor use its types. See docs/adr/0009-platform-api-shape.md.
+# headers neither include SDL nor use its types. See docs/adr/0009-platform-api-shape.md. Of the
+# other subsystems, only tool_ui talks to SDL, through src/platform/sdl_access.hpp.
 target_link_libraries(real_engine
     PRIVATE
         SDL3::SDL3)

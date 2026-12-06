@@ -8,6 +8,14 @@
     "directx-headers",
     "directx12-agility",
     "glm",
+    {
+      "name": "imgui",
+      "features": [
+        "docking-experimental",
+        "dx12-binding",
+        "sdl3-binding"
+      ]
+    },
     "sdl3",
     {
       "name": "spdlog",

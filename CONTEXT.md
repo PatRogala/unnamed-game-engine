@@ -134,15 +134,22 @@ none does.
 _Avoid_: GPU (when the listed device is meant), video card, physical device
 
 **Window size**:
-A window's size as the operating system lays it out, in logical units that DPI scaling
-enlarges. Used for layout and mouse coordinates, never for rendering.
+A window's size as the operating system lays it out, in the units mouse coordinates use. Used for
+layout and mouse coordinates, never for rendering. Whether it differs from pixel size depends on
+the operating system: on Windows they are the same, and the display scale says how much to
+enlarge content instead.
 _Avoid_: Resolution, screen size
 
 **Pixel size**:
-The number of pixels a window actually has. On a scaled display it is larger than the window
-size: a 1280×720 window at 200 % scaling is 2560×1440 pixels. The renderer only ever works in
-pixel size.
+The number of pixels a window actually has. On some operating systems, such as macOS, it is
+larger than the window size on a scaled display. The renderer only ever works in pixel size.
 _Avoid_: Resolution (on its own), framebuffer size, drawable size
+
+**Display scale**:
+How much the operating system asks content to be enlarged in a window to look the right physical
+size, such as 2.0 at 200 % scaling. It can change when the window moves to another display. The
+tool UI is enlarged by it.
+_Avoid_: DPI (a related but different number), content scale, zoom
 
 **Swap chain**:
 The set of images the renderer draws into and the operating system shows in a window, taking
