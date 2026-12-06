@@ -259,3 +259,79 @@ TEST_CASE("A fly camera takes over an existing camera", "[editor][fly_camera]") 
         CHECK(flyCamera.pitch() == -FlyCamera::kMaxPitch);
     }
 }
+
+TEST_CASE("Setting the position moves the camera there", "[editor][fly_camera]") {
+    FlyCamera flyCamera{cameraLooking(0.7F, 0.2F)};
+    flyCamera.setPosition({4.0F, -1.0F, 2.5F});
+    requireNear(flyCamera.camera().position, glm::vec3{4.0F, -1.0F, 2.5F});
+    requireNear(flyCamera.yaw(), 0.7F);
+    requireNear(flyCamera.pitch(), 0.2F);
+}
+
+TEST_CASE("Setting yaw and pitch turns the camera", "[editor][fly_camera]") {
+    FlyCamera flyCamera;
+
+    SECTION("the camera looks the way they say") {
+        flyCamera.setYaw(kQuarterTurn);
+        flyCamera.setPitch(kPi / 6.0F);
+        requireNear(flyCamera.yaw(), kQuarterTurn);
+        requireNear(flyCamera.pitch(), kPi / 6.0F);
+        requireNear(forwardOf(flyCamera.camera()),
+                    glm::vec3{-std::cos(kPi / 6.0F), std::sin(kPi / 6.0F), 0.0F});
+        requireNear(rightOf(flyCamera.camera()).y, 0.0F);
+    }
+    SECTION("yaw wraps around") {
+        flyCamera.setYaw((2.0F * kPi) + kQuarterTurn);
+        requireNear(flyCamera.yaw(), kQuarterTurn);
+    }
+    SECTION("pitch is clamped") {
+        flyCamera.setPitch(kPi);
+        CHECK(flyCamera.pitch() == FlyCamera::kMaxPitch);
+        flyCamera.setPitch(-kPi);
+        CHECK(flyCamera.pitch() == -FlyCamera::kMaxPitch);
+    }
+    SECTION("the position is kept") {
+        flyCamera.setPosition({1.0F, 2.0F, 3.0F});
+        flyCamera.setYaw(1.0F);
+        flyCamera.setPitch(-0.5F);
+        requireNear(flyCamera.camera().position, glm::vec3{1.0F, 2.0F, 3.0F});
+    }
+}
+
+TEST_CASE("Setting the field of view changes only the lens", "[editor][fly_camera]") {
+    FlyCamera flyCamera{cameraLooking(0.3F, -0.1F)};
+    flyCamera.setVerticalFieldOfView(1.1F);
+    CHECK(flyCamera.camera().verticalFieldOfView == 1.1F);
+    requireNear(flyCamera.yaw(), 0.3F);
+    requireNear(flyCamera.pitch(), -0.1F);
+}
+
+TEST_CASE("Setting the speed is the same speed the wheel changes", "[editor][fly_camera]") {
+    FlyCamera flyCamera;
+
+    SECTION("the wheel steps from the speed that was set") {
+        flyCamera.setSpeed(8.0F);
+        CHECK(flyCamera.speed() == 8.0F);
+        flyCamera.update({.speedSteps = 1.0F}, kFrame);
+        requireNear(flyCamera.speed(), 10.0F);
+    }
+    SECTION("the speed that was set moves the camera") {
+        flyCamera.setSpeed(2.0F);
+        flyCamera.update({.move = {0.0F, 0.0F, 1.0F}}, kFrame);
+        requireNear(flyCamera.camera().position, glm::vec3{0.0F, 0.0F, -2.0F * kFrameSeconds});
+    }
+    SECTION("the speed stays within its limits") {
+        flyCamera.setSpeed(1000.0F);
+        CHECK(flyCamera.speed() == FlyCamera::kMaxSpeed);
+        flyCamera.setSpeed(0.0F);
+        CHECK(flyCamera.speed() == FlyCamera::kMinSpeed);
+    }
+}
+
+TEST_CASE("Setting the sensitivity changes how far the mouse turns", "[editor][fly_camera]") {
+    FlyCamera flyCamera;
+    flyCamera.setSensitivity(0.01F);
+    CHECK(flyCamera.sensitivity() == 0.01F);
+    flyCamera.update({.look = {-10.0F, 0.0F}}, kFrame);
+    requireNear(flyCamera.yaw(), 0.1F);
+}

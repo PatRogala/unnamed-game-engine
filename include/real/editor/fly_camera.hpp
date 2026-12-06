@@ -82,9 +82,26 @@ class FlyCamera {
         return m_speed;
     }
 
+    // Radians per window size unit the mouse moves; greater than 0.
     [[nodiscard]] float sensitivity() const noexcept {
         return m_sensitivity;
     }
+
+    // The setters below let a tool UI edit what update() otherwise steers. They keep the same
+    // limits update() does: yaw wraps, and pitch and speed are clamped. Every value must be finite.
+
+    // In world space, in metres.
+    void setPosition(const glm::vec3& position);
+    // Radians, as yaw() returns them; wrapped to -pi to pi.
+    void setYaw(float yaw);
+    // Radians, as pitch() returns them; clamped to -kMaxPitch to kMaxPitch.
+    void setPitch(float pitch);
+    // Radians, between 0 and pi, as render::Camera::verticalFieldOfView.
+    void setVerticalFieldOfView(float verticalFieldOfView);
+    // Metres per second; clamped to kMinSpeed to kMaxSpeed.
+    void setSpeed(float speed);
+    // Radians per window size unit; greater than 0.
+    void setSensitivity(float sensitivity);
 
   private:
     void updateOrientation();

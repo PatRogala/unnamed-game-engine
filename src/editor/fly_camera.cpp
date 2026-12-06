@@ -81,6 +81,40 @@ void FlyCamera::update(const FlyCameraInput& input, std::chrono::nanoseconds fra
     m_camera.position += direction * (speed * seconds.count());
 }
 
+void FlyCamera::setPosition(const glm::vec3& position) {
+    REAL_ASSERT(isFinite(position), "the position must be finite");
+    m_camera.position = position;
+}
+
+void FlyCamera::setYaw(float yaw) {
+    REAL_ASSERT(std::isfinite(yaw), "yaw must be finite");
+    m_yaw = wrapAngle(yaw);
+    updateOrientation();
+}
+
+void FlyCamera::setPitch(float pitch) {
+    REAL_ASSERT(std::isfinite(pitch), "pitch must be finite");
+    m_pitch = std::clamp(pitch, -kMaxPitch, kMaxPitch);
+    updateOrientation();
+}
+
+void FlyCamera::setVerticalFieldOfView(float verticalFieldOfView) {
+    REAL_ASSERT(verticalFieldOfView > 0.0F && verticalFieldOfView < std::numbers::pi_v<float>,
+                "the vertical field of view must be between 0 and pi");
+    m_camera.verticalFieldOfView = verticalFieldOfView;
+}
+
+void FlyCamera::setSpeed(float speed) {
+    REAL_ASSERT(std::isfinite(speed), "speed must be finite");
+    m_speed = std::clamp(speed, kMinSpeed, kMaxSpeed);
+}
+
+void FlyCamera::setSensitivity(float sensitivity) {
+    REAL_ASSERT(std::isfinite(sensitivity) && sensitivity > 0.0F,
+                "sensitivity must be finite and greater than 0");
+    m_sensitivity = sensitivity;
+}
+
 void FlyCamera::updateOrientation() {
     // Yaw about world +Y, then pitch about the camera's own right axis; never a turn about its
     // forward axis, so there is no roll to accumulate.
