@@ -62,6 +62,17 @@ Clip space after the division by w: the visible volume becomes a fixed box whose
 the engine chooses.
 _Avoid_: Screen space (which means pixels)
 
+**Camera**:
+The point of view a frame is rendered from: where it is and which way it faces in world space,
+and how wide an angle it sees. It defines view space. The application says where the camera is;
+the renderer decides how its view becomes clip space.
+_Avoid_: Eye, viewpoint, viewer
+
+**Transform**:
+Where an object is placed in world space: how its local space is moved, rotated and scaled to
+become world space.
+_Avoid_: Model matrix, world matrix
+
 ### Platform and input
 
 **Application**:
@@ -157,6 +168,11 @@ _Avoid_: Flip, swap, display
 The side of a triangle from which its three corners appear in counterclockwise order. Only front
 faces are drawn; a triangle seen from behind is not drawn at all.
 _Avoid_: Front side, visible side, outward side
+
+**Drawable**:
+Something the application asks the renderer to draw in one frame: triangles in their own local
+space and the transform that places them. It lasts only for that frame.
+_Avoid_: Object, entity, mesh (kept for geometry that stays on the GPU across frames), model
 
 **Frame capture**:
 A copy of a back buffer's pixels, exactly as they are handed to the display, taken just before the
