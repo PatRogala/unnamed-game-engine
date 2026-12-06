@@ -239,6 +239,24 @@ turns it, keys move it along its own axes. The camera never rolls, and it cannot
 straight up or straight down.
 _Avoid_: Free camera, noclip, FPS camera
 
+**Pivot**:
+The point in world space the camera orbits around. It lies straight ahead of the camera, at a
+distance the camera keeps, so it moves with the camera when the camera flies.
+_Avoid_: Focus point, target, look-at point, orbit centre
+
+**Orbit**:
+Turning the camera around the pivot while the left mouse button, pressed with Alt held, stays
+held: the mouse turns it, the pivot stays where it is, and the camera stays the same distance from
+it, still looking at it. Like the fly camera, it never rolls and cannot look past straight up or
+straight down.
+_Avoid_: Tumble, arcball, rotate (on its own)
+
+**Camera drag**:
+A fly or an orbit in progress, from the button press that starts it until that button is
+released. Only one runs at a time, and while it runs it owns the mouse and the keyboard: the tool
+UI and the application's shortcuts get neither.
+_Avoid_: Navigation mode, camera mode, steering (on its own)
+
 **Mouse capture**:
 While it lasts, the cursor is hidden and held still, and the mouse reports only how far it moved.
 When it ends, the cursor reappears where it was when capture began.
