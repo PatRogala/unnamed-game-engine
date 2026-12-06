@@ -179,6 +179,13 @@ The `real_render_gpu_tests` executable holds the tests that create a renderer, s
 frame capture's pixels against the clear colour or a triangle's colour. Like the sandbox tests, they need a real window
 and a suitable GPU and have the `gpu` label.
 
+## Inspecting the GPU
+
+To see exactly what the renderer asks the GPU to do in a frame (each command, the pipeline state,
+the buffers and the shaders), record a GPU capture of the sandbox with RenderDoc.
+[`docs/gpu-capture.md`](docs/gpu-capture.md) explains how to take one and walks through the
+sandbox's frame.
+
 ## Layout
 
 | Path        | Contents                                                    |
