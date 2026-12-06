@@ -1,5 +1,5 @@
-#ifndef REAL_EDITOR_FLY_CAMERA_HPP
-#define REAL_EDITOR_FLY_CAMERA_HPP
+#ifndef REAL_EDITOR_EDITOR_CAMERA_HPP
+#define REAL_EDITOR_EDITOR_CAMERA_HPP
 
 #include "real/render/camera.hpp"
 
@@ -11,8 +11,8 @@
 
 namespace real::editor {
 
-// What the person steering a fly camera (see CONTEXT.md) asks for in one frame. The application
-// maps keys and the mouse to it; the fly camera never reads input devices itself.
+// What the person flying the camera (see "Fly camera" in CONTEXT.md) asks for in one frame. The
+// application maps keys and the mouse to it; the editor camera never reads input devices itself.
 struct FlyCameraInput {
     // x moves along the camera's right, y along world +Y, z along where the camera looks (up and
     // down included). Each component is between -1 and 1; a vector longer than 1, such as two
@@ -28,15 +28,18 @@ struct FlyCameraInput {
     bool fast = false;
 };
 
-// Steers a render::Camera through world space. It keeps yaw and pitch rather than accumulating
-// rotations into a quaternion, so the camera never rolls, and it never looks past straight up or
-// straight down.
+// Steers a render::Camera through world space in the ways an editor's viewport does: flying with
+// update() and orbiting the pivot with orbit() (see CONTEXT.md). Both turn the same yaw and pitch,
+// so switching between them never makes the camera jump. It keeps yaw and pitch rather than
+// accumulating rotations into a quaternion, so the camera never rolls, and it never looks past
+// straight up or straight down.
 //
-//   real::editor::FlyCamera flyCamera{initialCamera};
+//   real::editor::EditorCamera editorCamera{initialCamera, pivotDistance};
 //   ...
-//   flyCamera.update(input, frameTime);
-//   frame.camera = flyCamera.camera();
-class FlyCamera {
+//   editorCamera.update(input, frameTime);   // while flying
+//   editorCamera.orbit(mouseDelta);          // while orbiting
+//   frame.camera = editorCamera.camera();
+class EditorCamera {
   public:
     static constexpr float kDefaultSpeed = 5.0F;          // metres per second
     static constexpr float kMinSpeed = 0.1F;              // metres per second
@@ -49,18 +52,30 @@ class FlyCamera {
     // Longer frame times are cut to this for movement, so a debugger breakpoint does not throw
     // the camera across the scene.
     static constexpr std::chrono::milliseconds kMaxFrameTime{100};
+    static constexpr float kDefaultPivotDistance = 10.0F; // metres
+    static constexpr float kMinPivotDistance = 0.1F;      // metres
+    static constexpr float kMaxPivotDistance = 1000.0F;   // metres
 
     // At the origin, looking down -Z, with a default render::Camera's field of view and near
-    // plane.
-    FlyCamera() = default;
+    // plane, and the pivot kDefaultPivotDistance ahead.
+    EditorCamera() = default;
 
     // Starts from camera's position, field of view and near plane, and looks where it looks. Any
-    // roll is dropped, and a pitch beyond kMaxPitch is clamped to it.
-    explicit FlyCamera(const render::Camera& camera);
+    // roll is dropped, and a pitch beyond kMaxPitch is clamped to it. The pivot lies pivotDistance
+    // metres ahead, which must be finite and greater than 0 and is clamped to kMinPivotDistance to
+    // kMaxPivotDistance.
+    explicit EditorCamera(const render::Camera& camera,
+                          float pivotDistance = kDefaultPivotDistance);
 
     // Turns by input.look, changes the speed by input.speedSteps, then moves by input.move for
     // frameTime, which must not be negative.
     void update(const FlyCameraInput& input, std::chrono::nanoseconds frameTime);
+
+    // Orbits the pivot by look, how far the mouse moved in window size units as
+    // FlyCameraInput::look has it: turns as flying would, with the same sensitivity and pitch
+    // limit, then places the camera pivotDistance() behind the pivot, so the pivot stays where it
+    // was and the camera keeps looking at it.
+    void orbit(const glm::vec2& look);
 
     [[nodiscard]] const render::Camera& camera() const noexcept {
         return m_camera;
@@ -87,6 +102,14 @@ class FlyCamera {
         return m_sensitivity;
     }
 
+    // Metres from the camera to the pivot, within kMinPivotDistance to kMaxPivotDistance.
+    [[nodiscard]] float pivotDistance() const noexcept {
+        return m_pivotDistance;
+    }
+
+    // The point in world space pivotDistance() straight ahead of the camera.
+    [[nodiscard]] glm::vec3 pivot() const noexcept;
+
     // The setters below let a tool UI edit what update() otherwise steers. They keep the same
     // limits update() does: yaw wraps, and pitch and speed are clamped. Every value must be finite.
 
@@ -102,8 +125,13 @@ class FlyCamera {
     void setSpeed(float speed);
     // Radians per window size unit; greater than 0.
     void setSensitivity(float sensitivity);
+    // Metres; clamped to kMinPivotDistance to kMaxPivotDistance. The camera stays where it is, so
+    // the pivot moves along where it looks.
+    void setPivotDistance(float pivotDistance);
 
   private:
+    // Turns yaw and pitch by look, as FlyCameraInput::look has it.
+    void turn(const glm::vec2& look);
     void updateOrientation();
 
     render::Camera m_camera;
@@ -111,8 +139,9 @@ class FlyCamera {
     float m_pitch = 0.0F;
     float m_speed = kDefaultSpeed;
     float m_sensitivity = kDefaultSensitivity;
+    float m_pivotDistance = kDefaultPivotDistance;
 };
 
 } // namespace real::editor
 
-#endif // REAL_EDITOR_FLY_CAMERA_HPP
+#endif // REAL_EDITOR_EDITOR_CAMERA_HPP

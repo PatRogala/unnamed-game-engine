@@ -161,8 +161,8 @@ loop until the window is closed or Escape is pressed, then shuts down, logging e
 scene to judge motion and depth by: a checkered ground of one-metre squares, 40 m along each side,
 and eight one-metre cubes with a different colour on each face, spread across about 20 m at
 different distances and heights, two of them turning about their vertical axes. The camera starts
-above and behind the scene, looking down at it, and is a fly camera (see `CONTEXT.md`), steered as
-in the viewports of other editors:
+above and behind the scene, looking down at it, and is steered as in the viewports of other
+editors: it flies and it orbits (see `CONTEXT.md`).
 
 | Input | While the right mouse button is held |
 | --- | --- |
@@ -173,19 +173,31 @@ in the viewports of other editors:
 | Shift | Four times as fast |
 | Mouse wheel | Raise or lower the speed |
 
-The keys are physical keys, so on an AZERTY keyboard the keys in the same places move the camera: Z Q S D, with E and A for up and down.
-Without the right button held they do nothing, and a right click that starts over a tool UI panel,
-or while a drag that began on one is still going on, is left to the panel. While the camera is
-being steered the tool UI gets neither the mouse nor the keyboard, so nothing under the hidden
+| Input | While the left mouse button, pressed with either Alt held, is held |
+| --- | --- |
+| Mouse | Orbit the pivot; the cursor is hidden and reappears where it was on release |
+
+The pivot starts on the point the camera first looks at and stays a fixed distance ahead of the
+camera, so flying carries it along ([ADR-0019](docs/adr/0019-orbiting-the-camera.md)). An orbit
+ends only when the left button is released; letting go of Alt first does not end it. Keys and the
+wheel do nothing during an orbit, and only one of flying and orbiting runs at a time: the other's
+button is ignored until the running one's button is released.
+
+The flying keys are physical keys, so on an AZERTY keyboard the keys in the same places move the camera: Z Q S D, with E and A for up and down.
+Without the right button held they do nothing, and a right click, or an Alt+left click, that
+starts over a tool UI panel, or while a drag that began on one is still going on, is left to the
+panel. While the camera is being steered the tool UI gets neither the mouse nor the keyboard, so nothing under the hidden
 cursor is hovered or clicked and WASD never reaches a text field. Escape is ignored while the
 camera is being steered and while a text field has the keyboard; there it only leaves the field. The frame is presented with vsync, so the loop runs at the display's refresh
 rate, unless vsync is turned off. Over
 the scene it shows the tool UI: the Camera and Rendering panels, which can be moved, resized and
 docked to the window's edges ([ADR-0015](docs/adr/0015-dear-imgui-for-the-tool-ui.md)).
 The Camera panel shows the camera's position in metres, its yaw, pitch and vertical field of view
-in degrees, and the fly speed and mouse sensitivity, all following the camera as it flies; editing
-any of them changes the camera in the same frame, and the speed is the same one the mouse wheel
-changes. *Reset camera* goes back to the starting view, keeping the speed and sensitivity. In the
+in degrees, the fly speed and mouse sensitivity, and the pivot distance, all following the camera
+as it flies and orbits; editing any of them changes the camera in the same frame, and the speed is
+the same one the mouse wheel changes. Editing the pivot distance moves the pivot, not the camera.
+*Reset camera* goes back to the starting view and pivot distance, keeping the speed and
+sensitivity. In the
 top-right corner is the stats overlay (see `CONTEXT.md`): frames per second and frame time, then CPU
 time and GPU time, each averaged over the last half second with the longest frame next to it, or
 `--` until they have been measured, and "vsync off" while vsync is off. Clicks pass through it to

@@ -1,4 +1,4 @@
-#include "real/editor/fly_camera.hpp"
+#include "real/editor/editor_camera.hpp"
 #include "real/editor/input_ownership.hpp"
 #include "real/frame_clock.hpp"
 #include "real/frame_stats.hpp"
@@ -126,12 +126,13 @@ constexpr std::array kCubes{
     CubePlacement{.position = {-2.0F, 2.0F, -16.0F}, .yaw = 0.8F},
 };
 
-// The fly camera's controls (README.md#running-the-sandbox). They steer only while flying, which
-// is while the mouse is captured; otherwise the keys, the mouse and the wheel are left to the tool
-// UI. Keys are physical keys, so WASD stays in place on any keyboard layout.
-real::editor::FlyCameraInput flyCameraInput(const real::platform::InputState& input) {
+// The fly camera's controls (README.md#running-the-sandbox). They steer only while flying;
+// otherwise the keys, the mouse and the wheel are left to the tool UI or to the orbit. Keys are
+// physical keys, so WASD stays in place on any keyboard layout.
+real::editor::FlyCameraInput flyCameraInput(const real::platform::InputState& input,
+                                            real::editor::CameraDrag drag) {
     using real::platform::Key;
-    if (!input.isMouseCaptured()) {
+    if (drag != real::editor::CameraDrag::Fly) {
         return {};
     }
     const auto axis = [&input](Key positive, Key negative) {
@@ -143,22 +144,31 @@ real::editor::FlyCameraInput flyCameraInput(const real::platform::InputState& in
             .fast = input.isHeld(Key::LeftShift) || input.isHeld(Key::RightShift)};
 }
 
-// Decides whether the fly camera or the tool UI gets this frame's input
-// (real/editor/input_ownership.hpp) and returns whether the application's shortcuts apply. Flying
-// is mouse capture, so the mouse can turn the camera past the window's edges; if capture fails, or
-// the window loses focus and the platform ends it, the right button has to be pressed again. Call
-// it after the tool UI's beginFrame(), which decides what the tool UI wants this frame.
-bool arbitrateInput(real::platform::Platform& platform) {
+// Decides whether a camera drag or the tool UI gets this frame's input
+// (real/editor/input_ownership.hpp), updates drag to the camera drag that runs this frame, and
+// returns whether the application's shortcuts apply. The right button flies and Alt with the left
+// button orbits. Every drag is mouse capture, so the mouse can turn the camera past the window's
+// edges; since capture alone does not tell which drag runs, drag remembers it. If capture fails,
+// or the window loses focus and the platform ends it, the drag ends and its button has to be
+// pressed again. Call it after the tool UI's beginFrame(), which decides what the tool UI wants
+// this frame.
+bool arbitrateInput(real::platform::Platform& platform, real::editor::CameraDrag& drag) {
+    using real::editor::CameraDrag;
+    using real::platform::Key;
+    using real::platform::MouseButton;
     const real::platform::InputState& input = platform.input();
     ImGuiIO& io = ImGui::GetIO();
     const real::editor::InputOwnership ownership = real::editor::arbitrateInput(
-        {.flying = input.isMouseCaptured(),
-         .flyButtonPressed = input.wasPressed(real::platform::MouseButton::Right),
-         .flyButtonHeld = input.isHeld(real::platform::MouseButton::Right),
+        {.drag = input.isMouseCaptured() ? drag : CameraDrag::None,
+         .flyButtonPressed = input.wasPressed(MouseButton::Right),
+         .flyButtonHeld = input.isHeld(MouseButton::Right),
+         .orbitButtonPressed = input.wasPressed(MouseButton::Left),
+         .orbitButtonHeld = input.isHeld(MouseButton::Left),
+         .orbitModifierHeld = input.isHeld(Key::LeftAlt) || input.isHeld(Key::RightAlt),
          .toolUiWantsMouse = io.WantCaptureMouse,
          .toolUiWantsKeyboard = io.WantCaptureKeyboard});
 
-    if (!ownership.flying) {
+    if (ownership.drag == CameraDrag::None) {
         platform.endMouseCapture();
     } else if (!input.isMouseCaptured()) {
         if (auto captured = platform.beginMouseCapture(); !captured) {
@@ -167,7 +177,9 @@ bool arbitrateInput(real::platform::Platform& platform) {
         }
     }
 
-    // While flying, the tool UI neither hovers nor clicks what is under the hidden cursor, and a
+    drag = input.isMouseCaptured() ? ownership.drag : CameraDrag::None;
+
+    // During a drag, the tool UI neither hovers nor clicks what is under the hidden cursor, and a
     // text field that has the keyboard gets none of the keys that steer the camera. ImGui reads
     // these flags in its next NewFrame(), from the next frame on.
     constexpr ImGuiConfigFlags kNoInput = ImGuiConfigFlags_NoMouse | ImGuiConfigFlags_NoKeyboard;
@@ -250,7 +262,7 @@ void showRenderingPanel(bool& vsync) {
     ImGui::End();
 }
 
-// The ranges the camera panel offers, chosen only to keep its controls usable. FlyCamera itself
+// The ranges the camera panel offers, chosen only to keep its controls usable. EditorCamera itself
 // accepts any field of view between 0 and pi and any sensitivity greater than 0.
 constexpr float kMinFieldOfViewDegrees = 20.0F;
 constexpr float kMaxFieldOfViewDegrees = 120.0F;
@@ -258,12 +270,14 @@ constexpr float kMinSensitivity = 0.0005F; // radians per window size unit
 constexpr float kMaxSensitivity = 0.01F;   // radians per window size unit
 
 // The camera panel (see CONTEXT.md): where the camera is, which way it looks and how wide, and how
-// the fly camera steers it. It shows flyCamera's values as they are this frame, and an edit applies
-// to flyCamera at once, so this frame is already rendered with it. Angles are shown in degrees
-// and kept in radians (docs/math-conventions.md). Reset goes back to startingView, keeping the
-// speed and sensitivity. Call it between the tool UI's beginFrame() and endFrame().
-void showCameraPanel(real::editor::FlyCamera& flyCamera, const real::render::Camera& startingView) {
-    using real::editor::FlyCamera;
+// the camera is steered, the pivot distance included. It shows editorCamera's values as they are
+// this frame, and an edit applies to editorCamera at once, so this frame is already rendered with
+// it. Angles are shown in degrees and kept in radians (docs/math-conventions.md). Reset goes back
+// to startingView and startingPivotDistance, keeping the speed and sensitivity. Call it between
+// the tool UI's beginFrame() and endFrame().
+void showCameraPanel(real::editor::EditorCamera& editorCamera,
+                     const real::render::Camera& startingView, float startingPivotDistance) {
+    using real::editor::EditorCamera;
     const ImGuiViewport& viewport = *ImGui::GetMainViewport();
     const float margin = ImGui::GetFontSize() / 2.0F;
     ImGui::SetNextWindowPos({viewport.WorkPos.x + margin, viewport.WorkPos.y + margin},
@@ -273,58 +287,65 @@ void showCameraPanel(real::editor::FlyCamera& flyCamera, const real::render::Cam
         return;
     }
 
-    // Typing into a field accepts "inf" and "nan", which FlyCamera does not; such an edit is
+    // Typing into a field accepts "inf" and "nan", which EditorCamera does not; such an edit is
     // dropped rather than applied.
     const auto finite = [](auto... values) { return (std::isfinite(values) && ...); };
     constexpr ImGuiSliderFlags kClamp = ImGuiSliderFlags_AlwaysClamp;
 
-    glm::vec3 position = flyCamera.camera().position;
+    glm::vec3 position = editorCamera.camera().position;
     constexpr float kMetresPerPixel = 0.05F;
     if (ImGui::DragFloat3("Position", &position.x, kMetresPerPixel, 0.0F, 0.0F, "%.2f m") &&
         finite(position.x, position.y, position.z)) {
-        flyCamera.setPosition(position);
+        editorCamera.setPosition(position);
     }
 
-    float yaw = flyCamera.yaw();
+    float yaw = editorCamera.yaw();
     if (ImGui::SliderAngle("Yaw", &yaw, -180.0F, 180.0F, "%.1f deg", kClamp) && finite(yaw)) {
-        flyCamera.setYaw(yaw);
+        editorCamera.setYaw(yaw);
     }
-    float pitch = flyCamera.pitch();
-    const float maxPitchDegrees = glm::degrees(FlyCamera::kMaxPitch);
+    float pitch = editorCamera.pitch();
+    const float maxPitchDegrees = glm::degrees(EditorCamera::kMaxPitch);
     if (ImGui::SliderAngle("Pitch", &pitch, -maxPitchDegrees, maxPitchDegrees, "%.1f deg",
                            kClamp) &&
         finite(pitch)) {
-        flyCamera.setPitch(pitch);
+        editorCamera.setPitch(pitch);
     }
-    float fieldOfView = flyCamera.camera().verticalFieldOfView;
+    float fieldOfView = editorCamera.camera().verticalFieldOfView;
     if (ImGui::SliderAngle("Vertical FOV", &fieldOfView, kMinFieldOfViewDegrees,
                            kMaxFieldOfViewDegrees, "%.1f deg", kClamp) &&
         finite(fieldOfView)) {
-        flyCamera.setVerticalFieldOfView(fieldOfView);
+        editorCamera.setVerticalFieldOfView(fieldOfView);
     }
 
     // Logarithmic, like the wheel's steps, so that slow speeds get as much of the slider as fast
     // ones.
     constexpr ImGuiSliderFlags kLogarithmic = ImGuiSliderFlags_Logarithmic | kClamp;
-    float speed = flyCamera.speed();
-    if (ImGui::SliderFloat("Fly speed", &speed, FlyCamera::kMinSpeed, FlyCamera::kMaxSpeed,
+    float speed = editorCamera.speed();
+    if (ImGui::SliderFloat("Fly speed", &speed, EditorCamera::kMinSpeed, EditorCamera::kMaxSpeed,
                            "%.2f m/s", kLogarithmic) &&
         finite(speed)) {
-        flyCamera.setSpeed(speed);
+        editorCamera.setSpeed(speed);
     }
-    float sensitivity = flyCamera.sensitivity();
+    float sensitivity = editorCamera.sensitivity();
     if (ImGui::SliderFloat("Mouse sensitivity", &sensitivity, kMinSensitivity, kMaxSensitivity,
                            "%.4f rad/unit", kLogarithmic) &&
         finite(sensitivity)) {
-        flyCamera.setSensitivity(sensitivity);
+        editorCamera.setSensitivity(sensitivity);
+    }
+    // Moves the pivot along where the camera looks; the camera stays where it is.
+    float pivotDistance = editorCamera.pivotDistance();
+    if (ImGui::SliderFloat("Pivot distance", &pivotDistance, EditorCamera::kMinPivotDistance,
+                           EditorCamera::kMaxPivotDistance, "%.2f m", kLogarithmic) &&
+        finite(pivotDistance)) {
+        editorCamera.setPivotDistance(pivotDistance);
     }
 
     if (ImGui::Button("Reset camera")) {
-        const float keptSpeed = flyCamera.speed();
-        const float keptSensitivity = flyCamera.sensitivity();
-        flyCamera = FlyCamera{startingView};
-        flyCamera.setSpeed(keptSpeed);
-        flyCamera.setSensitivity(keptSensitivity);
+        const float keptSpeed = editorCamera.speed();
+        const float keptSensitivity = editorCamera.sensitivity();
+        editorCamera = EditorCamera{startingView, startingPivotDistance};
+        editorCamera.setSpeed(keptSpeed);
+        editorCamera.setSensitivity(keptSensitivity);
     }
     ImGui::End();
 }
@@ -437,7 +458,10 @@ bool run(const Options& options) {
         .position = cameraPosition,
         .orientation = glm::quatLookAt(glm::normalize(cameraTarget - cameraPosition),
                                        glm::vec3{0.0F, 1.0F, 0.0F})};
-    real::editor::FlyCamera flyCamera{startingView};
+    // The pivot starts on the point the camera looks at, so orbiting goes around the cubes.
+    const float startingPivotDistance = glm::distance(cameraPosition, cameraTarget);
+    real::editor::EditorCamera editorCamera{startingView, startingPivotDistance};
+    real::editor::CameraDrag cameraDrag = real::editor::CameraDrag::None;
     bool vsync = options.vsync;
     if (!vsync) {
         REAL_LOG_INFO(Application, "vsync off");
@@ -464,20 +488,23 @@ bool run(const Options& options) {
         }
 
         ui->beginFrame();
-        const bool shortcuts = arbitrateInput(*platform);
+        const bool shortcuts = arbitrateInput(*platform, cameraDrag);
 
         if (shortcuts && platform->input().wasPressed(real::platform::Key::Escape)) {
             REAL_LOG_INFO(Application, "Escape pressed");
             running = false;
         }
 
-        // Flying first, so the camera panel shows where flying took the camera this frame and an
-        // edit in it is what gets rendered.
-        flyCamera.update(flyCameraInput(platform->input()), frameTime);
+        // Steering first, so the camera panel shows where flying or orbiting took the camera this
+        // frame and an edit in it is what gets rendered.
+        editorCamera.update(flyCameraInput(platform->input(), cameraDrag), frameTime);
+        if (cameraDrag == real::editor::CameraDrag::Orbit) {
+            editorCamera.orbit(platform->input().mouseDelta());
+        }
 
         // Panels dock to the window's edges; the scene stays visible in the middle.
         ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
-        showCameraPanel(flyCamera, startingView);
+        showCameraPanel(editorCamera, startingView, startingPivotDistance);
         showRenderingPanel(vsync);
         showStatsOverlay(stats.latest(), vsync);
 
@@ -491,7 +518,7 @@ bool run(const Options& options) {
         // Over a dark blue, in linear colour, that is easy to tell apart from a window nothing
         // was presented to.
         const real::render::FrameDesc frame{.clearColor = {0.01F, 0.02F, 0.08F, 1.0F},
-                                            .camera = flyCamera.camera(),
+                                            .camera = editorCamera.camera(),
                                             .drawables = drawables,
                                             .ui = ui->endFrame(),
                                             .vsync = vsync};

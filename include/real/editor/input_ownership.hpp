@@ -1,17 +1,31 @@
 #ifndef REAL_EDITOR_INPUT_OWNERSHIP_HPP
 #define REAL_EDITOR_INPUT_OWNERSHIP_HPP
 
+#include <cstdint>
+
 namespace real::editor {
 
-// What decides, in one frame, whether the tool UI or the fly camera gets the mouse and the
+// The camera drag (see CONTEXT.md) in progress, if any.
+enum class CameraDrag : std::uint8_t {
+    None,
+    Fly,
+    Orbit,
+};
+
+// What decides, in one frame, whether a camera drag or the tool UI gets the mouse and the
 // keyboard. The application reads it from the platform's input state and the tool UI, after the
 // tool UI's beginFrame(), which updates the tool UI's wishes for this frame.
 struct InputOwnershipFacts {
-    // The fly camera was steering at the end of the previous frame.
-    bool flying = false;
-    // The right mouse button, which steers the fly camera, was pressed or is held this frame.
+    // The camera drag that ran at the end of the previous frame.
+    CameraDrag drag = CameraDrag::None;
+    // The button that starts and holds a fly was pressed or is held this frame.
     bool flyButtonPressed = false;
     bool flyButtonHeld = false;
+    // The button that starts and holds an orbit was pressed or is held this frame, and the
+    // modifier it must be pressed with is held.
+    bool orbitButtonPressed = false;
+    bool orbitButtonHeld = false;
+    bool orbitModifierHeld = false;
     // The tool UI wants this frame's mouse: the cursor is over a panel, or a drag started on one
     // is still going on.
     bool toolUiWantsMouse = false;
@@ -21,19 +35,22 @@ struct InputOwnershipFacts {
 
 // Who gets the mouse and the keyboard in this frame.
 struct InputOwnership {
-    // The fly camera steers this frame: it gets the mouse and the keyboard, and the tool UI gets
-    // neither until it stops. Differs from InputOwnershipFacts::flying when flying starts or
-    // stops this frame.
-    bool flying = false;
+    // The camera drag that runs this frame: it gets the mouse and the keyboard, and the tool UI
+    // gets neither until it ends. Differs from InputOwnershipFacts::drag when one starts or ends
+    // this frame.
+    CameraDrag drag = CameraDrag::None;
     // The application's own shortcuts, Escape included, apply this frame.
     bool shortcuts = false;
 };
 
-// Flying starts only when the fly button is pressed, and still held, while the tool UI does not
-// want the mouse, so a click or a drag that began on a panel stays with the panel. It stops when
-// the button is no longer held. The application's shortcuts apply only when the fly camera
-// neither steers nor stopped steering this frame, and the tool UI does not want the keyboard, so
-// keys pressed while flying or typed into a text field never reach them.
+// A camera drag starts only when no drag ran in the previous frame and its button is pressed, and
+// still held, while the tool UI does not want the mouse, so a click or a drag that began on a
+// panel stays with the panel. An orbit also needs its modifier held when its button is pressed;
+// the fly button ignores the modifier. If both buttons are pressed in the same frame, the fly
+// wins. A drag ends only when its own button is no longer held: the modifier and the other
+// drag's button make no difference while it runs. The application's shortcuts apply only when no
+// drag runs, started or ended this frame, and the tool UI does not want the keyboard, so keys
+// pressed during a drag or typed into a text field never reach them.
 [[nodiscard]] InputOwnership arbitrateInput(const InputOwnershipFacts& facts) noexcept;
 
 } // namespace real::editor
