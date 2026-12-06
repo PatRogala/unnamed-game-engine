@@ -64,9 +64,16 @@ _Avoid_: Screen space (which means pixels)
 
 **Camera**:
 The point of view a frame is rendered from: where it is and which way it faces in world space,
-and how wide an angle it sees. It defines view space. The application says where the camera is;
-the renderer decides how its view becomes clip space.
+and how wide an angle it sees, and its exposure. It defines view space. The application says where
+the camera is; the renderer decides how its view becomes clip space.
 _Avoid_: Eye, viewpoint, viewer
+
+**Exposure**:
+How much of the scene's light a camera lets through, as a real camera's aperture, shutter and
+sensitivity do. Light is in physical units, so a sunny scene and a dim room are both visible only
+because each is seen at a different exposure. Given as one exposure value at ISO 100 (EV100):
+a higher value lets less light through.
+_Avoid_: Brightness, gain, gamma
 
 **Transform**:
 Where an object is placed in world space: how its local space is moved, rotated and scaled to
@@ -220,8 +227,20 @@ _Avoid_: Asset (which also covers images and other files), scene, prefab, object
 **Directional light**:
 Light that arrives from one direction everywhere in the scene, as sunlight does, with one colour
 and strength. How brightly it lights a surface depends only on the angle between the surface and
-that direction, not on where the surface is.
+that direction, not on where the surface is. Its strength is the illuminance it gives a surface
+facing it, in lux.
 _Avoid_: Sun, light (on its own), point light (which comes from one place)
+
+**Ambient light**:
+Light that arrives from every direction at once, standing in for the light the sky and the ground
+scatter back into the scene. It has a sky colour for surfaces facing up and a ground colour for
+surfaces facing down, each a luminance in nits (cd/m²).
+_Avoid_: Ambient colour, environment light (which is an image of the surroundings), skylight
+
+**Tone mapping**:
+Turning the exposed scene, whose colours may be far brighter than a display can show, into
+colours the display can show, compressing highlights instead of clipping them.
+_Avoid_: Colour grading (which changes the look on purpose), gamma correction, post-processing
 
 **Frame capture**:
 A copy of a back buffer's pixels, exactly as they are handed to the display, taken just before the

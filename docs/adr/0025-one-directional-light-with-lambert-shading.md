@@ -1,6 +1,7 @@
 # ADR-0025: One directional light with Lambert shading
 
-- Status: Accepted
+- Status: Accepted; its shading is to be replaced by
+  [ADR-0026](0026-physically-based-shading-in-physical-light-units.md)
 - Date: 2026-12-06
 
 ## Context
