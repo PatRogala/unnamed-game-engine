@@ -53,6 +53,10 @@ Engine dependencies:
   compile, or compiles with a warning, fails the build. The compiled shaders are built into the
   engine library (see [ADR-0013](docs/adr/0013-drawing-the-first-triangle.md)); only the build
   uses DXC, not the running program.
+- [stb](https://github.com/nothings/stb): `stb_image` decodes PNG and JPEG images and
+  `stb_image_resize2` generates their mip levels, inside the `asset` subsystem only (see
+  [ADR-0024](docs/adr/0024-stb-image-for-decoding-images.md)). The image tests also use
+  `stb_image_write` to encode their inputs.
 
 Test-only dependencies (Catch2) live in the manifest's `tests` feature, which is installed only
 when `REAL_BUILD_TESTS` is `ON`.

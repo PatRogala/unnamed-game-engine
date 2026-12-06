@@ -1,9 +1,11 @@
 find_package(Catch2 3 CONFIG REQUIRED)
 find_package(SDL3 CONFIG REQUIRED)
+find_package(Stb REQUIRED)
 include(Catch)
 
 add_executable(real_engine_tests
     assert_tests.cpp
+    asset_image_tests.cpp
     editor_camera_tests.cpp
     editor_input_ownership_tests.cpp
     frame_clock_tests.cpp
@@ -26,6 +28,12 @@ target_link_libraries(real_engine_tests
         real::engine
         SDL3::SDL3
         Catch2::Catch2WithMain)
+
+# The image tests encode their PNG and JPEG inputs with stb_image_write. SYSTEM for the same reason
+# as in src/CMakeLists.txt: the port has no imported target to mark its headers as external.
+target_include_directories(real_engine_tests
+    SYSTEM PRIVATE
+        "${Stb_INCLUDE_DIR}")
 
 target_compile_definitions(real_engine_tests
     PRIVATE
