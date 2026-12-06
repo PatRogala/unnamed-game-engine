@@ -96,15 +96,27 @@ TEST_CASE("The field of view's edges project to the edges of NDC", "[render][cam
     requireNear(toNdc({10.0F, 0.0F, -5.0F}).x, 1.0F);
 }
 
-TEST_CASE("The near plane projects to depth 0 and distance towards 1", "[render][camera]") {
-    requireNear(toNdc({0.0F, 0.0F, -kNear}).z, 0.0F);
-    const float farDepth = toNdc({0.0F, 0.0F, -1.0e6F}).z;
-    CHECK(farDepth > 0.9999F);
-    CHECK(farDepth <= 1.0F);
+TEST_CASE("The near plane projects to depth 1", "[render][camera]") {
+    requireNear(toNdc({0.0F, 0.0F, -kNear}).z, 1.0F);
 }
 
-TEST_CASE("A point nearer than the near plane gets a negative depth", "[render][camera]") {
-    CHECK(toNdc({0.0F, 0.0F, -kNear / 2.0F}).z < 0.0F);
+TEST_CASE("Depth decreases with distance and stays above 0", "[render][camera]") {
+    // Reversed-Z: with no far plane, depth is near / distance.
+    requireNear(toNdc({0.0F, 0.0F, -1.0F}).z, kNear);
+    float previous = 1.0F;
+    for (const float distance : {0.2F, 1.0F, 10.0F, 1.0e3F, 1.0e6F}) {
+        const float depth = toNdc({0.0F, 0.0F, -distance}).z;
+        CHECK(depth < previous);
+        CHECK(depth > 0.0F);
+        previous = depth;
+    }
+}
+
+TEST_CASE("A point nearer than the near plane is clipped", "[render][camera]") {
+    // Direct3D clips a point whose clip-space z exceeds its w, that is whose depth exceeds 1.
+    const glm::vec4 clip = toClip({0.0F, 0.0F, -kNear / 2.0F});
+    CHECK(clip.w > 0.0F);
+    CHECK(clip.z > clip.w);
 }
 
 TEST_CASE("A point behind the camera gets a negative w", "[render][camera]") {

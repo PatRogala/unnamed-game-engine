@@ -239,10 +239,13 @@ TEST_CASE("Frames with more triangles than the renderer first made room for are 
             REQUIRE(renderer->renderFrame(frameOf(drawables)).has_value());
         }
     }
-    // The last triangle changes colour, so that the capture shows it was drawn last, from this
-    // frame's vertices rather than an earlier frame's.
+    // The last triangle changes colour and moves nearer, so that it covers the others and the
+    // capture shows it was drawn from this frame's vertices rather than an earlier frame's.
     const glm::vec4 lastColor{0.0F, 1.0F, 0.0F, 1.0F};
     triangles.back() = counterclockwiseTriangle(lastColor);
+    for (real::render::Vertex& corner : triangles.back().corners) {
+        corner.position.z = 0.1F;
+    }
     const std::vector drawables{
         real::render::Drawable{.triangles = triangles, .transform = translation(kTriangleOffset)}};
     const auto capture = renderer->captureFrame(frameOf(drawables));
@@ -302,6 +305,45 @@ TEST_CASE("Each drawable draws its own triangles", "[render][gpu]") {
     REQUIRE(capture.has_value());
     CHECK(closeTo(pixelAt(*capture, ndcOf(left, *capture)), expectedBytes(red)));
     CHECK(closeTo(pixelAt(*capture, ndcOf(right, *capture)), expectedBytes(green)));
+}
+
+TEST_CASE("The nearer of two overlapping drawables covers the overlap, whatever their order",
+          "[render][gpu]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "depth test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    // A small square in front of a larger one, both centred straight ahead: the far one shows
+    // only around the near one's edges.
+    const glm::vec4 nearColor{1.0F, 0.0F, 0.0F, 1.0F};
+    const glm::vec4 farColor{0.0F, 1.0F, 0.0F, 1.0F};
+    const auto nearSquare = smallSquare(nearColor);
+    const auto farSquare = smallSquare(farColor);
+    const glm::vec3 nearCentre{0.0F, 0.0F, -1.0F};
+    const glm::vec3 farCentre{0.0F, 0.0F, -2.0F};
+    const real::render::Drawable nearDrawable{.triangles = nearSquare,
+                                              .transform = translation(nearCentre)};
+    const real::render::Drawable farDrawable{
+        .triangles = farSquare,
+        .transform = glm::scale(translation(farCentre), glm::vec3{5.0F, 5.0F, 1.0F})};
+    // Inside the far square (0.5 m across) but outside the near one (0.1 m across at the far
+    // square's distance in this view).
+    const glm::vec3 farOnly{0.2F, 0.0F, -2.0F};
+
+    for (const bool nearFirst : {true, false}) {
+        CAPTURE(nearFirst);
+        const std::vector drawables = nearFirst ? std::vector{nearDrawable, farDrawable}
+                                                : std::vector{farDrawable, nearDrawable};
+        const auto capture =
+            renderer->captureFrame({.camera = rightAngleCamera(), .drawables = drawables});
+
+        REQUIRE(capture.has_value());
+        CHECK(closeTo(pixelAt(*capture, ndcOf(nearCentre, *capture)), expectedBytes(nearColor)));
+        CHECK(closeTo(pixelAt(*capture, ndcOf(farOnly, *capture)), expectedBytes(farColor)));
+    }
 }
 
 TEST_CASE("Geometry behind the camera is not drawn", "[render][gpu]") {

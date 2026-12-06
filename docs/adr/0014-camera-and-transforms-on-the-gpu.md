@@ -1,6 +1,7 @@
 # ADR-0014: Camera and transforms on the GPU
 
-- Status: Accepted
+- Status: Accepted; depth buffer and reversed projection added by
+  [ADR-0017](0017-depth-buffer-with-reversed-z.md)
 - Date: 2026-12-06
 
 ## Context

@@ -29,8 +29,8 @@ struct Camera {
 [[nodiscard]] glm::mat4 viewFromWorld(const Camera& camera);
 
 // Maps the camera's view space to clip space for a view aspectRatio times as wide as it is tall.
-// The near plane maps to depth 0 and depth approaches 1 with distance, without a far plane
-// (docs/math-conventions.md).
+// Reversed-Z: the near plane maps to depth 1 and depth approaches 0 with distance, without a far
+// plane (docs/math-conventions.md).
 [[nodiscard]] glm::mat4 clipFromView(const Camera& camera, float aspectRatio);
 
 } // namespace real::render

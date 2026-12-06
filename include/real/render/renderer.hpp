@@ -76,8 +76,10 @@ struct FrameDesc {
     glm::vec4 clearColor{0.0F, 0.0F, 0.0F, 1.0F};
     // Where the drawables are seen from. The renderer fits its view to the window's shape.
     Camera camera{};
-    // Drawn over the clear colour in order, later ones over earlier ones. Borrowed only until
-    // renderFrame() or captureFrame() returns.
+    // Drawn over the clear colour with a depth test: where triangles overlap, the nearer one
+    // covers the others whatever their order, and of two at the same depth the one drawn first
+    // stays (docs/adr/0017-depth-buffer-with-reversed-z.md). Borrowed only until renderFrame() or
+    // captureFrame() returns.
     // The initializer lets a frame be described as {.clearColor = ...} without clang warning that
     // drawables is missing; clang-tidy calls it redundant.
     std::span<const Drawable> drawables{}; // NOLINT(readability-redundant-member-init)

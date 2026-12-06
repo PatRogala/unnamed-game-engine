@@ -44,6 +44,10 @@ constexpr DXGI_FORMAT kBackBufferViewFormat = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
 // The tool UI's colours are already sRGB-encoded, so it is drawn through views that write them as
 // they are (docs/adr/0015-dear-imgui-for-the-tool-ui.md).
 constexpr DXGI_FORMAT kToolUiViewFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
+// A float depth buffer, which with reversed-Z keeps its precision far from the camera. It is
+// cleared to 0, the depth of points infinitely far away (docs/math-conventions.md).
+constexpr DXGI_FORMAT kDepthFormat = DXGI_FORMAT_D32_FLOAT;
+constexpr float kDepthClearValue = 0.0F;
 
 // The triangles are copied byte for byte into a structured buffer, which the vertex shader reads
 // as its own Vertex struct (src/render/shaders/triangle.hlsl): three floats of position, then
@@ -136,6 +140,11 @@ struct RendererState {
     // order, then one non-sRGB view per back buffer for the tool UI.
     ComPtr<ID3D12DescriptorHeap> rtvHeap;
     UINT rtvDescriptorSize = 0;
+    // One depth buffer the size of the back buffers, shared by every frame: the queue runs frames
+    // one after another, so no two use it at once. It stays in the depth-write layout.
+    ComPtr<ID3D12Resource> depthBuffer;
+    // Holds the depth buffer's one view.
+    ComPtr<ID3D12DescriptorHeap> dsvHeap;
 
     std::array<FrameSlot, kFramesInFlight> frames;
     ComPtr<ID3D12GraphicsCommandList7> commandList;
@@ -445,6 +454,56 @@ std::expected<void, HRESULT> createBackBufferViews(detail::RendererState& state)
     return {};
 }
 
+// Creates a depth buffer of the given size and its view, replacing any earlier one. The GPU must
+// have finished with the earlier one.
+std::expected<void, HRESULT> createDepthBuffer(detail::RendererState& state, glm::ivec2 size) {
+    const D3D12_HEAP_PROPERTIES heap{
+        .Type = D3D12_HEAP_TYPE_DEFAULT,
+        .CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
+        .MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN,
+        .CreationNodeMask = 0,
+        .VisibleNodeMask = 0,
+    };
+    const D3D12_RESOURCE_DESC desc{
+        .Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        .Alignment = 0,
+        .Width = static_cast<UINT64>(size.x),
+        .Height = static_cast<UINT>(size.y),
+        .DepthOrArraySize = 1,
+        .MipLevels = 1,
+        .Format = kDepthFormat,
+        .SampleDesc = {.Count = 1, .Quality = 0},
+        .Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN,
+        // No shader reads it, which lets the driver compress it more.
+        .Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE,
+    };
+    // Clearing to the value the resource was created for is the fast path.
+    const D3D12_CLEAR_VALUE clearValue{
+        .Format = kDepthFormat,
+        .DepthStencil = {.Depth = kDepthClearValue, .Stencil = 0},
+    };
+    // Created in the depth-write layout and never moved out of it, so it needs no barriers.
+    ComPtr<ID3D12Resource> buffer;
+    if (const HRESULT result = state.device->CreateCommittedResource(
+            &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_DEPTH_WRITE, &clearValue,
+            IID_PPV_ARGS(&buffer));
+        FAILED(result)) {
+        return std::unexpected(result);
+    }
+    buffer->SetName(L"depth buffer");
+
+    const D3D12_DEPTH_STENCIL_VIEW_DESC viewDesc{
+        .Format = kDepthFormat,
+        .ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D,
+        .Flags = D3D12_DSV_FLAG_NONE,
+        .Texture2D = {.MipSlice = 0},
+    };
+    state.device->CreateDepthStencilView(buffer.Get(), &viewDesc,
+                                         state.dsvHeap->GetCPUDescriptorHandleForHeapStart());
+    state.depthBuffer = std::move(buffer);
+    return {};
+}
+
 std::expected<void, Error> createSwapChain(detail::RendererState& state) {
     auto* const hwnd = static_cast<HWND>(state.window->nativeHandle());
     if (hwnd == nullptr) {
@@ -507,6 +566,24 @@ std::expected<void, Error> createSwapChain(detail::RendererState& state) {
         REAL_LOG_ERROR(Render, "IDXGISwapChain::GetBuffer failed: {}", describe(views.error()));
         return std::unexpected(Error::SwapChainCreationFailed);
     }
+
+    const D3D12_DESCRIPTOR_HEAP_DESC dsvHeapDesc{
+        .Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV,
+        .NumDescriptors = 1,
+        .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
+        .NodeMask = 0,
+    };
+    if (const HRESULT result =
+            state.device->CreateDescriptorHeap(&dsvHeapDesc, IID_PPV_ARGS(&state.dsvHeap));
+        FAILED(result)) {
+        REAL_LOG_ERROR(Render, "CreateDescriptorHeap failed: {}", describe(result));
+        return std::unexpected(Error::SwapChainCreationFailed);
+    }
+    state.dsvHeap->SetName(L"depth buffer view");
+    if (auto depth = createDepthBuffer(state, state.swapChainSize); !depth) {
+        REAL_LOG_ERROR(Render, "could not create the depth buffer: {}", describe(depth.error()));
+        return std::unexpected(Error::SwapChainCreationFailed);
+    }
     REAL_LOG_INFO(Render, "swap chain: {}x{} pixels, {} buffers, vsync on", state.swapChainSize.x,
                   state.swapChainSize.y, kBackBufferCount);
     return {};
@@ -522,7 +599,7 @@ std::expected<void, Error> createDrawingResources(detail::RendererState& state) 
     state.rootSignature = std::move(*rootSignature);
 
     auto pipeline = detail::createTrianglePipeline(*state.device.Get(), *state.rootSignature.Get(),
-                                                   kBackBufferViewFormat);
+                                                   kBackBufferViewFormat, kDepthFormat);
     if (!pipeline) {
         return std::unexpected(pipeline.error());
     }
@@ -549,11 +626,13 @@ std::expected<void, Error> createDrawingResources(detail::RendererState& state) 
 }
 
 // ResizeBuffers needs every reference to the old buffers released and the GPU done with them.
+// The depth buffer follows the back buffers' size.
 std::expected<void, Error> resizeSwapChain(detail::RendererState& state, glm::ivec2 pixelSize) {
     state.waitForFence(state.lastFenceValue);
     for (ComPtr<ID3D12Resource>& buffer : state.backBuffers) {
         buffer.Reset();
     }
+    state.depthBuffer.Reset();
     if (const HRESULT result =
             state.swapChain->ResizeBuffers(0, static_cast<UINT>(pixelSize.x),
                                            static_cast<UINT>(pixelSize.y), DXGI_FORMAT_UNKNOWN, 0);
@@ -563,6 +642,10 @@ std::expected<void, Error> resizeSwapChain(detail::RendererState& state, glm::iv
     }
     if (auto views = createBackBufferViews(state); !views) {
         const Error error = frameFailure(state, "IDXGISwapChain::GetBuffer", views.error());
+        return std::unexpected(error == Error::DeviceLost ? error : Error::SwapChainCreationFailed);
+    }
+    if (auto depth = createDepthBuffer(state, pixelSize); !depth) {
+        const Error error = frameFailure(state, "CreateCommittedResource", depth.error());
         return std::unexpected(error == Error::DeviceLost ? error : Error::SwapChainCreationFailed);
     }
     state.swapChainSize = pixelSize;
@@ -833,7 +916,8 @@ void recordDrawables(detail::RendererState& state, UINT slotIndex, const FrameDe
         .left = 0, .top = 0, .right = state.swapChainSize.x, .bottom = state.swapChainSize.y};
     list.RSSetViewports(1, &viewport);
     list.RSSetScissorRects(1, &scissor);
-    list.OMSetRenderTargets(1, &renderTarget, FALSE, nullptr);
+    const D3D12_CPU_DESCRIPTOR_HANDLE depth = state.dsvHeap->GetCPUDescriptorHandleForHeapStart();
+    list.OMSetRenderTargets(1, &renderTarget, FALSE, &depth);
 
     list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
@@ -870,8 +954,8 @@ void recordToolUi(detail::RendererState& state, ImDrawData& ui,
     state.toolUi->record(list, ui);
 }
 
-// Records clearing the current back buffer, drawing the frame's triangles and tool UI and, if a
-// readback is given, copying the back buffer there.
+// Records clearing the current back buffer and the depth buffer, drawing the frame's triangles and
+// tool UI and, if a readback is given, copying the back buffer there.
 std::expected<void, Error> recordFrame(detail::RendererState& state, detail::FrameSlot& slot,
                                        UINT slotIndex, const FrameDesc& frame,
                                        const Readback* readback) {
@@ -891,6 +975,8 @@ std::expected<void, Error> recordFrame(detail::RendererState& state, detail::Fra
     const std::array color{frame.clearColor.x, frame.clearColor.y, frame.clearColor.z,
                            frame.clearColor.w};
     list.ClearRenderTargetView(view, color.data(), 0, nullptr);
+    list.ClearDepthStencilView(state.dsvHeap->GetCPUDescriptorHandleForHeapStart(),
+                               D3D12_CLEAR_FLAG_DEPTH, kDepthClearValue, 0, 0, nullptr);
     if (frameVertexCount(frame) > 0) {
         recordDrawables(state, slotIndex, frame, view);
     }

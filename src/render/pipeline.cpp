@@ -71,15 +71,17 @@ std::expected<ComPtr<ID3D12RootSignature>, Error> createRootSignature(ID3D12Devi
 
 std::expected<ComPtr<ID3D12PipelineState>, Error>
 createTrianglePipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
-                       DXGI_FORMAT renderTargetFormat) {
+                       DXGI_FORMAT renderTargetFormat, DXGI_FORMAT depthFormat) {
     // Direct3D's default treats clockwise corners as the front face; the engine's convention is
     // counterclockwise, like glTF (docs/math-conventions.md).
     CD3DX12_RASTERIZER_DESC rasterizer{D3D12_DEFAULT};
     rasterizer.CullMode = D3D12_CULL_MODE_BACK;
     rasterizer.FrontCounterClockwise = TRUE;
 
+    // The default tests depth and writes it, without stencil. Reversed-Z puts nearer points at
+    // greater depths, so a pixel is drawn only if it is nearer than what is already there.
     CD3DX12_DEPTH_STENCIL_DESC depthStencil{D3D12_DEFAULT};
-    depthStencil.DepthEnable = FALSE;
+    depthStencil.DepthFunc = D3D12_COMPARISON_FUNC_GREATER;
 
     const D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{
         .pRootSignature = &rootSignature,
@@ -104,7 +106,7 @@ createTrianglePipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
         .PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
         .NumRenderTargets = 1,
         .RTVFormats = {renderTargetFormat},
-        .DSVFormat = DXGI_FORMAT_UNKNOWN,
+        .DSVFormat = depthFormat,
         .SampleDesc = {.Count = 1, .Quality = 0},
         .NodeMask = 0,
         .CachedPSO = {.pCachedBlob = nullptr, .CachedBlobSizeInBytes = 0},

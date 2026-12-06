@@ -92,7 +92,7 @@ See [ADR-0005](adr/0005-glm-for-math.md).
   same values.
 - Coordinate system, units, angles, matrix layout, and projection depth follow
   [`math-conventions.md`](math-conventions.md): right-handed, +Y up, −Z forward, metres,
-  radians, column vectors, NDC depth [0, 1]. Call GLM's unsuffixed projection and view
+  radians, column vectors, NDC depth [0, 1], reversed-Z for the camera. Call GLM's unsuffixed projection and view
   functions (`glm::perspective`, `glm::lookAt`), not the `RH_ZO`-style variants.
 
 ## Time
