@@ -144,11 +144,13 @@ treatment.
 ```
 
 Press WASD, Space, Left Shift, or the arrow keys, click, scroll, or resize the window to see the
-input logged. Escape or closing the window quits. Without a renderer nothing paces the loop, so it
-keeps one CPU core busy while it runs.
+input logged. Hold the right mouse button to capture the mouse: the cursor disappears, and when
+you release the button it comes back where it was and the distance the mouse moved is logged.
+Escape or closing the window quits. Without a renderer nothing paces the loop, so it keeps one CPU
+core busy while it runs.
 
-The platform tests run on SDL's offscreen video driver, so they need no display and also run in
-CI.
+The platform tests run on SDL's offscreen video driver, or on its dummy driver where they need
+mouse capture, which the offscreen driver lacks. Neither needs a display, so they also run in CI.
 
 ## Running the sandbox
 

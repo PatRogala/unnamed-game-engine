@@ -25,14 +25,22 @@ class InputState {
     [[nodiscard]] bool wasPressed(MouseButton button) const;
     [[nodiscard]] bool wasReleased(MouseButton button) const;
 
-    // In window size units, with the origin at the top-left corner of the window.
+    // In window size units, with the origin at the top-left corner of the window. While the
+    // mouse is captured it stays where the cursor was when capture began.
     [[nodiscard]] glm::vec2 mousePosition() const noexcept {
         return m_mousePosition;
     }
 
-    // How far the mouse moved during this frame, in window size units.
+    // How far the mouse moved during this frame, in window size units, whether or not it is
+    // captured.
     [[nodiscard]] glm::vec2 mouseDelta() const noexcept {
         return m_mouseDelta;
+    }
+
+    // See CONTEXT.md. Begun and ended through the Platform, which also ends it when the window
+    // loses focus.
+    [[nodiscard]] bool isMouseCaptured() const noexcept {
+        return m_mouseCaptured;
     }
 
     // How far the vertical wheel turned during this frame. Positive is away from the user;
@@ -51,6 +59,7 @@ class InputState {
     void mouseButtonUp(MouseButton button);
     void mouseMoved(glm::vec2 position, glm::vec2 delta) noexcept;
     void wheelMoved(float delta) noexcept;
+    void mouseCaptureChanged(bool captured) noexcept;
 
   private:
     template <std::size_t Count>
@@ -69,6 +78,7 @@ class InputState {
     glm::vec2 m_mousePosition{0.0F, 0.0F};
     glm::vec2 m_mouseDelta{0.0F, 0.0F};
     float m_wheelDelta = 0.0F;
+    bool m_mouseCaptured = false;
 };
 
 } // namespace real::platform

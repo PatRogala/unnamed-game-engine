@@ -95,12 +95,18 @@ void InputState::mouseButtonUp(MouseButton button) {
 }
 
 void InputState::mouseMoved(glm::vec2 position, glm::vec2 delta) noexcept {
-    m_mousePosition = position;
+    if (!m_mouseCaptured) {
+        m_mousePosition = position;
+    }
     m_mouseDelta += delta;
 }
 
 void InputState::wheelMoved(float delta) noexcept {
     m_wheelDelta += delta;
+}
+
+void InputState::mouseCaptureChanged(bool captured) noexcept {
+    m_mouseCaptured = captured;
 }
 
 } // namespace real::platform

@@ -10,6 +10,8 @@ std::string_view toString(Error error) noexcept {
         return "init failed";
     case Error::WindowCreationFailed:
         return "window creation failed";
+    case Error::MouseCaptureFailed:
+        return "mouse capture failed";
     }
     REAL_UNREACHABLE();
 }
