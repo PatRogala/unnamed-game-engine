@@ -6,6 +6,10 @@
 #include "real/platform/window.hpp"
 #include "real/render/renderer.hpp"
 
+#include <glm/ext/matrix_transform.hpp>
+#include <glm/mat4x4.hpp>
+#include <glm/vec3.hpp>
+
 #include <array>
 #include <charconv>
 #include <chrono>
@@ -109,8 +113,12 @@ bool run(const Options& options) {
                      {.position = {0.0F, 0.5F, 0.0F}, .color = {0.0F, 0.0F, 1.0F, 1.0F}}}}}};
     // Over a dark blue, in linear colour, that is easy to tell apart from a window nothing was
     // presented to.
+    // Two metres in front of the default camera.
+    const std::array drawables{real::render::Drawable{
+        .triangles = triangles,
+        .transform = glm::translate(glm::mat4{1.0F}, glm::vec3{0.0F, 0.0F, -2.0F})}};
     const real::render::FrameDesc frame{.clearColor = {0.01F, 0.02F, 0.08F, 1.0F},
-                                        .triangles = triangles};
+                                        .drawables = drawables};
 
     // A reason to stop ends the loop after the current frame finishes, never partway through it.
     real::FrameClock clock;

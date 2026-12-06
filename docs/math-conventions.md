@@ -134,12 +134,18 @@ The graphics API is Direct3D 12 with HLSL shaders
   `tests/render_gpu_tests.cpp`, where a clockwise triangle draws nothing
   ([ADR-0013](adr/0013-drawing-the-first-triangle.md)).
 - **Vertex layout.** `real::render::Vertex` reaches the vertex shader as a structured buffer,
-  which packs it tightly: 28 bytes, a `float3` position and a `float4` colour, with no padding.
-  `static_assert`s in `src/render/renderer.cpp` pin the C++ side to the HLSL struct in
-  `src/render/shaders/triangle.hlsl`.
-
-Still to be decided, documented here, and tested with the first rendering code that needs it:
-
-- **Constant-buffer data layout.** HLSL constant-buffer packing (16-byte rows), `vec3` padding, and
-  matrix packing: whether shaders rely on DXC's default column-major packing, which matches
-  GLM's memory layout, and multiply as `mul(M, v)`.
+  which packs it tightly: 28 bytes, a `float3` position in the drawable's local space and a
+  `float4` colour, with no padding. `static_assert`s in `src/render/renderer.cpp` pin the C++
+  side to the HLSL struct in `src/render/shaders/triangle.hlsl`.
+- **Matrices in shader constants.** The vertex shader gets each drawable's `clipFromLocal`
+  matrix, computed on the CPU as `clipFromView * viewFromWorld * transform`, in root constants
+  that HLSL reads as a `ConstantBuffer<DrawConstants>` and so packs by constant-buffer rules, in
+  16-byte rows. The matrix is declared `column_major float4x4`: each column takes one row, which
+  is how GLM stores a `glm::mat4`, so it is copied as it is, never transposed. Shaders multiply
+  column vectors on the right, as in C++: `mul(clipFromLocal, float4(position, 1))`. The
+  `column_major` keyword is DXC's default, written out because the renderer relies on it.
+  Constant-buffer packing never lets a value straddle a 16-byte row, so `DrawConstants` keeps its
+  matrix first and its two integers after it, at bytes 64 and 68, with no padding;
+  `static_assert`s in `src/render/renderer.cpp` pin that. The GPU test "A drawable
+  appears where its transform and the camera put it" fails if the matrix arrives transposed. See
+  [ADR-0014](adr/0014-camera-and-transforms-on-the-gpu.md).

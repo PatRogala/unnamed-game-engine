@@ -1,6 +1,7 @@
 # ADR-0013: Drawing the first triangle
 
-- Status: Accepted
+- Status: Accepted; frame description and clip-space vertices superseded by
+  [ADR-0014](0014-camera-and-transforms-on-the-gpu.md)
 - Date: 2026-12-06
 
 ## Context

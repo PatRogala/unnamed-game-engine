@@ -1,6 +1,6 @@
 # ADR-0014: Camera and transforms on the GPU
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-06
 
 ## Context

@@ -16,9 +16,11 @@ namespace real::render::detail {
 // ConstantBuffer<DrawConstants> at register b0. It is the root signature's only parameter.
 inline constexpr UINT kDrawConstantsParameter = 0;
 
-// How many 32-bit values the draw constants hold: the vertex buffer's index in the descriptor
-// heap.
-inline constexpr UINT kDrawConstantCount = 1;
+// How many 32-bit values the draw constants hold: the drawable's clipFromLocal matrix (16), the
+// vertex buffer's index in the descriptor heap, and the drawable's first vertex in it.
+inline constexpr UINT kDrawConstantCount = 18;
+// Direct3D 12 allows a root signature 64 32-bit values in all.
+static_assert(kDrawConstantCount <= 64);
 
 // The one root signature every pipeline uses. It lets shaders index the CBV/SRV/UAV descriptor
 // heap directly (ResourceDescriptorHeap[]) and passes them the draw constants. Fails with
@@ -26,7 +28,7 @@ inline constexpr UINT kDrawConstantCount = 1;
 [[nodiscard]] std::expected<ComPtr<ID3D12RootSignature>, Error>
 createRootSignature(ID3D12Device& device);
 
-// The pipeline that draws FrameDesc's triangles into a render target of the given format: no
+// The pipeline that draws FrameDesc's drawables into a render target of the given format: no
 // input layout, no depth, counterclockwise front faces, back faces culled. Fails with
 // PipelineCreationFailed.
 [[nodiscard]] std::expected<ComPtr<ID3D12PipelineState>, Error>

@@ -3,7 +3,9 @@
 
 // The Windows and Direct3D 12 headers for the render subsystem's implementation, in the one order
 // that works: the Agility SDK's <directx/d3d12.h> must come before anything that could pull in the
-// Windows SDK's older d3d12.h. Never included from a public header.
+// Windows SDK's older d3d12.h, and NOMINMAX must be defined before anything includes windows.h.
+// Include Direct3D helper headers here rather than ahead of this header. Never included from a
+// public header.
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -13,6 +15,7 @@
 #endif
 #include <directx/d3d12.h>
 #include <directx/d3d12sdklayers.h>
+#include <directx/d3dx12_check_feature_support.h>
 #include <wrl/client.h>
 
 #include <string>
