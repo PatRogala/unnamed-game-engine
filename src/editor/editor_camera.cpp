@@ -85,6 +85,29 @@ void EditorCamera::orbit(const glm::vec2& look) {
     m_camera.position = fixedPivot - (m_camera.orientation * kForward * m_pivotDistance);
 }
 
+void EditorCamera::pan(const glm::vec2& delta, float windowHeight) {
+    REAL_ASSERT(isFinite(delta), "pan input must be finite");
+    REAL_ASSERT(std::isfinite(windowHeight) && windowHeight > 0.0F,
+                "the window height must be finite and greater than 0");
+    // The view is 2 * d * tan(fov / 2) metres tall at the pivot's distance d, and the window
+    // shows that height in windowHeight units.
+    const float metresPerUnit =
+        2.0F * m_pivotDistance * std::tan(m_camera.verticalFieldOfView / 2.0F) / windowHeight;
+    // The mouse's +x is to the right and its +y down. For the scene to follow the cursor, the
+    // camera moves left when the mouse moves right, and up when it moves down.
+    const glm::vec3 right = m_camera.orientation * kRight;
+    const glm::vec3 up = m_camera.orientation * kWorldUp;
+    m_camera.position += ((-delta.x * right) + (delta.y * up)) * metresPerUnit;
+}
+
+void EditorCamera::dolly(float steps) {
+    REAL_ASSERT(std::isfinite(steps), "dolly steps must be finite");
+    const glm::vec3 fixedPivot = pivot();
+    m_pivotDistance = std::clamp(m_pivotDistance / std::pow(kDollyStepFactor, steps),
+                                 kMinPivotDistance, kMaxPivotDistance);
+    m_camera.position = fixedPivot - (m_camera.orientation * kForward * m_pivotDistance);
+}
+
 glm::vec3 EditorCamera::pivot() const noexcept {
     return m_camera.position + (m_camera.orientation * kForward * m_pivotDistance);
 }

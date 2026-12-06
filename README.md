@@ -162,7 +162,7 @@ scene to judge motion and depth by: a checkered ground of one-metre squares, 40 
 and eight one-metre cubes with a different colour on each face, spread across about 20 m at
 different distances and heights, two of them turning about their vertical axes. The camera starts
 above and behind the scene, looking down at it, and is steered as in the viewports of other
-editors: it flies and it orbits (see `CONTEXT.md`).
+editors: it flies, orbits, pans and dollies (see `CONTEXT.md`).
 
 | Input | While the right mouse button is held |
 | --- | --- |
@@ -177,16 +177,28 @@ editors: it flies and it orbits (see `CONTEXT.md`).
 | --- | --- |
 | Mouse | Orbit the pivot; the cursor is hidden and reappears where it was on release |
 
+| Input | While the middle mouse button is held, with or without Alt |
+| --- | --- |
+| Mouse | Pan: the scene follows the cursor, which is hidden and reappears where it was on release |
+
+| Input | While no button above is held, over the scene |
+| --- | --- |
+| Mouse wheel | Dolly: move towards or away from the pivot, which stays put |
+
 The pivot starts on the point the camera first looks at and stays a fixed distance ahead of the
-camera, so flying carries it along ([ADR-0019](docs/adr/0019-orbiting-the-camera.md)). An orbit
-ends only when the left button is released; letting go of Alt first does not end it. Keys and the
-wheel do nothing during an orbit, and only one of flying and orbiting runs at a time: the other's
-button is ignored until the running one's button is released.
+camera, so flying and panning carry it along ([ADR-0019](docs/adr/0019-orbiting-the-camera.md),
+[ADR-0021](docs/adr/0021-panning-and-dollying-the-camera.md)). Panning moves a point at the
+pivot's distance exactly as far as the cursor moves. Each wheel notch of a dolly changes the pivot
+distance by a factor of 1.25, within 0.1–1000 m, so the camera stops short of the pivot rather than
+passing it. An orbit ends only when the left button is released; letting go of Alt first does not
+end it. Keys and the wheel do nothing during an orbit or a pan, and only one of flying, orbiting
+and panning runs at a time: the others' buttons are ignored until the running one's button is
+released. If several are pressed at once, flying wins over orbiting and orbiting over panning.
 
 The flying keys are physical keys, so on an AZERTY keyboard the keys in the same places move the camera: Z Q S D, with E and A for up and down.
-Without the right button held they do nothing, and a right click, or an Alt+left click, that
-starts over a tool UI panel, or while a drag that began on one is still going on, is left to the
-panel. While the camera is being steered the tool UI gets neither the mouse nor the keyboard, so nothing under the hidden
+Without the right button held they do nothing, and a right click, an Alt+left click or a middle
+click that starts over a tool UI panel, or while a drag that began on one is still going on, is left to the
+panel; over a panel the wheel scrolls the panel instead of dollying. While the camera is being steered the tool UI gets neither the mouse nor the keyboard, so nothing under the hidden
 cursor is hovered or clicked and WASD never reaches a text field. Escape is ignored while the
 camera is being steered and while a text field has the keyboard; there it only leaves the field. The frame is presented with vsync, so the loop runs at the display's refresh
 rate, unless vsync is turned off. Over
@@ -194,7 +206,7 @@ the scene it shows the tool UI: the Camera and Rendering panels, which can be mo
 docked to the window's edges ([ADR-0015](docs/adr/0015-dear-imgui-for-the-tool-ui.md)).
 The Camera panel shows the camera's position in metres, its yaw, pitch and vertical field of view
 in degrees, the fly speed and mouse sensitivity, and the pivot distance, all following the camera
-as it flies and orbits; editing any of them changes the camera in the same frame, and the speed is
+as it is steered; editing any of them changes the camera in the same frame, and the speed is
 the same one the mouse wheel changes. Editing the pivot distance moves the pivot, not the camera.
 *Reset camera* goes back to the starting view and pivot distance, keeping the speed and
 sensitivity. In the

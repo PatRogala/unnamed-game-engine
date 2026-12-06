@@ -10,6 +10,8 @@ CameraDrag continuedDrag(const InputOwnershipFacts& facts) noexcept {
         return facts.flyButtonHeld ? CameraDrag::Fly : CameraDrag::None;
     case CameraDrag::Orbit:
         return facts.orbitButtonHeld ? CameraDrag::Orbit : CameraDrag::None;
+    case CameraDrag::Pan:
+        return facts.panButtonHeld ? CameraDrag::Pan : CameraDrag::None;
     case CameraDrag::None:
         break;
     }
@@ -26,6 +28,9 @@ CameraDrag startedDrag(const InputOwnershipFacts& facts) noexcept {
     if (facts.orbitButtonPressed && facts.orbitButtonHeld && facts.orbitModifierHeld) {
         return CameraDrag::Orbit;
     }
+    if (facts.panButtonPressed && facts.panButtonHeld) {
+        return CameraDrag::Pan;
+    }
     return CameraDrag::None;
 }
 
@@ -34,9 +39,10 @@ CameraDrag startedDrag(const InputOwnershipFacts& facts) noexcept {
 InputOwnership arbitrateInput(const InputOwnershipFacts& facts) noexcept {
     const CameraDrag drag =
         facts.drag != CameraDrag::None ? continuedDrag(facts) : startedDrag(facts);
+    const bool noDrag = facts.drag == CameraDrag::None && drag == CameraDrag::None;
     return {.drag = drag,
-            .shortcuts = facts.drag == CameraDrag::None && drag == CameraDrag::None &&
-                         !facts.toolUiWantsKeyboard};
+            .shortcuts = noDrag && !facts.toolUiWantsKeyboard,
+            .wheelDollies = noDrag && !facts.toolUiWantsMouse};
 }
 
 } // namespace real::editor

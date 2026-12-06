@@ -10,6 +10,7 @@ enum class CameraDrag : std::uint8_t {
     None,
     Fly,
     Orbit,
+    Pan,
 };
 
 // What decides, in one frame, whether a camera drag or the tool UI gets the mouse and the
@@ -26,6 +27,9 @@ struct InputOwnershipFacts {
     bool orbitButtonPressed = false;
     bool orbitButtonHeld = false;
     bool orbitModifierHeld = false;
+    // The button that starts and holds a pan was pressed or is held this frame.
+    bool panButtonPressed = false;
+    bool panButtonHeld = false;
     // The tool UI wants this frame's mouse: the cursor is over a panel, or a drag started on one
     // is still going on.
     bool toolUiWantsMouse = false;
@@ -41,16 +45,21 @@ struct InputOwnership {
     CameraDrag drag = CameraDrag::None;
     // The application's own shortcuts, Escape included, apply this frame.
     bool shortcuts = false;
+    // The wheel dollies the camera this frame (see CONTEXT.md).
+    bool wheelDollies = false;
 };
 
 // A camera drag starts only when no drag ran in the previous frame and its button is pressed, and
 // still held, while the tool UI does not want the mouse, so a click or a drag that began on a
 // panel stays with the panel. An orbit also needs its modifier held when its button is pressed;
-// the fly button ignores the modifier. If both buttons are pressed in the same frame, the fly
-// wins. A drag ends only when its own button is no longer held: the modifier and the other
-// drag's button make no difference while it runs. The application's shortcuts apply only when no
-// drag runs, started or ended this frame, and the tool UI does not want the keyboard, so keys
-// pressed during a drag or typed into a text field never reach them.
+// the fly and pan buttons ignore the modifier. If several buttons are pressed in the same frame,
+// flying wins over orbiting and orbiting over panning. A drag ends only when its own button is no
+// longer held: the modifier and the other drags' buttons make no difference while it runs. The
+// application's shortcuts apply only when no drag runs, started or ended this frame, and the tool
+// UI does not want the keyboard, so keys pressed during a drag or typed into a text field never
+// reach them. The wheel dollies only when no drag runs, started or ended this frame, and the tool
+// UI does not want the mouse: while flying it changes the fly speed, during an orbit or a pan it
+// does nothing, and over a panel it scrolls the panel.
 [[nodiscard]] InputOwnership arbitrateInput(const InputOwnershipFacts& facts) noexcept;
 
 } // namespace real::editor
