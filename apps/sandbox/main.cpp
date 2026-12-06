@@ -1,4 +1,5 @@
 #include "real/editor/fly_camera.hpp"
+#include "real/editor/input_ownership.hpp"
 #include "real/frame_clock.hpp"
 #include "real/frame_stats.hpp"
 #include "real/log.hpp"
@@ -124,12 +125,12 @@ constexpr std::array kCubes{
     CubePlacement{.position = {-2.0F, 2.0F, -16.0F}, .yaw = 0.8F},
 };
 
-// The fly camera's controls (README.md#running-the-sandbox). They steer only while the right
-// mouse button is held and the mouse is captured; otherwise the keys, the mouse and the wheel are
-// left to the tool UI. Keys are physical keys, so WASD stays in place on any keyboard layout.
+// The fly camera's controls (README.md#running-the-sandbox). They steer only while flying, which
+// is while the mouse is captured; otherwise the keys, the mouse and the wheel are left to the tool
+// UI. Keys are physical keys, so WASD stays in place on any keyboard layout.
 real::editor::FlyCameraInput flyCameraInput(const real::platform::InputState& input) {
     using real::platform::Key;
-    if (!input.isMouseCaptured() || !input.isHeld(real::platform::MouseButton::Right)) {
+    if (!input.isMouseCaptured()) {
         return {};
     }
     const auto axis = [&input](Key positive, Key negative) {
@@ -141,22 +142,40 @@ real::editor::FlyCameraInput flyCameraInput(const real::platform::InputState& in
             .fast = input.isHeld(Key::LeftShift) || input.isHeld(Key::RightShift)};
 }
 
-// Captures the mouse while the right button is held, so it can turn the camera past the window's
-// edges, unless the button went down over a tool UI panel. Call it after the tool UI's
-// beginFrame(), which decides whether the tool UI wants this frame's mouse. If the window loses
-// focus, the platform ends capture and the button has to be pressed again.
-void updateMouseCapture(real::platform::Platform& platform) {
+// Decides whether the fly camera or the tool UI gets this frame's input
+// (real/editor/input_ownership.hpp) and returns whether the application's shortcuts apply. Flying
+// is mouse capture, so the mouse can turn the camera past the window's edges; if capture fails, or
+// the window loses focus and the platform ends it, the right button has to be pressed again. Call
+// it after the tool UI's beginFrame(), which decides what the tool UI wants this frame.
+bool arbitrateInput(real::platform::Platform& platform) {
     const real::platform::InputState& input = platform.input();
-    if (!input.isHeld(real::platform::MouseButton::Right)) {
+    ImGuiIO& io = ImGui::GetIO();
+    const real::editor::InputOwnership ownership = real::editor::arbitrateInput(
+        {.flying = input.isMouseCaptured(),
+         .flyButtonPressed = input.wasPressed(real::platform::MouseButton::Right),
+         .flyButtonHeld = input.isHeld(real::platform::MouseButton::Right),
+         .toolUiWantsMouse = io.WantCaptureMouse,
+         .toolUiWantsKeyboard = io.WantCaptureKeyboard});
+
+    if (!ownership.flying) {
         platform.endMouseCapture();
-        return;
-    }
-    if (input.wasPressed(real::platform::MouseButton::Right) && !ImGui::GetIO().WantCaptureMouse) {
+    } else if (!input.isMouseCaptured()) {
         if (auto captured = platform.beginMouseCapture(); !captured) {
             REAL_LOG_WARN(Application, "could not capture the mouse: {}",
                           real::platform::toString(captured.error()));
         }
     }
+
+    // While flying, the tool UI neither hovers nor clicks what is under the hidden cursor, and a
+    // text field that has the keyboard gets none of the keys that steer the camera. ImGui reads
+    // these flags in its next NewFrame(), from the next frame on.
+    constexpr ImGuiConfigFlags kNoInput = ImGuiConfigFlags_NoMouse | ImGuiConfigFlags_NoKeyboard;
+    if (input.isMouseCaptured()) {
+        io.ConfigFlags |= kNoInput;
+    } else {
+        io.ConfigFlags &= ~kNoInput;
+    }
+    return ownership.shortcuts;
 }
 
 // A time in milliseconds, right-aligned to the same width as a missing one ("--"), so that the
@@ -328,18 +347,19 @@ bool run(const Options& options) {
             }
         }
 
-        if (platform->input().wasPressed(real::platform::Key::Escape)) {
+        ui->beginFrame();
+        const bool shortcuts = arbitrateInput(*platform);
+
+        if (shortcuts && platform->input().wasPressed(real::platform::Key::Escape)) {
             REAL_LOG_INFO(Application, "Escape pressed");
             running = false;
         }
 
-        ui->beginFrame();
         // Panels dock to the window's edges; the scene stays visible in the middle.
         ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
         ImGui::ShowDemoWindow();
         showStatsOverlay(stats.latest());
 
-        updateMouseCapture(*platform);
         flyCamera.update(flyCameraInput(platform->input()), frameTime);
 
         const float seconds = std::chrono::duration<float>(runTime).count();

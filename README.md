@@ -174,8 +174,11 @@ in the viewports of other editors:
 | Mouse wheel | Raise or lower the speed |
 
 The keys are physical keys, so on an AZERTY keyboard the keys in the same places move the camera: Z Q S D, with E and A for up and down.
-Without the right button held they do nothing, and a right click that starts over a tool UI panel
-is left to the panel. The frame is presented with vsync, so the loop runs at the display's refresh
+Without the right button held they do nothing, and a right click that starts over a tool UI panel,
+or while a drag that began on one is still going on, is left to the panel. While the camera is
+being steered the tool UI gets neither the mouse nor the keyboard, so nothing under the hidden
+cursor is hovered or clicked and WASD never reaches a text field. Escape is ignored while the
+camera is being steered and while a text field has the keyboard; there it only leaves the field. The frame is presented with vsync, so the loop runs at the display's refresh
 rate. Over
 the scene it shows the tool UI: Dear ImGui's demo window, which can be moved, resized and docked
 to the window's edges ([ADR-0015](docs/adr/0015-dear-imgui-for-the-tool-ui.md)), and in the

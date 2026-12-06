@@ -7,6 +7,7 @@ find_package(spdlog CONFIG REQUIRED)
 add_library(real_engine STATIC
     assert.cpp
     editor/fly_camera.cpp
+    editor/input_ownership.cpp
     frame_clock.cpp
     frame_stats.cpp
     io/error.cpp
