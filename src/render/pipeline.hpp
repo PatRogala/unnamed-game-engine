@@ -21,9 +21,9 @@ inline constexpr UINT kDrawConstantsParameter = 0;
 inline constexpr UINT kFrameConstantsParameter = 1;
 
 // How many 32-bit values the draw constants hold: the drawable's clipFromLocal matrix (16), the
-// matrix that turns its normals to world space (16), its material's base colour (4), and the index
-// of its mesh's vertex buffer in the descriptor heap.
-inline constexpr UINT kDrawConstantCount = 37;
+// matrix that turns its normals to world space (16), its material's base colour (4), and the
+// indices in the descriptor heap of its mesh's vertex buffer and of its base colour texture.
+inline constexpr UINT kDrawConstantCount = 38;
 // How many 32-bit values the frame constants hold: the way towards the light, the light's colour
 // and the ambient colour, each padded to four.
 inline constexpr UINT kFrameConstantCount = 12;
@@ -31,8 +31,10 @@ inline constexpr UINT kFrameConstantCount = 12;
 static_assert(kDrawConstantCount + kFrameConstantCount <= 64);
 
 // The one root signature every pipeline uses. It lets shaders index the CBV/SRV/UAV descriptor
-// heap directly (ResourceDescriptorHeap[]) and passes them the draw and frame constants. Fails with
-// PipelineCreationFailed.
+// heap directly (ResourceDescriptorHeap[]), passes them the draw and frame constants, and gives the
+// pixel shader one static sampler at register s0: linear filtering between texels and mip levels,
+// 8x anisotropic, repeating outside 0 to 1 (docs/adr/0022-meshes-materials-and-textures-on-the-
+// gpu.md). Fails with PipelineCreationFailed.
 [[nodiscard]] std::expected<ComPtr<ID3D12RootSignature>, Error>
 createRootSignature(ID3D12Device& device);
 

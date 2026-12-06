@@ -635,3 +635,208 @@ TEST_CASE("A turned and unevenly stretched surface is lit by the way it truly fa
     CHECK(closeTo(litSquareCentre(*renderer, transform, light),
                   expectedBytes(lambert(kLitBaseColor, kLitAmbient, kLitLightColor, 1.0F))));
 }
+
+namespace {
+
+// One texel's bytes as TextureDesc takes them: the colour sRGB-encoded, then alpha.
+using Texel = std::array<std::uint8_t, 4>;
+
+// A texture made through REQUIRE from its mip levels, largest first, each one's texels row by row
+// from the top.
+real::render::Texture makeTexture(real::render::Renderer& renderer, glm::ivec2 size,
+                                  std::span<const std::vector<Texel>> levels) {
+    std::vector<std::vector<std::byte>> bytes;
+    bytes.reserve(levels.size());
+    for (const std::vector<Texel>& level : levels) {
+        const std::span<const std::byte> levelBytes = std::as_bytes(std::span{level});
+        bytes.emplace_back(levelBytes.begin(), levelBytes.end());
+    }
+    const std::vector<std::span<const std::byte>> mips(bytes.begin(), bytes.end());
+    auto texture = renderer.createTexture({.size = size, .mips = mips});
+    REQUIRE(texture.has_value());
+    return std::move(*texture);
+}
+
+// A 1x1 texture: wherever it is sampled, it gives its one texel.
+real::render::Texture plainTexture(real::render::Renderer& renderer, Texel texel) {
+    const std::array levels{std::vector{texel}};
+    return makeTexture(renderer, {1, 1}, levels);
+}
+
+// The linear colour the sampler decodes a texel to. GLM's decoding stands in for the GPU's.
+glm::vec4 decoded(Texel texel) {
+    const glm::vec4 encoded =
+        glm::vec4{texel.at(0), texel.at(1), texel.at(2), texel.at(3)} / 255.0F;
+    return {glm::convertSRGBToLinear(glm::vec3{encoded}), encoded.w};
+}
+
+// Whether two pixels are within the given number of steps of each other in every channel.
+bool within(glm::ivec4 actual, glm::ivec4 expected, int steps) {
+    const glm::ivec4 difference = glm::abs(actual - expected);
+    return difference.x <= steps && difference.y <= steps && difference.z <= steps &&
+           difference.w <= steps;
+}
+
+} // namespace
+
+TEST_CASE("A texture's top left texel is at texture coordinate (0, 0)", "[render][gpu][texture]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "texture test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    constexpr Texel kRed{255, 0, 0, 255};
+    constexpr Texel kGreen{0, 255, 0, 255};
+    constexpr Texel kBlue{0, 0, 255, 255};
+    constexpr Texel kWhite{255, 255, 255, 255};
+    // Top row red, green; bottom row blue, white; then the 1x1 level, which is not sampled here.
+    const std::array levels{std::vector{kRed, kGreen, kBlue, kWhite},
+                            std::vector{Texel{128, 128, 128, 255}}};
+    const real::render::Texture texture = makeTexture(*renderer, {2, 2}, levels);
+
+    // A square one metre across facing the camera, with the texture's top left on its top left
+    // corner, as the sandbox's squares have it.
+    const std::array corners{
+        real::render::Vertex{
+            .position = {-0.5F, -0.5F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}, .uv = {0.0F, 1.0F}},
+        real::render::Vertex{
+            .position = {0.5F, -0.5F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}, .uv = {1.0F, 1.0F}},
+        real::render::Vertex{
+            .position = {0.5F, 0.5F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}, .uv = {1.0F, 0.0F}},
+        real::render::Vertex{
+            .position = {-0.5F, 0.5F, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}, .uv = {0.0F, 0.0F}}};
+    constexpr std::array<std::uint32_t, 6> kIndices{0, 1, 2, 0, 2, 3};
+    const real::render::Mesh square = makeMesh(*renderer, corners, kIndices);
+    const std::array drawables{real::render::Drawable{.mesh = &square,
+                                                      .material = {.baseColorTexture = &texture},
+                                                      .transform = translation(kTriangleOffset)}};
+    const auto capture = renderer->captureFrame(unlitFrame(drawables));
+    REQUIRE(capture.has_value());
+
+    // Each quadrant's centre is a texel's centre, but the pixel there is up to half a pixel off
+    // it. GPUs work out filter weights in fixed point, typically in 256ths, so a neighbouring
+    // texel still gets a weight of one or two 256ths, and the sRGB encoding turns that into about
+    // 20 steps in a channel that should be zero. A texel in the wrong place is off by over 200.
+    constexpr int kSteps = 32;
+    const auto quadrant = [&capture](glm::vec2 offset) {
+        return pixelAt(*capture, ndcOf(kTriangleOffset + glm::vec3{offset, 0.0F}, *capture));
+    };
+    CHECK(within(quadrant({-0.25F, 0.25F}), expectedBytes(decoded(kRed)), kSteps));
+    CHECK(within(quadrant({0.25F, 0.25F}), expectedBytes(decoded(kGreen)), kSteps));
+    CHECK(within(quadrant({-0.25F, -0.25F}), expectedBytes(decoded(kBlue)), kSteps));
+    CHECK(within(quadrant({0.25F, -0.25F}), expectedBytes(decoded(kWhite)), kSteps));
+}
+
+TEST_CASE("A material without a texture shows its plain base colour beside a textured one",
+          "[render][gpu][texture]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "texture test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const real::render::Texture texture = plainTexture(*renderer, {40, 200, 90, 255});
+    const real::render::Mesh square = smallSquare(*renderer);
+    const glm::vec4 baseColor{0.6F, 0.2F, 0.9F, 1.0F};
+    const glm::vec3 left{-0.3F, 0.0F, -1.0F};
+    const glm::vec3 right{0.3F, 0.0F, -1.0F};
+    // The textured one first, so the plain one is drawn after a texture was in use.
+    const std::array drawables{real::render::Drawable{.mesh = &square,
+                                                      .material = {.baseColorTexture = &texture},
+                                                      .transform = translation(left)},
+                               drawableOf(square, baseColor, translation(right))};
+    const auto capture = renderer->captureFrame(unlitFrame(drawables));
+
+    REQUIRE(capture.has_value());
+    CHECK(closeTo(pixelAt(*capture, ndcOf(left, *capture)),
+                  expectedBytes(decoded({40, 200, 90, 255}))));
+    CHECK(closeTo(pixelAt(*capture, ndcOf(right, *capture)), expectedBytes(baseColor)));
+}
+
+TEST_CASE("A texture multiplies its material's base colour", "[render][gpu][texture]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "texture test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    constexpr Texel kTexel{188, 128, 255, 255};
+    const real::render::Texture texture = plainTexture(*renderer, kTexel);
+    const real::render::Mesh square = smallSquare(*renderer);
+    const glm::vec4 baseColor{0.5F, 1.0F, 0.25F, 1.0F};
+    const std::array drawables{
+        real::render::Drawable{.mesh = &square,
+                               .material = {.baseColor = baseColor, .baseColorTexture = &texture},
+                               .transform = translation(kTriangleOffset)}};
+    const auto capture = renderer->captureFrame(unlitFrame(drawables));
+
+    REQUIRE(capture.has_value());
+    CHECK(closeTo(pixelAt(*capture, ndcOf(kTriangleOffset, *capture)),
+                  expectedBytes(baseColor * decoded(kTexel))));
+}
+
+TEST_CASE("A texel's sRGB value reaches the back buffer unchanged", "[render][gpu][texture]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "texture test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    // Red in sRGB's linear segment, below 0.04045 encoded, and the others on its curve.
+    constexpr Texel kTexel{10, 60, 200, 255};
+    const real::render::Texture texture = plainTexture(*renderer, kTexel);
+    const real::render::Mesh square = smallSquare(*renderer);
+    const std::array drawables{real::render::Drawable{.mesh = &square,
+                                                      .material = {.baseColorTexture = &texture},
+                                                      .transform = translation(kTriangleOffset)}};
+    const auto capture = renderer->captureFrame(unlitFrame(drawables));
+
+    REQUIRE(capture.has_value());
+    CHECK(closeTo(pixelAt(*capture, ndcOf(kTriangleOffset, *capture)),
+                  glm::ivec4{kTexel.at(0), kTexel.at(1), kTexel.at(2), kTexel.at(3)}));
+}
+
+TEST_CASE("A texture destroyed right after a frame that drew with it does not disturb later frames",
+          "[render][gpu][texture]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "texture lifetime test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const real::render::Mesh triangle = counterclockwiseTriangle(*renderer);
+    const real::render::Mesh square = smallSquare(*renderer);
+
+    // As in the mesh lifetime test, the GPU is most likely still drawing with the texture when it
+    // is destroyed, and the debug layer fails an assertion if its memory is freed too soon.
+    {
+        const real::render::Texture red = plainTexture(*renderer, {255, 0, 0, 255});
+        const real::render::Drawable drawable{
+            .mesh = &triangle,
+            .material = {.baseColorTexture = &red},
+            .transform = glm::scale(translation(kTriangleOffset), glm::vec3{4.0F, 4.0F, 1.0F})};
+        const std::vector drawables(4000, drawable);
+        REQUIRE(renderer->renderFrame(unlitFrame(drawables)).has_value());
+    }
+    for (int frame = 0; frame < 5; ++frame) {
+        REQUIRE(renderer->renderFrame(unlitFrame({})).has_value());
+    }
+
+    // A new texture may reuse the first one's descriptor: it must show its own texel.
+    constexpr Texel kGreen{0, 255, 0, 255};
+    const real::render::Texture green = plainTexture(*renderer, kGreen);
+    const std::array drawables{real::render::Drawable{.mesh = &square,
+                                                      .material = {.baseColorTexture = &green},
+                                                      .transform = translation(kTriangleOffset)}};
+    const auto capture = renderer->captureFrame(unlitFrame(drawables));
+
+    REQUIRE(capture.has_value());
+    CHECK(closeTo(pixelAt(*capture, ndcOf(kTriangleOffset, *capture)),
+                  expectedBytes(decoded(kGreen))));
+}
