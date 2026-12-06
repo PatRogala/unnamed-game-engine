@@ -22,6 +22,7 @@
 #include <array>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -225,6 +226,85 @@ void showStatsOverlay(const std::optional<real::FrameSummary>& summary) {
     ImGui::End();
 }
 
+// The ranges the camera panel offers, chosen only to keep its controls usable. FlyCamera itself
+// accepts any field of view between 0 and pi and any sensitivity greater than 0.
+constexpr float kMinFieldOfViewDegrees = 20.0F;
+constexpr float kMaxFieldOfViewDegrees = 120.0F;
+constexpr float kMinSensitivity = 0.0005F; // radians per window size unit
+constexpr float kMaxSensitivity = 0.01F;   // radians per window size unit
+
+// The camera panel (see CONTEXT.md): where the camera is, which way it looks and how wide, and how
+// the fly camera steers it. It shows flyCamera's values as they are this frame, and an edit applies
+// to flyCamera at once, so this frame is already rendered with it. Angles are shown in degrees
+// and kept in radians (docs/math-conventions.md). Reset goes back to startingView, keeping the
+// speed and sensitivity. Call it between the tool UI's beginFrame() and endFrame().
+void showCameraPanel(real::editor::FlyCamera& flyCamera, const real::render::Camera& startingView) {
+    using real::editor::FlyCamera;
+    const ImGuiViewport& viewport = *ImGui::GetMainViewport();
+    const float margin = ImGui::GetFontSize() / 2.0F;
+    ImGui::SetNextWindowPos({viewport.WorkPos.x + margin, viewport.WorkPos.y + margin},
+                            ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Camera", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::End();
+        return;
+    }
+
+    // Typing into a field accepts "inf" and "nan", which FlyCamera does not; such an edit is
+    // dropped rather than applied.
+    const auto finite = [](auto... values) { return (std::isfinite(values) && ...); };
+    constexpr ImGuiSliderFlags kClamp = ImGuiSliderFlags_AlwaysClamp;
+
+    glm::vec3 position = flyCamera.camera().position;
+    constexpr float kMetresPerPixel = 0.05F;
+    if (ImGui::DragFloat3("Position", &position.x, kMetresPerPixel, 0.0F, 0.0F, "%.2f m") &&
+        finite(position.x, position.y, position.z)) {
+        flyCamera.setPosition(position);
+    }
+
+    float yaw = flyCamera.yaw();
+    if (ImGui::SliderAngle("Yaw", &yaw, -180.0F, 180.0F, "%.1f deg", kClamp) && finite(yaw)) {
+        flyCamera.setYaw(yaw);
+    }
+    float pitch = flyCamera.pitch();
+    const float maxPitchDegrees = glm::degrees(FlyCamera::kMaxPitch);
+    if (ImGui::SliderAngle("Pitch", &pitch, -maxPitchDegrees, maxPitchDegrees, "%.1f deg",
+                           kClamp) &&
+        finite(pitch)) {
+        flyCamera.setPitch(pitch);
+    }
+    float fieldOfView = flyCamera.camera().verticalFieldOfView;
+    if (ImGui::SliderAngle("Vertical FOV", &fieldOfView, kMinFieldOfViewDegrees,
+                           kMaxFieldOfViewDegrees, "%.1f deg", kClamp) &&
+        finite(fieldOfView)) {
+        flyCamera.setVerticalFieldOfView(fieldOfView);
+    }
+
+    // Logarithmic, like the wheel's steps, so that slow speeds get as much of the slider as fast
+    // ones.
+    constexpr ImGuiSliderFlags kLogarithmic = ImGuiSliderFlags_Logarithmic | kClamp;
+    float speed = flyCamera.speed();
+    if (ImGui::SliderFloat("Fly speed", &speed, FlyCamera::kMinSpeed, FlyCamera::kMaxSpeed,
+                           "%.2f m/s", kLogarithmic) &&
+        finite(speed)) {
+        flyCamera.setSpeed(speed);
+    }
+    float sensitivity = flyCamera.sensitivity();
+    if (ImGui::SliderFloat("Mouse sensitivity", &sensitivity, kMinSensitivity, kMaxSensitivity,
+                           "%.4f rad/unit", kLogarithmic) &&
+        finite(sensitivity)) {
+        flyCamera.setSensitivity(sensitivity);
+    }
+
+    if (ImGui::Button("Reset camera")) {
+        const float keptSpeed = flyCamera.speed();
+        const float keptSensitivity = flyCamera.sensitivity();
+        flyCamera = FlyCamera{startingView};
+        flyCamera.setSpeed(keptSpeed);
+        flyCamera.setSensitivity(keptSensitivity);
+    }
+    ImGui::End();
+}
+
 struct Options {
     // Stop after this many frames, as if the user had quit. Lets the smoke test run the whole
     // lifecycle without anyone closing the window.
@@ -322,10 +402,11 @@ bool run(const Options& options) {
     // Starts above and behind the cubes, looking down at them so that all of them are in view.
     const glm::vec3 cameraPosition{0.0F, 7.0F, 14.0F};
     const glm::vec3 cameraTarget{0.0F, 0.5F, -5.0F};
-    real::editor::FlyCamera flyCamera{real::render::Camera{
+    const real::render::Camera startingView{
         .position = cameraPosition,
         .orientation = glm::quatLookAt(glm::normalize(cameraTarget - cameraPosition),
-                                       glm::vec3{0.0F, 1.0F, 0.0F})}};
+                                       glm::vec3{0.0F, 1.0F, 0.0F})};
+    real::editor::FlyCamera flyCamera{startingView};
 
     // A reason to stop ends the loop after the current frame finishes, never partway through it.
     real::FrameClock clock;
@@ -355,12 +436,15 @@ bool run(const Options& options) {
             running = false;
         }
 
+        // Flying first, so the camera panel shows where flying took the camera this frame and an
+        // edit in it is what gets rendered.
+        flyCamera.update(flyCameraInput(platform->input()), frameTime);
+
         // Panels dock to the window's edges; the scene stays visible in the middle.
         ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
         ImGui::ShowDemoWindow();
+        showCameraPanel(flyCamera, startingView);
         showStatsOverlay(stats.latest());
-
-        flyCamera.update(flyCameraInput(platform->input()), frameTime);
 
         const float seconds = std::chrono::duration<float>(runTime).count();
         for (std::size_t index = 0; index < kCubes.size(); ++index) {

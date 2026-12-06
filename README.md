@@ -180,9 +180,13 @@ being steered the tool UI gets neither the mouse nor the keyboard, so nothing un
 cursor is hovered or clicked and WASD never reaches a text field. Escape is ignored while the
 camera is being steered and while a text field has the keyboard; there it only leaves the field. The frame is presented with vsync, so the loop runs at the display's refresh
 rate. Over
-the scene it shows the tool UI: Dear ImGui's demo window, which can be moved, resized and docked
-to the window's edges ([ADR-0015](docs/adr/0015-dear-imgui-for-the-tool-ui.md)), and in the
-top-right corner the stats overlay (see `CONTEXT.md`): frames per second and frame time, then CPU
+the scene it shows the tool UI: the Camera panel and Dear ImGui's demo window, which can be moved,
+resized and docked to the window's edges ([ADR-0015](docs/adr/0015-dear-imgui-for-the-tool-ui.md)).
+The Camera panel shows the camera's position in metres, its yaw, pitch and vertical field of view
+in degrees, and the fly speed and mouse sensitivity, all following the camera as it flies; editing
+any of them changes the camera in the same frame, and the speed is the same one the mouse wheel
+changes. *Reset camera* goes back to the starting view, keeping the speed and sensitivity. In the
+top-right corner is the stats overlay (see `CONTEXT.md`): frames per second and frame time, then CPU
 time and GPU time, each averaged over the last half second with the longest frame next to it, or
 `--` until they have been measured. Clicks pass through it to the scene. The
 renderer logs the adapter it chose, the swap chain, the Direct3D 12 runtime it loaded, and which
