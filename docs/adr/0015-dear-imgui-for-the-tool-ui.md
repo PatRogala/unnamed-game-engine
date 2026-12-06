@@ -1,6 +1,7 @@
 # ADR-0015: Dear ImGui for the tool UI
 
-- Status: Accepted
+- Status: Accepted; who gets the input, tool UI or fly camera, decided by
+  [ADR-0018](0018-input-ownership-between-tool-ui-and-fly-camera.md)
 - Date: 2026-12-06
 
 ## Context
