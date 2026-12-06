@@ -164,6 +164,13 @@ frame is presented. Used to check what the renderer actually produced.
 _Avoid_: Screenshot (which suggests the whole screen or the window's decorations), readback (the
 GPU mechanism, not the result)
 
+**GPU capture**:
+A recording of all the GPU work in one frame, made by an external graphics debugger such as
+RenderDoc, that can be replayed and inspected call by call: every command, pipeline state and
+resource the frame used. Unlike a frame capture, it records how the image was made, not just the
+image.
+_Avoid_: Frame capture (which is only the pixels), trace, RenderDoc capture
+
 **Device loss**:
 The GPU or its driver stops accepting the renderer's work, for example after a driver crash, a
 driver update, or a fault in the renderer's own commands. Nothing the renderer made survives it.
