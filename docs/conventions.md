@@ -95,6 +95,16 @@ See [ADR-0005](adr/0005-glm-for-math.md).
   radians, column vectors, NDC depth [0, 1]. Call GLM's unsuffixed projection and view
   functions (`glm::perspective`, `glm::lookAt`), not the `RH_ZO`-style variants.
 
+## Time
+
+- Durations and points in time are `std::chrono` types, which carry their unit in the type.
+  Durations measured by the engine, such as frame time, are `std::chrono::nanoseconds`.
+- Real time is read from `std::chrono::steady_clock`, which never goes backwards. Use
+  `system_clock` only for calendar time, such as timestamps shown to people.
+- Convert to `float` or `double` seconds only where a calculation needs it, not in an interface.
+- Code that applies rules to time, such as `real::FrameClock`, takes the current time as an
+  argument instead of reading the clock, so tests can pass in made-up time points.
+
 ## Function annotations
 
 - `[[nodiscard]]` on functions whose result is a bug to ignore, which includes every function
@@ -141,4 +151,3 @@ These are left for the work that needs them:
 - CPU-to-GPU data layout: with the first rendering code (see
   [`math-conventions.md`](math-conventions.md#graphics-api-conventions)).
 - Strongly typed IDs and resource handles: when a resource system needs them.
-- Time representation: when the engine has a main loop.

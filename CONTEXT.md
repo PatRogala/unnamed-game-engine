@@ -79,6 +79,11 @@ One pass of the main loop. Each frame begins by collecting everything the operat
 reported since the previous frame.
 _Avoid_: Tick, update, step
 
+**Frame time**:
+The real time between the start of the previous frame and the start of this one. It is zero for
+the first frame, and a stall, such as a debugger breakpoint, shows up in it unchanged.
+_Avoid_: Delta time, dt, elapsed time, tick
+
 **Key**:
 A physical key, identified by its position on the keyboard rather than the character the
 keyboard layout prints on it. The key above S is the same key on QWERTY and AZERTY layouts.
