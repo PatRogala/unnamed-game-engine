@@ -249,7 +249,7 @@ _Avoid_: Free camera, noclip, FPS camera
 
 **Pivot**:
 The point in world space the camera orbits around. It lies straight ahead of the camera, at a
-distance the camera keeps, so it moves with the camera when the camera flies.
+distance the camera keeps, so it moves with the camera when the camera flies or pans.
 _Avoid_: Focus point, target, look-at point, orbit centre
 
 **Orbit**:
@@ -259,8 +259,20 @@ it, still looking at it. Like the fly camera, it never rolls and cannot look pas
 straight down.
 _Avoid_: Tumble, arcball, rotate (on its own)
 
+**Pan**:
+Sliding the camera along its own right and up axes while the middle button stays held, without
+turning it: the scene follows the cursor, so a point at the pivot's distance stays under it. The
+pivot moves with the camera.
+_Avoid_: Truck, track, strafe, scroll
+
+**Dolly**:
+Moving the camera straight towards or away from the pivot with the mouse wheel, while the pivot
+stays where it is. Each notch changes the distance to the pivot by the same proportion, and the
+camera stops at a minimum distance instead of passing through the pivot.
+_Avoid_: Zoom (which changes the field of view), scroll
+
 **Camera drag**:
-A fly or an orbit in progress, from the button press that starts it until that button is
+A fly, an orbit or a pan in progress, from the button press that starts it until that button is
 released. Only one runs at a time, and while it runs it owns the mouse and the keyboard: the tool
 UI and the application's shortcuts get neither.
 _Avoid_: Navigation mode, camera mode, steering (on its own)
