@@ -4,6 +4,7 @@
 #include "real/log.hpp"
 
 #include <cstddef>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -77,7 +78,68 @@ void enableDred() {
     dred->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
 }
 
+std::string objectName(const wchar_t* name) {
+    return name == nullptr ? std::string{"unnamed"} : toUtf8(name);
+}
+
+// One entry per command list the GPU had started: how many of its recorded operations completed,
+// and the first one that did not, which is where to start looking.
+void logBreadcrumbs(ID3D12DeviceRemovedExtendedData1& dred) {
+    D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT1 output{};
+    if (const HRESULT result = dred.GetAutoBreadcrumbsOutput1(&output); FAILED(result)) {
+        REAL_LOG_ERROR(Render, "DRED has no breadcrumbs: {}", describe(result));
+        return;
+    }
+    for (const D3D12_AUTO_BREADCRUMB_NODE1* node = output.pHeadAutoBreadcrumbNode; node != nullptr;
+         node = node->pNext) {
+        const UINT completed =
+            node->pLastBreadcrumbValue == nullptr ? 0 : *node->pLastBreadcrumbValue;
+        if (completed >= node->BreadcrumbCount) {
+            continue;
+        }
+        REAL_LOG_ERROR(Render,
+                       "DRED: command list '{}' on queue '{}' completed {} of {} operations; "
+                       "the next was operation type {}",
+                       objectName(node->pCommandListDebugNameW),
+                       objectName(node->pCommandQueueDebugNameW), completed, node->BreadcrumbCount,
+                       static_cast<int>(node->pCommandHistory[completed]));
+    }
+}
+
+void logPageFault(ID3D12DeviceRemovedExtendedData1& dred) {
+    D3D12_DRED_PAGE_FAULT_OUTPUT1 output{};
+    if (const HRESULT result = dred.GetPageFaultAllocationOutput1(&output); FAILED(result)) {
+        REAL_LOG_ERROR(Render, "DRED has no page-fault data: {}", describe(result));
+        return;
+    }
+    if (output.PageFaultVA == 0) {
+        return;
+    }
+    REAL_LOG_ERROR(Render, "DRED: GPU page fault at virtual address {:#x}", output.PageFaultVA);
+    for (const D3D12_DRED_ALLOCATION_NODE1* node = output.pHeadExistingAllocationNode;
+         node != nullptr; node = node->pNext) {
+        REAL_LOG_ERROR(Render, "DRED: the address is in existing object '{}'",
+                       objectName(node->ObjectNameW));
+    }
+    for (const D3D12_DRED_ALLOCATION_NODE1* node = output.pHeadRecentFreedAllocationNode;
+         node != nullptr; node = node->pNext) {
+        REAL_LOG_ERROR(Render, "DRED: the address is in recently freed object '{}'",
+                       objectName(node->ObjectNameW));
+    }
+}
+
 } // namespace
+
+void logDeviceRemoval(ID3D12Device& device) {
+    REAL_LOG_ERROR(Render, "the device was removed: {}", describe(device.GetDeviceRemovedReason()));
+    ComPtr<ID3D12DeviceRemovedExtendedData1> dred;
+    if (FAILED(device.QueryInterface(IID_PPV_ARGS(&dred)))) {
+        REAL_LOG_INFO(Render, "no DRED report: DRED is on only in builds with assertions enabled");
+        return;
+    }
+    logBreadcrumbs(*dred.Get());
+    logPageFault(*dred.Get());
+}
 
 DebugLayer DebugLayer::enable(bool gpuBasedValidation) {
     DebugLayer layer;

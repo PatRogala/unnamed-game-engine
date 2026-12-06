@@ -12,6 +12,9 @@ namespace real::render {
 enum class Error : std::uint8_t {
     NoSuitableAdapter,
     DeviceCreationFailed,
+    SwapChainCreationFailed,
+    DeviceLost,
+    FrameFailed,
 };
 
 // A short lowercase description, such as "no suitable adapter", for log messages.

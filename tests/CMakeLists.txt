@@ -76,17 +76,17 @@ foreach(mode IN LISTS probe_modes)
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckAssertProbe.cmake")
 endforeach()
 
-# Runs the sandbox through startup, a few frames, and shutdown on SDL's offscreen video driver,
-# which needs no display. A failed startup or a failed assertion during shutdown, such as a window
-# outliving the platform or a Direct3D 12 validation error, gives a non-zero exit code. The
-# sandbox creates a renderer, so this test needs a DirectX 12 Ultimate GPU
-# (docs/adr/0010-graphics-device-initialization.md). The gpu label lets CI, whose runners have
-# none, leave it out; locally it still fails when no suitable GPU is found.
+# Runs the sandbox through startup, enough frames to reuse every frame in flight and every back
+# buffer several times, and shutdown. A failed startup, a failed frame, or a failed assertion, such
+# as a window outliving the platform or a Direct3D 12 validation error, gives a non-zero exit
+# code. Presenting needs a real window, so unlike the platform tests this one does not use SDL's
+# offscreen video driver: it briefly opens a window on the desktop. It also needs a DirectX 12
+# Ultimate GPU (docs/adr/0010-graphics-device-initialization.md). The gpu label lets CI, whose
+# runners have neither, leave it out; locally it still fails when no suitable GPU is found.
 if(TARGET real_sandbox)
     add_test(NAME sandbox.lifecycle
-        COMMAND real_sandbox --max-frames 3)
+        COMMAND real_sandbox --max-frames 10)
     set_tests_properties(sandbox.lifecycle
         PROPERTIES
-            ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen"
             LABELS gpu)
 endif()

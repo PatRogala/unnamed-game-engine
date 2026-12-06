@@ -26,6 +26,10 @@ class Window {
     [[nodiscard]] glm::ivec2 windowSize() const;
     [[nodiscard]] glm::ivec2 pixelSize() const;
 
+    // The operating system's handle for the window, an HWND on Windows, for the renderer to
+    // present to. Null when the window has none, as on SDL's offscreen video driver.
+    [[nodiscard]] void* nativeHandle() const;
+
   private:
     friend class Platform;
 

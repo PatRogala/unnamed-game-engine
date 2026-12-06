@@ -91,14 +91,18 @@ bool run(const Options& options) {
         return false;
     }
 
-    const auto renderer =
-        real::render::Renderer::create({.gpuBasedValidation = options.gpuValidation});
+    auto renderer =
+        real::render::Renderer::create(*window, {.gpuBasedValidation = options.gpuValidation});
     if (!renderer) {
         REAL_LOG_CRITICAL(Application, "could not start the renderer: {}",
                           real::render::toString(renderer.error()));
         return false;
     }
     REAL_LOG_INFO(Application, "started");
+
+    // A dark blue, in linear colour, that is easy to tell apart from a window nothing was
+    // presented to.
+    const real::render::FrameDesc frame{.clearColor = {0.01F, 0.02F, 0.08F, 1.0F}};
 
     // A reason to stop ends the loop after the current frame finishes, never partway through it.
     real::FrameClock clock;
@@ -118,6 +122,12 @@ bool run(const Options& options) {
         if (platform->input().wasPressed(real::platform::Key::Escape)) {
             REAL_LOG_INFO(Application, "Escape pressed");
             running = false;
+        }
+
+        if (auto rendered = renderer->renderFrame(frame); !rendered) {
+            REAL_LOG_CRITICAL(Application, "could not render a frame: {}",
+                              real::render::toString(rendered.error()));
+            return false;
         }
 
         ++frameCount;

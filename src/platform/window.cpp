@@ -29,4 +29,10 @@ glm::ivec2 Window::pixelSize() const {
     return size;
 }
 
+void* Window::nativeHandle() const {
+    REAL_ASSERT(m_window != nullptr, "nativeHandle on a moved-from window");
+    return SDL_GetPointerProperty(SDL_GetWindowProperties(m_window.get()),
+                                  SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
+}
+
 } // namespace real::platform
