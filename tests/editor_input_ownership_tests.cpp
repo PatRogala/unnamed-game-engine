@@ -3,75 +3,186 @@
 #include <catch2/catch_test_macros.hpp>
 
 using real::editor::arbitrateInput;
+using real::editor::CameraDrag;
 using real::editor::InputOwnershipFacts;
 
 TEST_CASE("Input ownership: flying starts on a press of the fly button over the scene",
           "[editor][input_ownership]") {
     const auto ownership = arbitrateInput({.flyButtonPressed = true, .flyButtonHeld = true});
 
-    CHECK(ownership.flying);
+    CHECK(ownership.drag == CameraDrag::Fly);
     CHECK_FALSE(ownership.shortcuts);
 }
 
-TEST_CASE("Input ownership: a press of the fly button over a panel is left to the panel",
+TEST_CASE("Input ownership: the orbit modifier makes no difference to the fly button",
           "[editor][input_ownership]") {
-    const auto ownership =
-        arbitrateInput({.flyButtonPressed = true, .flyButtonHeld = true, .toolUiWantsMouse = true});
+    const auto ownership = arbitrateInput(
+        {.flyButtonPressed = true, .flyButtonHeld = true, .orbitModifierHeld = true});
 
-    CHECK_FALSE(ownership.flying);
-    CHECK(ownership.shortcuts);
+    CHECK(ownership.drag == CameraDrag::Fly);
 }
 
-TEST_CASE("Input ownership: holding the fly button does not start flying without a press",
+TEST_CASE("Input ownership: orbiting starts on a press of the orbit button with its modifier",
           "[editor][input_ownership]") {
-    // Such as after a right click that began over a panel and moved to the scene, or after the
-    // window lost focus and mouse capture ended while the button was held.
-    const auto ownership = arbitrateInput({.flyButtonHeld = true});
+    SECTION("over the scene") {
+        const auto ownership = arbitrateInput(
+            {.orbitButtonPressed = true, .orbitButtonHeld = true, .orbitModifierHeld = true});
 
-    CHECK_FALSE(ownership.flying);
-    CHECK(ownership.shortcuts);
+        CHECK(ownership.drag == CameraDrag::Orbit);
+        CHECK_FALSE(ownership.shortcuts);
+    }
+    SECTION("but not without the modifier") {
+        const auto ownership =
+            arbitrateInput({.orbitButtonPressed = true, .orbitButtonHeld = true});
+
+        CHECK(ownership.drag == CameraDrag::None);
+        CHECK(ownership.shortcuts);
+    }
+    SECTION("nor by holding the modifier after the button was pressed") {
+        const auto ownership = arbitrateInput({.orbitButtonHeld = true, .orbitModifierHeld = true});
+
+        CHECK(ownership.drag == CameraDrag::None);
+    }
 }
 
-TEST_CASE("Input ownership: a tap of the fly button between two frames does not start flying",
+TEST_CASE("Input ownership: a press of a drag button over a panel is left to the panel",
+          "[editor][input_ownership]") {
+    SECTION("the fly button") {
+        const auto ownership = arbitrateInput(
+            {.flyButtonPressed = true, .flyButtonHeld = true, .toolUiWantsMouse = true});
+
+        CHECK(ownership.drag == CameraDrag::None);
+        CHECK(ownership.shortcuts);
+    }
+    SECTION("the orbit button") {
+        const auto ownership = arbitrateInput({.orbitButtonPressed = true,
+                                               .orbitButtonHeld = true,
+                                               .orbitModifierHeld = true,
+                                               .toolUiWantsMouse = true});
+
+        CHECK(ownership.drag == CameraDrag::None);
+        CHECK(ownership.shortcuts);
+    }
+}
+
+TEST_CASE("Input ownership: holding a drag button does not start a drag without a press",
+          "[editor][input_ownership]") {
+    // Such as after a click that began over a panel and moved to the scene, or after the window
+    // lost focus and mouse capture ended while the button was held.
+    CHECK(arbitrateInput({.flyButtonHeld = true}).drag == CameraDrag::None);
+    CHECK(arbitrateInput({.orbitButtonHeld = true, .orbitModifierHeld = true}).drag ==
+          CameraDrag::None);
+}
+
+TEST_CASE("Input ownership: a tap of a drag button between two frames does not start a drag",
           "[editor][input_ownership]") {
     // Pressed and released since the previous frame, so it is no longer held.
-    const auto ownership = arbitrateInput({.flyButtonPressed = true});
+    CHECK(arbitrateInput({.flyButtonPressed = true}).drag == CameraDrag::None);
+    CHECK(arbitrateInput({.orbitButtonPressed = true, .orbitModifierHeld = true}).drag ==
+          CameraDrag::None);
+}
 
-    CHECK_FALSE(ownership.flying);
+TEST_CASE("Input ownership: flying wins when both drag buttons are pressed in one frame",
+          "[editor][input_ownership]") {
+    const auto ownership = arbitrateInput({.flyButtonPressed = true,
+                                           .flyButtonHeld = true,
+                                           .orbitButtonPressed = true,
+                                           .orbitButtonHeld = true,
+                                           .orbitModifierHeld = true});
+
+    CHECK(ownership.drag == CameraDrag::Fly);
 }
 
 TEST_CASE("Input ownership: flying goes on while the fly button is held",
           "[editor][input_ownership]") {
     SECTION("away from the tool UI") {
-        const auto ownership = arbitrateInput({.flying = true, .flyButtonHeld = true});
+        const auto ownership = arbitrateInput({.drag = CameraDrag::Fly, .flyButtonHeld = true});
 
-        CHECK(ownership.flying);
+        CHECK(ownership.drag == CameraDrag::Fly);
         CHECK_FALSE(ownership.shortcuts);
     }
     SECTION("whatever the tool UI wants") {
-        const auto ownership = arbitrateInput({.flying = true,
+        const auto ownership = arbitrateInput({.drag = CameraDrag::Fly,
                                                .flyButtonHeld = true,
                                                .toolUiWantsMouse = true,
                                                .toolUiWantsKeyboard = true});
 
-        CHECK(ownership.flying);
+        CHECK(ownership.drag == CameraDrag::Fly);
         CHECK_FALSE(ownership.shortcuts);
+    }
+    SECTION("ignoring the orbit button") {
+        const auto ownership = arbitrateInput({.drag = CameraDrag::Fly,
+                                               .flyButtonHeld = true,
+                                               .orbitButtonPressed = true,
+                                               .orbitButtonHeld = true,
+                                               .orbitModifierHeld = true});
+
+        CHECK(ownership.drag == CameraDrag::Fly);
     }
 }
 
-TEST_CASE("Input ownership: flying stops when the fly button is no longer held",
+TEST_CASE("Input ownership: orbiting goes on while the orbit button is held",
           "[editor][input_ownership]") {
-    SECTION("released") {
-        const auto ownership = arbitrateInput({.flying = true});
+    SECTION("after the modifier is released") {
+        const auto ownership = arbitrateInput({.drag = CameraDrag::Orbit, .orbitButtonHeld = true});
 
-        CHECK_FALSE(ownership.flying);
-        // The keys of the frame it stops in were pressed while the fly camera owned the keyboard.
+        CHECK(ownership.drag == CameraDrag::Orbit);
         CHECK_FALSE(ownership.shortcuts);
     }
-    SECTION("released and pressed again between two frames") {
-        const auto ownership = arbitrateInput({.flying = true, .flyButtonPressed = true});
+    SECTION("whatever the tool UI wants") {
+        const auto ownership = arbitrateInput({.drag = CameraDrag::Orbit,
+                                               .orbitButtonHeld = true,
+                                               .toolUiWantsMouse = true,
+                                               .toolUiWantsKeyboard = true});
 
-        CHECK_FALSE(ownership.flying);
+        CHECK(ownership.drag == CameraDrag::Orbit);
+        CHECK_FALSE(ownership.shortcuts);
+    }
+    SECTION("ignoring the fly button") {
+        const auto ownership = arbitrateInput({.drag = CameraDrag::Orbit,
+                                               .flyButtonPressed = true,
+                                               .flyButtonHeld = true,
+                                               .orbitButtonHeld = true});
+
+        CHECK(ownership.drag == CameraDrag::Orbit);
+    }
+}
+
+TEST_CASE("Input ownership: a drag ends when its own button is no longer held",
+          "[editor][input_ownership]") {
+    SECTION("flying, released") {
+        const auto ownership = arbitrateInput({.drag = CameraDrag::Fly});
+
+        CHECK(ownership.drag == CameraDrag::None);
+        // The keys of the frame it ends in were pressed while the drag owned the keyboard.
+        CHECK_FALSE(ownership.shortcuts);
+    }
+    SECTION("flying, released and pressed again between two frames") {
+        const auto ownership = arbitrateInput({.drag = CameraDrag::Fly, .flyButtonPressed = true});
+
+        CHECK(ownership.drag == CameraDrag::None);
+    }
+    SECTION("flying, with the orbit button held") {
+        const auto ownership = arbitrateInput({.drag = CameraDrag::Fly,
+                                               .orbitButtonPressed = true,
+                                               .orbitButtonHeld = true,
+                                               .orbitModifierHeld = true});
+
+        CHECK(ownership.drag == CameraDrag::None);
+        CHECK_FALSE(ownership.shortcuts);
+    }
+    SECTION("orbiting, released with the modifier still held") {
+        const auto ownership =
+            arbitrateInput({.drag = CameraDrag::Orbit, .orbitModifierHeld = true});
+
+        CHECK(ownership.drag == CameraDrag::None);
+        CHECK_FALSE(ownership.shortcuts);
+    }
+    SECTION("orbiting, with the fly button held") {
+        const auto ownership = arbitrateInput(
+            {.drag = CameraDrag::Orbit, .flyButtonPressed = true, .flyButtonHeld = true});
+
+        CHECK(ownership.drag == CameraDrag::None);
     }
 }
 
@@ -79,16 +190,20 @@ TEST_CASE("Input ownership: shortcuts apply only while the tool UI does not want
           "[editor][input_ownership]") {
     CHECK(arbitrateInput({}).shortcuts);
     CHECK(arbitrateInput({.toolUiWantsMouse = true}).shortcuts);
+    CHECK(arbitrateInput({.orbitModifierHeld = true}).shortcuts);
     CHECK_FALSE(arbitrateInput({.toolUiWantsKeyboard = true}).shortcuts);
 }
 
-TEST_CASE("Input ownership: nothing starts flying while the fly button is up",
+TEST_CASE("Input ownership: nothing starts a drag while the drag buttons are up",
           "[editor][input_ownership]") {
-    for (const bool wantsMouse : {false, true}) {
-        for (const bool wantsKeyboard : {false, true}) {
-            const InputOwnershipFacts facts{.toolUiWantsMouse = wantsMouse,
-                                            .toolUiWantsKeyboard = wantsKeyboard};
-            CHECK_FALSE(arbitrateInput(facts).flying);
+    for (const bool modifier : {false, true}) {
+        for (const bool wantsMouse : {false, true}) {
+            for (const bool wantsKeyboard : {false, true}) {
+                const InputOwnershipFacts facts{.orbitModifierHeld = modifier,
+                                                .toolUiWantsMouse = wantsMouse,
+                                                .toolUiWantsKeyboard = wantsKeyboard};
+                CHECK(arbitrateInput(facts).drag == CameraDrag::None);
+            }
         }
     }
 }
