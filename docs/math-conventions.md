@@ -90,8 +90,9 @@ never by constructor argument position.
 
 Projections map view space to clip space; dividing by w gives NDC.
 
-- **Depth range [0, 1]**: a point on the near plane has NDC z = 0, a point on the far plane
-  z = 1. This is the range Vulkan, Direct3D 12, and Metal use. It is set by
+- **Depth range [0, 1]**: a point on the near plane has NDC z = 0, and z approaches 1 with
+  distance (a projection with a far plane, such as `glm::perspective`, maps that plane to 1).
+  This is the range Vulkan, Direct3D 12, and Metal use. It is set by
   `GLM_FORCE_DEPTH_ZERO_TO_ONE` on `real::engine`; without it GLM produces OpenGL's [−1, 1].
 - NDC +x is the camera's right and NDC +y its up, before any graphics-API flip (see below).
 - A point in front of the camera has a positive clip-space w.
