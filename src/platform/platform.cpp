@@ -8,6 +8,8 @@
 #include <glm/vec2.hpp>
 
 #include <cstddef>
+#include <filesystem>
+#include <string_view>
 #include <utility>
 
 namespace real::platform {
@@ -250,6 +252,20 @@ void Platform::endMouseCapture() {
     if (!SDL_SetWindowRelativeMouseMode(window, false)) {
         REAL_LOG_ERROR(Platform, "SDL_SetWindowRelativeMouseMode failed: {}", SDL_GetError());
     }
+}
+
+std::expected<std::filesystem::path, Error> executableDirectory() {
+    const char* const basePath = SDL_GetBasePath();
+    if (basePath == nullptr) {
+        REAL_LOG_ERROR(Platform, "SDL_GetBasePath failed: {}", SDL_GetError());
+        return std::unexpected(Error::ExecutableDirectoryUnknown);
+    }
+    // SDL's paths are UTF-8, which only a char8_t string tells std::filesystem::path; a char
+    // string would be read in the system's code page.
+    const std::string_view utf8{basePath};
+    return std::filesystem::path{std::u8string_view{
+        reinterpret_cast<const char8_t*>(utf8.data()), // NOLINT(*-reinterpret-cast)
+        utf8.size()}};
 }
 
 } // namespace real::platform

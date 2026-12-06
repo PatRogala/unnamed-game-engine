@@ -8,6 +8,7 @@
 #include <glm/vec2.hpp>
 
 #include <algorithm>
+#include <filesystem>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -215,4 +216,12 @@ TEST_CASE("Mouse capture ends when the window loses focus", "[platform]") {
     CHECK_FALSE(platform.input().isMouseCaptured());
     CHECK(platform.input().mouseDelta() == glm::vec2{20.0F, 0.0F});
     CHECK(platform.input().mousePosition() == glm::vec2{40.0F, 30.0F});
+}
+
+TEST_CASE("The executable directory is the folder the running executable is in", "[platform]") {
+    const auto directory = real::platform::executableDirectory();
+
+    REQUIRE(directory.has_value());
+    REQUIRE(directory->is_absolute());
+    REQUIRE(std::filesystem::is_regular_file(*directory / "real_engine_tests.exe"));
 }

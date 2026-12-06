@@ -12,6 +12,7 @@ enum class Error : std::uint8_t {
     InitFailed,
     WindowCreationFailed,
     MouseCaptureFailed,
+    ExecutableDirectoryUnknown,
 };
 
 // A short lowercase description, such as "init failed", for log messages.

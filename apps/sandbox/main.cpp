@@ -1,4 +1,8 @@
+#include "real/asset/error.hpp"
+#include "real/asset/image.hpp"
+#include "real/asset/model.hpp"
 #include "real/editor/editor_camera.hpp"
+#include "real/editor/framing.hpp"
 #include "real/editor/input_ownership.hpp"
 #include "real/frame_clock.hpp"
 #include "real/frame_stats.hpp"
@@ -11,6 +15,7 @@
 #include "real/render/renderer.hpp"
 #include "real/tool_ui/context.hpp"
 
+#include <glm/common.hpp>
 #include <glm/ext/matrix_transform.hpp>
 #include <glm/geometric.hpp>
 #include <glm/gtc/color_space.hpp>
@@ -21,6 +26,7 @@
 #include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <chrono>
@@ -28,8 +34,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <format>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <numbers>
 #include <optional>
@@ -171,9 +179,9 @@ constexpr std::array kCubes{
 
 // The ground and the cubes: their meshes, the ground's first, then the cube's six faces, the
 // ground's texture, and the drawables that draw them, the ground first, then each cube's faces,
-// the cubes in the order of kCubes. Moving a scene keeps its drawables pointing at its meshes and
-// texture, which stay where their vectors put them. It must be destroyed before the renderer that
-// made them.
+// the cubes in the order of kCubes, then any added after them, such as a model's. Moving a scene
+// keeps its drawables pointing at its meshes and texture, which stay where their vectors put them.
+// It must be destroyed before the renderer that made them.
 struct Scene {
     std::vector<real::render::Mesh> meshes;
     std::vector<real::render::Texture> textures;
@@ -237,6 +245,162 @@ void placeCubes(Scene& scene, float seconds) {
             scene.drawables.at(firstFace + face).transform = transform;
         }
     }
+}
+
+// The model loaded when none is given on the command line: this file in the assets folder that the
+// build copies next to the executable.
+constexpr std::string_view kDefaultModel = "Avocado.glb";
+
+// Where the model stands: the centre of the bottom of its bounds rests here on the ground, beside
+// the first cube and clear of every cube.
+constexpr glm::vec3 kModelSpot{-2.0F, 0.0F, 1.5F};
+
+// A model's meshes and textures on the GPU. Like a scene's, they must be destroyed before the
+// renderer that made them, and moving a GpuModel keeps drawables pointing at them.
+struct GpuModel {
+    // One for each of the model's meshes, in the same order. Empty for a mesh without triangles,
+    // which the renderer cannot hold.
+    std::vector<std::optional<real::render::Mesh>> meshes;
+    // One for each of the model's images, in the same order.
+    std::vector<real::render::Texture> textures;
+};
+
+// The two vertex types are copied field by field. A field added to one of them changes its size,
+// which stops the build here until the copy below handles it
+// (docs/adr/0023-fastgltf-and-the-asset-subsystem.md).
+static_assert(sizeof(real::asset::Vertex) == sizeof(real::render::Vertex));
+
+real::render::Vertex toRenderVertex(const real::asset::Vertex& vertex) {
+    return {.position = vertex.position, .normal = vertex.normal, .uv = vertex.uv};
+}
+
+// Creates the model's meshes and its images' textures on the GPU. Logs what failed and returns
+// nothing if one could not be created.
+std::optional<GpuModel> uploadModel(real::render::Renderer& renderer,
+                                    const real::asset::Model& model) {
+    GpuModel gpu;
+    gpu.meshes.reserve(model.meshes.size());
+    std::vector<real::render::Vertex> vertices;
+    for (const real::asset::Mesh& mesh : model.meshes) {
+        if (mesh.indices.empty()) {
+            gpu.meshes.emplace_back();
+            continue;
+        }
+        vertices.resize(mesh.vertices.size());
+        std::ranges::transform(mesh.vertices, vertices.begin(), toRenderVertex);
+        auto created = renderer.createMesh(vertices, mesh.indices);
+        if (!created) {
+            REAL_LOG_ERROR(Application, "could not create a mesh of the model: {}",
+                           real::render::toString(created.error()));
+            return std::nullopt;
+        }
+        gpu.meshes.emplace_back(std::move(*created));
+    }
+
+    gpu.textures.reserve(model.images.size());
+    std::vector<std::span<const std::byte>> mips;
+    for (const real::asset::Image& image : model.images) {
+        mips.clear();
+        for (const real::asset::MipLevel& level : image.mips) {
+            mips.emplace_back(level.pixels);
+        }
+        auto created = renderer.createTexture({.size = image.size, .mips = mips});
+        if (!created) {
+            REAL_LOG_ERROR(Application, "could not create a texture of the model: {}",
+                           real::render::toString(created.error()));
+            return std::nullopt;
+        }
+        gpu.textures.push_back(std::move(*created));
+    }
+    return gpu;
+}
+
+// The model's bounds in its own space: those of the vertices of every mesh a placement places.
+// Nothing if no placement places a mesh with triangles, so that there is nothing to see.
+std::optional<real::editor::Bounds> modelBounds(const real::asset::Model& model) {
+    std::vector<real::editor::PlacedBox> boxes;
+    boxes.reserve(model.placements.size());
+    for (const real::asset::Placement& placement : model.placements) {
+        const real::asset::Mesh& mesh = model.meshes.at(placement.mesh);
+        if (mesh.indices.empty()) {
+            continue;
+        }
+        constexpr float kInfinity = std::numeric_limits<float>::infinity();
+        real::editor::Bounds box{.min = glm::vec3{kInfinity}, .max = glm::vec3{-kInfinity}};
+        for (const real::asset::Vertex& vertex : mesh.vertices) {
+            box.min = glm::min(box.min, vertex.position);
+            box.max = glm::max(box.max, vertex.position);
+        }
+        boxes.push_back({.box = box, .transform = placement.transform});
+    }
+    if (boxes.empty()) {
+        return std::nullopt;
+    }
+    return real::editor::boundsOf(boxes);
+}
+
+// One drawable for each of the model's placements, drawing its mesh with its material where
+// worldFromModel and the placement put it. The base colour is linear in both, so it is used as
+// given.
+std::vector<real::render::Drawable> modelDrawables(const real::asset::Model& model,
+                                                   const GpuModel& gpu,
+                                                   const glm::mat4& worldFromModel) {
+    std::vector<real::render::Drawable> drawables;
+    drawables.reserve(model.placements.size());
+    for (const real::asset::Placement& placement : model.placements) {
+        const std::optional<real::render::Mesh>& mesh = gpu.meshes.at(placement.mesh);
+        const real::asset::Material& material =
+            model.materials.at(model.meshes.at(placement.mesh).material);
+        drawables.push_back(
+            {.mesh = mesh ? &*mesh : nullptr,
+             .material = {.baseColor = material.baseColor,
+                          .baseColorTexture = material.baseColorImage
+                                                  ? &gpu.textures.at(*material.baseColorImage)
+                                                  : nullptr},
+             .transform = worldFromModel * placement.transform});
+    }
+    return drawables;
+}
+
+// The model the sandbox shows, on the GPU, and its bounds where it stands in the world.
+struct PlacedModel {
+    GpuModel gpu;
+    real::editor::Bounds bounds;
+};
+
+// Loads the model at path, creates it on the GPU and stands it at kModelSpot, adding a drawable
+// for each of its placements to the end of drawables. Logs why and returns nothing, leaving
+// drawables as they were, if the model could not be loaded or created or has nothing to draw.
+std::optional<PlacedModel> addModel(real::render::Renderer& renderer,
+                                    const std::filesystem::path& path,
+                                    std::vector<real::render::Drawable>& drawables) {
+    const auto model = real::asset::loadModel(path);
+    if (!model) {
+        REAL_LOG_ERROR(Application, "could not load the model '{}': {}", path.string(),
+                       real::asset::toString(model.error()));
+        return std::nullopt;
+    }
+    const std::optional<real::editor::Bounds> bounds = modelBounds(*model);
+    if (!bounds) {
+        REAL_LOG_ERROR(Application, "the model '{}' has nothing to draw", path.string());
+        return std::nullopt;
+    }
+    auto gpu = uploadModel(renderer, *model);
+    if (!gpu) {
+        return std::nullopt;
+    }
+
+    const glm::vec3 bottomCentre{(bounds->min.x + bounds->max.x) / 2.0F, bounds->min.y,
+                                 (bounds->min.z + bounds->max.z) / 2.0F};
+    const glm::vec3 offset = kModelSpot - bottomCentre;
+    const std::vector<real::render::Drawable> added =
+        modelDrawables(*model, *gpu, glm::translate(glm::mat4{1.0F}, offset));
+    drawables.insert(drawables.end(), added.begin(), added.end());
+    REAL_LOG_INFO(Application, "loaded the model '{}': {} meshes, {} placements, {} images",
+                  path.string(), model->meshes.size(), model->placements.size(),
+                  model->images.size());
+    return PlacedModel{.gpu = std::move(*gpu),
+                       .bounds = {.min = bounds->min + offset, .max = bounds->max + offset}};
 }
 
 // The fly camera's controls (README.md#running-the-sandbox). They steer only while flying;
@@ -584,6 +748,9 @@ struct Options {
     // Presents without waiting for the display from the first frame on, so that frames run as
     // fast as they can. The Rendering panel can turn vsync back on.
     bool vsync = true;
+    // The model to show, as typed: absolute, or relative to the working directory. Without one,
+    // kDefaultModel is shown.
+    std::optional<std::filesystem::path> modelPath;
 };
 
 std::optional<std::uint64_t> parseFrameCount(std::string_view text) {
@@ -612,9 +779,15 @@ std::optional<Options> parseOptions(std::span<char* const> args) {
             options.vsync = false;
             continue;
         }
+        if (!arg.starts_with("--") && !options.modelPath) {
+            // Built from the narrow argument, as the C runtime passed it in the system's code
+            // page, which is what std::filesystem::path reads a char string as.
+            options.modelPath = std::filesystem::path{arg};
+            continue;
+        }
         if (arg != "--max-frames") {
             REAL_LOG_CRITICAL(Application,
-                              "unknown argument '{}'; usage: real_sandbox "
+                              "unexpected argument '{}'; usage: real_sandbox [model path] "
                               "[--max-frames <count>] [--gpu-validation] [--no-vsync]",
                               arg);
             return std::nullopt;
@@ -634,9 +807,65 @@ std::optional<Options> parseOptions(std::span<char* const> args) {
     return options;
 }
 
+// Where to load the model from: the path given on the command line, or else kDefaultModel in the
+// assets folder next to the executable, never the working directory, so that the sandbox finds it
+// wherever it is started from. Logs why and returns nothing if that folder is unknown.
+std::optional<std::filesystem::path> modelPath(const Options& options) {
+    if (options.modelPath) {
+        return options.modelPath;
+    }
+    const auto directory = real::platform::executableDirectory();
+    if (!directory) {
+        REAL_LOG_ERROR(Application, "could not find the default model: {}",
+                       real::platform::toString(directory.error()));
+        return std::nullopt;
+    }
+    return *directory / "assets" / kDefaultModel;
+}
+
+// Where the camera starts, and its pivot distance, as the camera panel's Reset goes back to them.
+struct StartingCamera {
+    real::render::Camera view;
+    float pivotDistance = real::editor::EditorCamera::kDefaultPivotDistance;
+};
+
+// Without model bounds, the camera starts above and behind the cubes, looking down at them so that
+// all of them are in view, with the pivot on the point it looks at, so that orbiting goes around
+// the cubes. With them, it looks the same way, framed on the bounds in a window of pixelSize: the
+// pivot at their centre and all of them in view.
+StartingCamera startingCamera(const std::optional<real::editor::Bounds>& modelBounds,
+                              glm::ivec2 pixelSize) {
+    using real::editor::EditorCamera;
+    const glm::vec3 overview{0.0F, 7.0F, 14.0F};
+    const glm::vec3 overviewTarget{0.0F, 0.5F, -5.0F};
+    const glm::vec3 viewDirection = glm::normalize(overviewTarget - overview);
+    // A centimetre rather than the default decimetre, so that a model only centimetres across,
+    // such as Avocado, is not cut by the near plane when the camera is framed on it or dollied up
+    // to it. Reversed-Z keeps depth precise enough with it (docs/math-conventions.md).
+    constexpr float kNearPlane = 0.01F;
+    StartingCamera starting{
+        .view = {.position = overview,
+                 .orientation = glm::quatLookAt(viewDirection, glm::vec3{0.0F, 1.0F, 0.0F}),
+                 .nearPlane = kNearPlane},
+        .pivotDistance = glm::distance(overview, overviewTarget)};
+    if (!modelBounds) {
+        return starting;
+    }
+    const float aspectRatio =
+        pixelSize.x > 0 && pixelSize.y > 0
+            ? static_cast<float>(pixelSize.x) / static_cast<float>(pixelSize.y)
+            : 1.0F;
+    const real::editor::Framing framing =
+        real::editor::frameBounds(*modelBounds, starting.view.verticalFieldOfView, aspectRatio);
+    starting.pivotDistance = std::clamp(framing.pivotDistance, EditorCamera::kMinPivotDistance,
+                                        EditorCamera::kMaxPivotDistance);
+    starting.view.position = framing.pivot - (viewDirection * starting.pivotDistance);
+    return starting;
+}
+
 // Startup and the main loop. Returns false if startup failed. Everything created here is
-// destroyed in reverse order when it returns: the meshes, the renderer, the tool UI, the window,
-// then the platform.
+// destroyed in reverse order when it returns: the model, the scene, the renderer, the tool UI, the
+// window, then the platform.
 bool run(const Options& options) {
     auto platform = real::platform::Platform::create();
     if (!platform) {
@@ -674,15 +903,15 @@ bool run(const Options& options) {
         return false;
     }
 
-    // Starts above and behind the cubes, looking down at them so that all of them are in view.
-    const glm::vec3 cameraPosition{0.0F, 7.0F, 14.0F};
-    const glm::vec3 cameraTarget{0.0F, 0.5F, -5.0F};
-    const real::render::Camera startingView{
-        .position = cameraPosition,
-        .orientation = glm::quatLookAt(glm::normalize(cameraTarget - cameraPosition),
-                                       glm::vec3{0.0F, 1.0F, 0.0F})};
-    // The pivot starts on the point the camera looks at, so orbiting goes around the cubes.
-    const float startingPivotDistance = glm::distance(cameraPosition, cameraTarget);
+    // Failing to load the model leaves the rest of the scene to look at. Declared after the scene,
+    // so that it is destroyed first, while the scene's drawables still point at it but are no
+    // longer drawn.
+    const std::optional<std::filesystem::path> path = modelPath(options);
+    const std::optional<PlacedModel> model =
+        path ? addModel(*renderer, *path, scene->drawables) : std::nullopt;
+
+    const auto [startingView, startingPivotDistance] =
+        startingCamera(model ? std::optional{model->bounds} : std::nullopt, window->pixelSize());
     real::editor::EditorCamera editorCamera{startingView, startingPivotDistance};
     real::editor::CameraDrag cameraDrag = real::editor::CameraDrag::None;
     Lighting lighting = defaultLighting();
