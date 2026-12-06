@@ -30,6 +30,25 @@ real_set_warnings(real_engine_tests)
 
 catch_discover_tests(real_engine_tests)
 
+# Tests that create a renderer. They need a real window and a GPU that meets the engine's
+# baseline, so they live apart from real_engine_tests, which runs on CI. The gpu label lets CI
+# leave them out, as it does sandbox.lifecycle.
+add_executable(real_render_gpu_tests
+    render_gpu_tests.cpp)
+
+target_link_libraries(real_render_gpu_tests
+    PRIVATE
+        real::engine
+        Catch2::Catch2WithMain)
+
+real_use_agility_sdk(real_render_gpu_tests)
+
+real_set_warnings(real_render_gpu_tests)
+
+catch_discover_tests(real_render_gpu_tests
+    PROPERTIES
+        LABELS gpu)
+
 # Assertions compiled out, whatever REAL_ENABLE_ASSERTS is. This is the one deliberate
 # exception to the project-wide setting: the executable does not link the engine, so it
 # shares no code that could see the other value.
@@ -78,7 +97,7 @@ endforeach()
 
 # Runs the sandbox through startup, enough frames to reuse every frame in flight and every back
 # buffer several times, and shutdown. A failed startup, a failed frame, or a failed assertion, such
-# as a window outliving the platform or a Direct3D 12 validation error, gives a non-zero exit
+# as a window outliving the platform or a Direct3D 12 validation warning, gives a non-zero exit
 # code. Presenting needs a real window, so unlike the platform tests this one does not use SDL's
 # offscreen video driver: it briefly opens a window on the desktop. It also needs a DirectX 12
 # Ultimate GPU (docs/adr/0010-graphics-device-initialization.md). The gpu label lets CI, whose
@@ -87,6 +106,14 @@ if(TARGET real_sandbox)
     add_test(NAME sandbox.lifecycle
         COMMAND real_sandbox --max-frames 10)
     set_tests_properties(sandbox.lifecycle
+        PROPERTIES
+            LABELS gpu)
+
+    # The same with GPU-based validation, so that a run of the gpu tests also has the GPU check
+    # the frame's commands (docs/adr/0012-validation-warnings-fail.md).
+    add_test(NAME sandbox.gpu_validation
+        COMMAND real_sandbox --max-frames 10 --gpu-validation)
+    set_tests_properties(sandbox.gpu_validation
         PROPERTIES
             LABELS gpu)
 endif()

@@ -3,10 +3,13 @@
 
 #include "real/render/error.hpp"
 
+#include <glm/vec2.hpp>
 #include <glm/vec4.hpp>
 
+#include <cstdint>
 #include <expected>
 #include <memory>
+#include <vector>
 
 namespace real::platform {
 class Window;
@@ -33,6 +36,15 @@ struct FrameDesc {
     glm::vec4 clearColor{0.0F, 0.0F, 0.0F, 1.0F};
 };
 
+// A frame capture (see CONTEXT.md): a back buffer's pixels as the display gets them.
+struct FrameCapture {
+    // The window's pixel size when the frame was rendered; zero if it had no pixels.
+    glm::ivec2 pixelSize{0, 0};
+    // Four bytes per pixel, red, green, blue, alpha, with the colour sRGB-encoded. Rows run from
+    // the top of the window down, with no padding between them.
+    std::vector<std::uint8_t> pixels;
+};
+
 // The owner of all GPU work for one window (see CONTEXT.md). It picks the adapter, creates the
 // Direct3D 12 device and the window's swap chain, and presents a frame to the window on each
 // renderFrame(). Destroying it waits until the GPU has finished its work.
@@ -40,9 +52,10 @@ struct FrameDesc {
 // The renderer borrows the window it was created for: the window must be neither destroyed nor
 // moved while the renderer exists. See docs/adr/0011-presenting-to-the-window.md.
 //
-// In builds with assertions enabled, the Direct3D 12 debug layer is on and a validation error
-// fails an assertion. An executable that creates a renderer must call real_use_agility_sdk() in
-// CMake. See docs/adr/0010-graphics-device-initialization.md.
+// In builds with assertions enabled, the Direct3D 12 debug layer is on and a validation warning or
+// error fails an assertion (docs/adr/0012-validation-warnings-fail.md). An executable that creates
+// a renderer must call real_use_agility_sdk() in CMake. See
+// docs/adr/0010-graphics-device-initialization.md.
 class Renderer {
   public:
     //   NoSuitableAdapter     no adapter meets the engine's baseline; each one's reasons are
@@ -69,6 +82,12 @@ class Renderer {
     //   SwapChainCreationFailed  the swap chain could not be resized to the window
     //   FrameFailed              a Direct3D call failed for another reason; it is logged
     [[nodiscard]] std::expected<void, Error> renderFrame(const FrameDesc& frame);
+
+    // Like renderFrame(), and also returns a frame capture of what was presented. It waits until
+    // the GPU has finished the frame, so it is slow: use it for tests and screenshots, not every
+    // frame. While the window's pixel size is zero, it returns an empty capture. Fails as
+    // renderFrame() does.
+    [[nodiscard]] std::expected<FrameCapture, Error> captureFrame(const FrameDesc& frame);
 
   private:
     explicit Renderer(std::unique_ptr<detail::RendererState> state) noexcept;

@@ -6,8 +6,9 @@
 namespace real::render::detail {
 
 // Direct3D 12's and DXGI's validation, and DRED, for builds with assertions enabled. Messages go
-// to the Render log category; an ERROR or CORRUPTION message fails an assertion, because it means
-// the engine misused the API. See docs/adr/0010-graphics-device-initialization.md.
+// to the Render log category; a WARNING, ERROR or CORRUPTION message fails an assertion, because
+// it means the engine misused the API. See docs/adr/0010-graphics-device-initialization.md and
+// docs/adr/0012-validation-warnings-fail.md.
 class DebugLayer {
   public:
     // Turns on everything that is available. Must be called before the DXGI factory and the first

@@ -11,8 +11,9 @@
 namespace real::render::detail {
 namespace {
 
-// Debug-layer messages about the API being misused are programmer errors (docs/conventions.md).
-// They are logged first, so the message text is in the log when the assertion ends the program.
+// Debug-layer warnings and errors mean the API is being misused, which is a programmer error
+// (docs/adr/0012-validation-warnings-fail.md). They are logged first, so the message text is in
+// the log when the assertion ends the program.
 void logD3d12Message(D3D12_MESSAGE_SEVERITY severity, D3D12_MESSAGE_ID id,
                      std::string_view description) {
     switch (severity) {
@@ -32,8 +33,8 @@ void logD3d12Message(D3D12_MESSAGE_SEVERITY severity, D3D12_MESSAGE_ID id,
         REAL_LOG_DEBUG(Render, "D3D12: {}", description);
         break;
     }
-    REAL_ASSERT(severity > D3D12_MESSAGE_SEVERITY_ERROR,
-                "the Direct3D 12 debug layer reported an error; see the log");
+    REAL_ASSERT(severity > D3D12_MESSAGE_SEVERITY_WARNING,
+                "the Direct3D 12 debug layer reported a warning or an error; see the log");
 }
 
 void __stdcall onD3d12Message(D3D12_MESSAGE_CATEGORY /*category*/, D3D12_MESSAGE_SEVERITY severity,
@@ -60,8 +61,8 @@ void logDxgiMessage(DXGI_INFO_QUEUE_MESSAGE_SEVERITY severity, DXGI_INFO_QUEUE_M
         REAL_LOG_DEBUG(Render, "DXGI: {}", description);
         break;
     }
-    REAL_ASSERT(severity > DXGI_INFO_QUEUE_MESSAGE_SEVERITY_ERROR,
-                "the DXGI debug layer reported an error; see the log");
+    REAL_ASSERT(severity > DXGI_INFO_QUEUE_MESSAGE_SEVERITY_WARNING,
+                "the DXGI debug layer reported a warning or an error; see the log");
 }
 
 // Records which commands the GPU was running and where it faulted, so that a removed device can

@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <format>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -462,17 +463,34 @@ std::expected<void, Error> resizeSwapChain(detail::RendererState& state, glm::iv
     return {};
 }
 
-// A back buffer between frames is in the layout the display reads (PRESENT, which is COMMON);
-// drawing needs RENDER_TARGET. Enhanced Barriers state what the GPU must finish before
-// (sync and access) as well as the layout change.
-D3D12_TEXTURE_BARRIER backBufferBarrier(ID3D12Resource& buffer, bool toRenderTarget) {
-    D3D12_TEXTURE_BARRIER barrier{
-        .SyncBefore = D3D12_BARRIER_SYNC_NONE,
-        .SyncAfter = D3D12_BARRIER_SYNC_RENDER_TARGET,
-        .AccessBefore = D3D12_BARRIER_ACCESS_NO_ACCESS,
-        .AccessAfter = D3D12_BARRIER_ACCESS_RENDER_TARGET,
-        .LayoutBefore = D3D12_BARRIER_LAYOUT_PRESENT,
-        .LayoutAfter = D3D12_BARRIER_LAYOUT_RENDER_TARGET,
+// How a back buffer is being used at one point of a frame. Enhanced Barriers state what the GPU
+// must finish before a change of use (sync and access) as well as the layout change.
+struct BackBufferUse {
+    D3D12_BARRIER_SYNC sync;
+    D3D12_BARRIER_ACCESS access;
+    D3D12_BARRIER_LAYOUT layout;
+};
+
+// Between frames a back buffer is in the layout the display reads (PRESENT, which is COMMON).
+constexpr BackBufferUse kPresenting{.sync = D3D12_BARRIER_SYNC_NONE,
+                                    .access = D3D12_BARRIER_ACCESS_NO_ACCESS,
+                                    .layout = D3D12_BARRIER_LAYOUT_PRESENT};
+constexpr BackBufferUse kDrawing{.sync = D3D12_BARRIER_SYNC_RENDER_TARGET,
+                                 .access = D3D12_BARRIER_ACCESS_RENDER_TARGET,
+                                 .layout = D3D12_BARRIER_LAYOUT_RENDER_TARGET};
+constexpr BackBufferUse kCopying{.sync = D3D12_BARRIER_SYNC_COPY,
+                                 .access = D3D12_BARRIER_ACCESS_COPY_SOURCE,
+                                 .layout = D3D12_BARRIER_LAYOUT_COPY_SOURCE};
+
+void recordBarrier(ID3D12GraphicsCommandList7& list, ID3D12Resource& buffer, BackBufferUse before,
+                   BackBufferUse after) {
+    const D3D12_TEXTURE_BARRIER barrier{
+        .SyncBefore = before.sync,
+        .SyncAfter = after.sync,
+        .AccessBefore = before.access,
+        .AccessAfter = after.access,
+        .LayoutBefore = before.layout,
+        .LayoutAfter = after.layout,
         .pResource = &buffer,
         // 0xffffffff as the first mip level means every subresource.
         .Subresources = {.IndexOrFirstMipLevel = 0xffffffff,
@@ -483,15 +501,6 @@ D3D12_TEXTURE_BARRIER backBufferBarrier(ID3D12Resource& buffer, bool toRenderTar
                          .NumPlanes = 0},
         .Flags = D3D12_TEXTURE_BARRIER_FLAG_NONE,
     };
-    if (!toRenderTarget) {
-        std::swap(barrier.SyncBefore, barrier.SyncAfter);
-        std::swap(barrier.AccessBefore, barrier.AccessAfter);
-        std::swap(barrier.LayoutBefore, barrier.LayoutAfter);
-    }
-    return barrier;
-}
-
-void recordBarrier(ID3D12GraphicsCommandList7& list, const D3D12_TEXTURE_BARRIER& barrier) {
     const D3D12_BARRIER_GROUP group{
         .Type = D3D12_BARRIER_TYPE_TEXTURE,
         .NumBarriers = 1,
@@ -500,8 +509,101 @@ void recordBarrier(ID3D12GraphicsCommandList7& list, const D3D12_TEXTURE_BARRIER
     list.Barrier(1, &group);
 }
 
+// A buffer in CPU-readable memory that one back buffer is copied into for a frame capture.
+struct Readback {
+    ComPtr<ID3D12Resource> buffer;
+    // Where the back buffer's pixels are in the buffer. Each row starts at a multiple of 256
+    // bytes, as copies from textures require, so rows may be followed by padding.
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+    UINT rowCount = 0;
+    UINT64 rowSize = 0;
+    UINT64 size = 0;
+};
+
+std::expected<Readback, Error> createReadback(detail::RendererState& state) {
+    // Every back buffer has the same description, so any one gives the footprint.
+    const D3D12_RESOURCE_DESC backBufferDesc = state.backBuffers.front()->GetDesc();
+    Readback readback;
+    state.device->GetCopyableFootprints(&backBufferDesc, 0, 1, 0, &readback.footprint,
+                                        &readback.rowCount, &readback.rowSize, &readback.size);
+
+    const D3D12_HEAP_PROPERTIES heap{
+        .Type = D3D12_HEAP_TYPE_READBACK,
+        .CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
+        .MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN,
+        .CreationNodeMask = 0,
+        .VisibleNodeMask = 0,
+    };
+    const D3D12_RESOURCE_DESC bufferDesc{
+        .Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
+        .Alignment = 0,
+        .Width = readback.size,
+        .Height = 1,
+        .DepthOrArraySize = 1,
+        .MipLevels = 1,
+        .Format = DXGI_FORMAT_UNKNOWN,
+        .SampleDesc = {.Count = 1, .Quality = 0},
+        .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        .Flags = D3D12_RESOURCE_FLAG_NONE,
+    };
+    // A buffer in a readback heap must be created ready to be copied into.
+    if (const HRESULT result = state.device->CreateCommittedResource(
+            &heap, D3D12_HEAP_FLAG_NONE, &bufferDesc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+            IID_PPV_ARGS(&readback.buffer));
+        FAILED(result)) {
+        return std::unexpected(frameFailure(state, "CreateCommittedResource", result));
+    }
+    readback.buffer->SetName(L"frame capture readback");
+    return readback;
+}
+
+// Copies the pixels out of the readback buffer, leaving the padding behind. The GPU must have
+// finished the copy into it.
+std::expected<FrameCapture, Error> readPixels(detail::RendererState& state,
+                                              const Readback& readback) {
+    const D3D12_RANGE readRange{.Begin = 0, .End = static_cast<SIZE_T>(readback.size)};
+    void* mapped = nullptr;
+    if (const HRESULT result = readback.buffer->Map(0, &readRange, &mapped); FAILED(result)) {
+        return std::unexpected(frameFailure(state, "ID3D12Resource::Map", result));
+    }
+    const std::span source{static_cast<const std::uint8_t*>(mapped),
+                           static_cast<std::size_t>(readback.size)};
+
+    FrameCapture capture{.pixelSize = state.swapChainSize, .pixels = {}};
+    const auto rowSize = static_cast<std::size_t>(readback.rowSize);
+    capture.pixels.reserve(rowSize * readback.rowCount);
+    for (UINT row = 0; row < readback.rowCount; ++row) {
+        const auto rowStart =
+            static_cast<std::size_t>(readback.footprint.Offset) +
+            (static_cast<std::size_t>(row) * readback.footprint.Footprint.RowPitch);
+        const auto rowBytes = source.subspan(rowStart, rowSize);
+        capture.pixels.insert(capture.pixels.end(), rowBytes.begin(), rowBytes.end());
+    }
+
+    // An empty written range tells Direct3D the CPU wrote nothing.
+    const D3D12_RANGE writtenRange{.Begin = 0, .End = 0};
+    readback.buffer->Unmap(0, &writtenRange);
+    return capture;
+}
+
+void recordCopy(ID3D12GraphicsCommandList7& list, ID3D12Resource& backBuffer,
+                const Readback& readback) {
+    const D3D12_TEXTURE_COPY_LOCATION destination{
+        .pResource = readback.buffer.Get(),
+        .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+        .PlacedFootprint = readback.footprint,
+    };
+    const D3D12_TEXTURE_COPY_LOCATION source{
+        .pResource = &backBuffer,
+        .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+        .SubresourceIndex = 0,
+    };
+    list.CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
+}
+
+// Records clearing the current back buffer and, if a readback is given, copying it there.
 std::expected<void, Error> recordFrame(detail::RendererState& state, detail::FrameSlot& slot,
-                                       const FrameDesc& frame) {
+                                       const FrameDesc& frame, const Readback* readback) {
     if (const HRESULT result = slot.allocator->Reset(); FAILED(result)) {
         return std::unexpected(frameFailure(state, "ID3D12CommandAllocator::Reset", result));
     }
@@ -515,15 +617,66 @@ std::expected<void, Error> recordFrame(detail::RendererState& state, detail::Fra
     D3D12_CPU_DESCRIPTOR_HANDLE view = state.rtvHeap->GetCPUDescriptorHandleForHeapStart();
     view.ptr += static_cast<SIZE_T>(backBufferIndex) * state.rtvDescriptorSize;
 
-    recordBarrier(list, backBufferBarrier(backBuffer, true));
+    recordBarrier(list, backBuffer, kPresenting, kDrawing);
     const std::array color{frame.clearColor.x, frame.clearColor.y, frame.clearColor.z,
                            frame.clearColor.w};
     list.ClearRenderTargetView(view, color.data(), 0, nullptr);
-    recordBarrier(list, backBufferBarrier(backBuffer, false));
+    if (readback != nullptr) {
+        recordBarrier(list, backBuffer, kDrawing, kCopying);
+        recordCopy(list, backBuffer, *readback);
+        recordBarrier(list, backBuffer, kCopying, kPresenting);
+    } else {
+        recordBarrier(list, backBuffer, kDrawing, kPresenting);
+    }
 
     if (const HRESULT result = list.Close(); FAILED(result)) {
         return std::unexpected(frameFailure(state, "ID3D12GraphicsCommandList::Close", result));
     }
+    return {};
+}
+
+// Resizes the swap chain to the window if needed. Returns false if the window has no pixels, so
+// there is nothing to draw this frame.
+std::expected<bool, Error> prepareSwapChain(detail::RendererState& state) {
+    const glm::ivec2 pixelSize = state.window->pixelSize();
+    if (pixelSize.x <= 0 || pixelSize.y <= 0) {
+        return false;
+    }
+    if (pixelSize != state.swapChainSize) {
+        if (auto resized = resizeSwapChain(state, pixelSize); !resized) {
+            return std::unexpected(resized.error());
+        }
+    }
+    return true;
+}
+
+// Records, submits, and presents one frame, with an optional copy for a frame capture.
+std::expected<void, Error> submitFrame(detail::RendererState& state, const FrameDesc& frame,
+                                       const Readback* readback) {
+    detail::FrameSlot& slot = state.frames.at(state.frameNumber % kFramesInFlight);
+    state.waitForFence(slot.fenceValue);
+    if (auto recorded = recordFrame(state, slot, frame, readback); !recorded) {
+        return recorded;
+    }
+
+    const std::array<ID3D12CommandList*, 1> lists{state.commandList.Get()};
+    state.queue->ExecuteCommandLists(static_cast<UINT>(lists.size()), lists.data());
+
+    // With a sync interval of 1, Present waits for the display's next refresh once the swap
+    // chain's queue of frames is full, which paces the main loop.
+    const HRESULT presented = state.swapChain->Present(1, 0);
+    state.debugLayer.logDxgiMessages();
+    if (FAILED(presented)) {
+        return std::unexpected(frameFailure(state, "IDXGISwapChain::Present", presented));
+    }
+
+    ++state.lastFenceValue;
+    if (const HRESULT result = state.queue->Signal(state.fence.Get(), state.lastFenceValue);
+        FAILED(result)) {
+        return std::unexpected(frameFailure(state, "ID3D12CommandQueue::Signal", result));
+    }
+    slot.fenceValue = state.lastFenceValue;
+    ++state.frameNumber;
     return {};
 }
 
@@ -603,41 +756,36 @@ std::expected<void, Error> Renderer::renderFrame(const FrameDesc& frame) {
     REAL_ASSERT(m_state != nullptr, "renderFrame on a moved-from renderer");
     detail::RendererState& state = *m_state;
 
-    const glm::ivec2 pixelSize = state.window->pixelSize();
-    if (pixelSize.x <= 0 || pixelSize.y <= 0) {
+    const auto drawable = prepareSwapChain(state);
+    if (!drawable) {
+        return std::unexpected(drawable.error());
+    }
+    if (!*drawable) {
         return {};
     }
-    if (pixelSize != state.swapChainSize) {
-        if (auto resized = resizeSwapChain(state, pixelSize); !resized) {
-            return resized;
-        }
-    }
+    return submitFrame(state, frame, nullptr);
+}
 
-    detail::FrameSlot& slot = state.frames.at(state.frameNumber % kFramesInFlight);
-    state.waitForFence(slot.fenceValue);
-    if (auto recorded = recordFrame(state, slot, frame); !recorded) {
-        return recorded;
-    }
+std::expected<FrameCapture, Error> Renderer::captureFrame(const FrameDesc& frame) {
+    REAL_ASSERT(m_state != nullptr, "captureFrame on a moved-from renderer");
+    detail::RendererState& state = *m_state;
 
-    const std::array<ID3D12CommandList*, 1> lists{state.commandList.Get()};
-    state.queue->ExecuteCommandLists(static_cast<UINT>(lists.size()), lists.data());
-
-    // With a sync interval of 1, Present waits for the display's next refresh once the swap
-    // chain's queue of frames is full, which paces the main loop.
-    const HRESULT presented = state.swapChain->Present(1, 0);
-    state.debugLayer.logDxgiMessages();
-    if (FAILED(presented)) {
-        return std::unexpected(frameFailure(state, "IDXGISwapChain::Present", presented));
+    const auto drawable = prepareSwapChain(state);
+    if (!drawable) {
+        return std::unexpected(drawable.error());
     }
-
-    ++state.lastFenceValue;
-    if (const HRESULT result = state.queue->Signal(state.fence.Get(), state.lastFenceValue);
-        FAILED(result)) {
-        return std::unexpected(frameFailure(state, "ID3D12CommandQueue::Signal", result));
+    if (!*drawable) {
+        return FrameCapture{};
     }
-    slot.fenceValue = state.lastFenceValue;
-    ++state.frameNumber;
-    return {};
+    const auto readback = createReadback(state);
+    if (!readback) {
+        return std::unexpected(readback.error());
+    }
+    if (auto submitted = submitFrame(state, frame, &*readback); !submitted) {
+        return std::unexpected(submitted.error());
+    }
+    state.waitForFence(state.lastFenceValue);
+    return readPixels(state, *readback);
 }
 
 } // namespace real::render

@@ -143,10 +143,21 @@ One image of the swap chain: the one the renderer draws the current frame into, 
 image is on the display.
 _Avoid_: Framebuffer, render target (which can be any image the GPU draws into)
 
+**Clear colour**:
+The colour every pixel of the back buffer gets at the start of a frame, before anything is drawn.
+It is always given as a linear colour, never sRGB-encoded.
+_Avoid_: Background colour, fill colour
+
 **Present**:
 To hand a finished back buffer to the operating system to show on the window, at the display's
 next refresh.
 _Avoid_: Flip, swap, display
+
+**Frame capture**:
+A copy of a back buffer's pixels, exactly as they are handed to the display, taken just before the
+frame is presented. Used to check what the renderer actually produced.
+_Avoid_: Screenshot (which suggests the whole screen or the window's decorations), readback (the
+GPU mechanism, not the result)
 
 **Device loss**:
 The GPU or its driver stops accepting the renderer's work, for example after a driver crash, a
