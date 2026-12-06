@@ -157,9 +157,12 @@ mouse capture, which the offscreen driver lacks. Neither needs a display, so the
 `apps/sandbox` is the application the engine is developed against; each example, by contrast,
 shows one part of the engine's API. It opens a window, starts the renderer, and runs the main
 loop until the window is closed or Escape is pressed, then shuts down, logging each step under the
-`application` log category. Each frame it clears the window to dark blue, draws a cube with a
-different colour on each face, seen from slightly above and turning counterclockwise about its
-vertical axis, and presents it with vsync, so the loop runs at the display's refresh rate. Over
+`application` log category. Each frame it clears the window to dark blue and draws a small test
+scene to judge motion and depth by: a checkered ground of one-metre squares, 40 m along each side,
+and eight one-metre cubes with a different colour on each face, spread across about 20 m at
+different distances and heights, two of them turning about their vertical axes. A fixed camera
+looks down at it from above and behind. The frame is presented with vsync, so the loop runs at the
+display's refresh rate. Over
 the scene it shows the tool UI: Dear ImGui's demo window, which can be moved, resized and docked
 to the window's edges ([ADR-0015](docs/adr/0015-dear-imgui-for-the-tool-ui.md)). The
 renderer logs the adapter it chose, the swap chain, the Direct3D 12 runtime it loaded, and which
