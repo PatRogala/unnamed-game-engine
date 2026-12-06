@@ -9,7 +9,6 @@
 #include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
 
-#include <array>
 #include <chrono>
 #include <cstdint>
 #include <expected>
@@ -27,10 +26,16 @@ class Window;
 
 namespace real::render {
 
+class Mesh;
+
 namespace detail {
 // Holds the Direct3D 12 objects. Defined in renderer.cpp, so that this header needs no Windows or
 // Direct3D headers (docs/adr/0007-direct3d-12-on-windows.md).
 struct RendererState;
+// A mesh's GPU memory and descriptor, also defined in renderer.cpp.
+struct MeshState;
+// The renderer reads a mesh's state through this when it draws it.
+[[nodiscard]] const MeshState& meshState(const Mesh& mesh) noexcept;
 } // namespace detail
 
 struct RendererDesc {
@@ -43,31 +48,60 @@ struct RendererDesc {
     bool toolUi = false;
 };
 
-// One corner of a triangle. The renderer copies it to the GPU byte for byte, so its layout is
-// fixed (docs/adr/0013-drawing-the-first-triangle.md).
+// One corner of a mesh's triangles. The renderer copies it to the GPU byte for byte, so its layout
+// is fixed: 32 bytes, tightly packed (docs/adr/0022-meshes-materials-and-textures-on-the-gpu.md).
 struct Vertex {
-    // In the local space of the drawable the triangle belongs to, in metres
-    // (docs/adr/0014-camera-and-transforms-on-the-gpu.md).
+    // In the mesh's local space, in metres (docs/adr/0014-camera-and-transforms-on-the-gpu.md).
     glm::vec3 position{0.0F, 0.0F, 0.0F};
-    // Linear, not sRGB-encoded. Between the corners the colour is blended across the triangle.
-    glm::vec4 color{0.0F, 0.0F, 0.0F, 1.0F};
+    // The direction the surface faces at this corner, in local space, one unit long.
+    glm::vec3 normal{0.0F, 0.0F, 0.0F};
+    // Where this corner lies on a texture: (0, 0) is the texture's top left, (1, 1) its bottom
+    // right.
+    glm::vec2 uv{0.0F, 0.0F};
 };
 
-// Only drawn if its corners appear counterclockwise on the window: see "front face" in
-// CONTEXT.md.
-struct Triangle {
-    std::array<Vertex, 3> corners{};
+// Triangles the renderer keeps on the GPU (see "mesh" in CONTEXT.md), made by
+// Renderer::createMesh(). The application owns it and lets it go by destroying it; the renderer
+// then frees its GPU memory once no frame in flight can still be drawing it, so destroying a mesh
+// right after a frame that drew it is safe. A mesh must be destroyed before the renderer that made
+// it: destroying a renderer while meshes it made still exist fails an assertion. Moving a mesh, or
+// the renderer, keeps it usable; a moved-from mesh can only be destroyed or assigned to.
+class Mesh {
+  public:
+    Mesh(Mesh&& other) noexcept;
+    Mesh& operator=(Mesh&& other) noexcept;
+    Mesh(const Mesh&) = delete;
+    Mesh& operator=(const Mesh&) = delete;
+    ~Mesh();
+
+  private:
+    friend class Renderer;
+    friend const detail::MeshState& detail::meshState(const Mesh& mesh) noexcept;
+
+    explicit Mesh(std::unique_ptr<detail::MeshState> state) noexcept;
+    // Hands the GPU memory to the renderer that made it, to free when the GPU is done with it.
+    void release() noexcept;
+
+    // Empty once moved from.
+    std::unique_ptr<detail::MeshState> m_state;
 };
 
-// Triangles and the transform that places them in world space, for one frame (see "drawable" in
+// How a drawable's surface looks (see "material" in CONTEXT.md).
+struct Material {
+    // Linear, not sRGB-encoded. Alpha is kept for later: every surface is drawn opaque.
+    glm::vec4 baseColor{1.0F, 1.0F, 1.0F, 1.0F};
+};
+
+// A mesh drawn with a material where a transform places it, for one frame (see "drawable" in
 // CONTEXT.md).
 struct Drawable {
-    // In local space. Borrowed only until renderFrame() or captureFrame() returns: the renderer
-    // copies them. An empty span draws nothing.
-    // The initializer lets a drawable be described without clang warning that triangles is
+    // Borrowed only until renderFrame() or captureFrame() returns. It must have been made by the
+    // renderer that draws it. A drawable without a mesh draws nothing.
+    const Mesh* mesh = nullptr;
+    // The initializer lets a drawable be described without clang warning that material is
     // missing; clang-tidy calls it redundant.
-    std::span<const Triangle> triangles{}; // NOLINT(readability-redundant-member-init)
-    // Maps the triangles' local space to world space.
+    Material material{}; // NOLINT(readability-redundant-member-init)
+    // Maps the mesh's local space to world space.
     glm::mat4 transform{1.0F};
 };
 
@@ -127,7 +161,8 @@ struct FrameCapture {
 // renderFrame(). Destroying it waits until the GPU has finished its work.
 //
 // The renderer borrows the window it was created for: the window must be neither destroyed nor
-// moved while the renderer exists. See docs/adr/0011-presenting-to-the-window.md.
+// moved while the renderer exists. See docs/adr/0011-presenting-to-the-window.md. Every mesh it
+// made must be destroyed before it is.
 //
 // In builds with assertions enabled, the Direct3D 12 debug layer is on and a validation warning or
 // error fails an assertion (docs/adr/0012-validation-warnings-fail.md). An executable that creates
@@ -159,8 +194,7 @@ class Renderer {
     //   DeviceLost               the GPU stopped accepting work; the reason and DRED's report
     //                            are logged, and the renderer cannot be used any further
     //   SwapChainCreationFailed  the swap chain could not be resized to the window
-    //   FrameFailed              a Direct3D call failed for another reason, such as running out
-    //                            of memory for the frame's triangles; it is logged
+    //   FrameFailed              a Direct3D call failed for another reason; it is logged
     [[nodiscard]] std::expected<FrameReport, Error> renderFrame(const FrameDesc& frame);
 
     // Like renderFrame(), and also returns a frame capture of what was presented. It waits until
@@ -168,6 +202,18 @@ class Renderer {
     // frame. While the window's pixel size is zero, it returns an empty capture. Fails as
     // renderFrame() does.
     [[nodiscard]] std::expected<FrameCapture, Error> captureFrame(const FrameDesc& frame);
+
+    // Copies the triangles to GPU memory and returns once the copy has finished, so it is meant
+    // for loading, not for every frame. Every three indices form one triangle, a front face if
+    // its corners appear counterclockwise (see "front face" in CONTEXT.md); each index picks a
+    // vertex. Both spans are borrowed only for the call. There must be at least one vertex and one
+    // triangle, and every index must be less than the number of vertices.
+    //
+    //   ResourceCreationFailed  the GPU memory or a descriptor for the mesh could not be had,
+    //                           for example because the GPU is out of memory; it is logged
+    //   DeviceLost              the GPU stopped accepting work, as for renderFrame()
+    [[nodiscard]] std::expected<Mesh, Error> createMesh(std::span<const Vertex> vertices,
+                                                        std::span<const std::uint32_t> indices);
 
   private:
     explicit Renderer(std::unique_ptr<detail::RendererState> state) noexcept;

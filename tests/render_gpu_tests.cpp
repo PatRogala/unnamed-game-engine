@@ -12,11 +12,14 @@
 #include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <numbers>
+#include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -102,27 +105,50 @@ glm::mat4 translation(glm::vec3 offset) {
     return glm::translate(glm::mat4{1.0F}, offset);
 }
 
-// A large triangle of one colour in its local space, its corners counterclockwise seen from +Z:
-// bottom left, bottom right, top.
-real::render::Triangle counterclockwiseTriangle(glm::vec4 color) {
-    return {.corners = {{{.position = {-0.8F, -0.8F, 0.0F}, .color = color},
-                         {.position = {0.8F, -0.8F, 0.0F}, .color = color},
-                         {.position = {0.0F, 0.8F, 0.0F}, .color = color}}}};
+// A mesh made through REQUIRE, so that a test stops if it cannot be created.
+real::render::Mesh makeMesh(real::render::Renderer& renderer,
+                            std::span<const real::render::Vertex> vertices,
+                            std::span<const std::uint32_t> indices) {
+    auto mesh = renderer.createMesh(vertices, indices);
+    REQUIRE(mesh.has_value());
+    return std::move(*mesh);
 }
 
-// Where the triangles above are placed: one metre in front of rightAngleCamera().
+// A corner facing +Z. The tests draw only base colours, so the normal and texture coordinate
+// are there only because every vertex has them.
+constexpr real::render::Vertex corner(glm::vec3 position) {
+    return {.position = position, .normal = {0.0F, 0.0F, 1.0F}, .uv = {0.0F, 0.0F}};
+}
+
+// A large triangle in its local space, its corners counterclockwise seen from +Z: bottom left,
+// bottom right, top.
+constexpr std::array kTriangleCorners{corner({-0.8F, -0.8F, 0.0F}), corner({0.8F, -0.8F, 0.0F}),
+                                      corner({0.0F, 0.8F, 0.0F})};
+constexpr std::array<std::uint32_t, 3> kCounterclockwise{0, 1, 2};
+// The same triangle seen from behind: two corners swapped.
+constexpr std::array<std::uint32_t, 3> kClockwise{0, 2, 1};
+
+real::render::Mesh counterclockwiseTriangle(real::render::Renderer& renderer) {
+    return makeMesh(renderer, kTriangleCorners, kCounterclockwise);
+}
+
+// Where the triangle above is placed: one metre in front of rightAngleCamera().
 const glm::vec3 kTriangleOffset{0.0F, 0.0F, -1.0F};
 // In world space, inside the triangle above and well away from its edges.
 constexpr glm::vec3 kTriangleCentroid{0.0F, -0.8F / 3.0F, -1.0F};
 
-// A square of one colour, 0.2 m across, centred on its local origin and facing +Z.
-std::vector<real::render::Triangle> smallSquare(glm::vec4 color) {
-    const real::render::Vertex bottomLeft{.position = {-0.1F, -0.1F, 0.0F}, .color = color};
-    const real::render::Vertex bottomRight{.position = {0.1F, -0.1F, 0.0F}, .color = color};
-    const real::render::Vertex topRight{.position = {0.1F, 0.1F, 0.0F}, .color = color};
-    const real::render::Vertex topLeft{.position = {-0.1F, 0.1F, 0.0F}, .color = color};
-    return {{.corners = {{bottomLeft, bottomRight, topRight}}},
-            {.corners = {{bottomLeft, topRight, topLeft}}}};
+// A square 0.2 m across, centred on its local origin and facing +Z: four corners shared by two
+// triangles through the indices.
+real::render::Mesh smallSquare(real::render::Renderer& renderer) {
+    const std::array corners{corner({-0.1F, -0.1F, 0.0F}), corner({0.1F, -0.1F, 0.0F}),
+                             corner({0.1F, 0.1F, 0.0F}), corner({-0.1F, 0.1F, 0.0F})};
+    constexpr std::array<std::uint32_t, 6> kIndices{0, 1, 2, 0, 2, 3};
+    return makeMesh(renderer, corners, kIndices);
+}
+
+real::render::Drawable drawableOf(const real::render::Mesh& mesh, glm::vec4 baseColor,
+                                  glm::mat4 transform) {
+    return {.mesh = &mesh, .material = {.baseColor = baseColor}, .transform = transform};
 }
 
 } // namespace
@@ -175,9 +201,9 @@ TEST_CASE("Frames presented with vsync off look the same as with it on", "[rende
     REQUIRE(renderer.has_value());
 
     const glm::vec4 clearColor{0.0F, 0.0F, 1.0F, 1.0F};
-    const std::array triangles{counterclockwiseTriangle({1.0F, 0.0F, 0.0F, 1.0F})};
+    const real::render::Mesh triangle = counterclockwiseTriangle(*renderer);
     const std::array drawables{
-        real::render::Drawable{.triangles = triangles, .transform = translation(kTriangleOffset)}};
+        drawableOf(triangle, {1.0F, 0.0F, 0.0F, 1.0F}, translation(kTriangleOffset))};
     const real::render::FrameDesc withVsync{
         .clearColor = clearColor, .camera = rightAngleCamera(), .drawables = drawables};
     real::render::FrameDesc withoutVsync = withVsync;
@@ -223,20 +249,19 @@ TEST_CASE("Each frame's GPU time is reported once the GPU has finished it", "[re
     }
 }
 
-TEST_CASE("A triangle covers its pixels with its colour and leaves the rest cleared",
+TEST_CASE("A mesh covers its pixels with its base colour and leaves the rest cleared",
           "[render][gpu]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "triangle test"});
+    const auto window = platform->createWindow({.title = "mesh test"});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
 
     const glm::vec4 clearColor{0.0F, 0.0F, 0.0F, 1.0F};
-    const glm::vec4 triangleColor{0.214F, 0.5F, 0.0F, 1.0F};
-    const std::vector triangles{counterclockwiseTriangle(triangleColor)};
-    const std::vector drawables{
-        real::render::Drawable{.triangles = triangles, .transform = translation(kTriangleOffset)}};
+    const glm::vec4 baseColor{0.214F, 0.5F, 0.0F, 1.0F};
+    const real::render::Mesh triangle = counterclockwiseTriangle(*renderer);
+    const std::array drawables{drawableOf(triangle, baseColor, translation(kTriangleOffset))};
     const auto capture = renderer->captureFrame(
         {.clearColor = clearColor, .camera = rightAngleCamera(), .drawables = drawables});
 
@@ -246,70 +271,27 @@ TEST_CASE("A triangle covers its pixels with its colour and leaves the rest clea
         static_cast<float>(capture->pixelSize.x) / static_cast<float>(capture->pixelSize.y);
     // Near the window's top left corner, above the triangle's top.
     const glm::vec3 outsideTriangle{-0.95F * aspect, 0.95F, -1.0F};
-    CHECK(closeTo(pixelAt(*capture, ndcOf(kTriangleCentroid, *capture)),
-                  expectedBytes(triangleColor)));
+    CHECK(closeTo(pixelAt(*capture, ndcOf(kTriangleCentroid, *capture)), expectedBytes(baseColor)));
     CHECK(closeTo(pixelAt(*capture, ndcOf(outsideTriangle, *capture)), expectedBytes(clearColor)));
 }
 
 TEST_CASE("A triangle whose corners appear clockwise is not drawn", "[render][gpu]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "triangle test"});
+    const auto window = platform->createWindow({.title = "mesh test"});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
 
-    // The same triangle seen from behind: two corners swapped.
-    real::render::Triangle clockwise = counterclockwiseTriangle({1.0F, 1.0F, 1.0F, 1.0F});
-    std::swap(clockwise.corners.at(1), clockwise.corners.at(2));
-    const std::vector triangles{clockwise};
-    const std::vector drawables{
-        real::render::Drawable{.triangles = triangles, .transform = translation(kTriangleOffset)}};
+    const real::render::Mesh clockwise = makeMesh(*renderer, kTriangleCorners, kClockwise);
+    const std::array drawables{
+        drawableOf(clockwise, {1.0F, 1.0F, 1.0F, 1.0F}, translation(kTriangleOffset))};
     const glm::vec4 clearColor{0.0F, 0.0F, 1.0F, 1.0F};
     const auto capture = renderer->captureFrame(
         {.clearColor = clearColor, .camera = rightAngleCamera(), .drawables = drawables});
 
     REQUIRE(capture.has_value());
     CHECK(everyPixelIs(*capture, expectedBytes(clearColor)));
-}
-
-TEST_CASE("Frames with more triangles than the renderer first made room for are drawn",
-          "[render][gpu]") {
-    auto platform = real::platform::Platform::create();
-    REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "triangle test"});
-    REQUIRE(window.has_value());
-    auto renderer = real::render::Renderer::create(*window);
-    REQUIRE(renderer.has_value());
-
-    // A small frame first, then ever larger ones, so that every frame slot's vertex buffer is
-    // replaced by larger ones while earlier frames may still be in flight.
-    const glm::vec4 color{1.0F, 0.0F, 0.0F, 1.0F};
-    std::vector<real::render::Triangle> triangles;
-    const auto frameOf = [](const std::vector<real::render::Drawable>& drawables) {
-        return real::render::FrameDesc{.camera = rightAngleCamera(), .drawables = drawables};
-    };
-    for (std::size_t count : {1U, 20U, 100U, 1000U}) {
-        triangles.assign(count, counterclockwiseTriangle(color));
-        const std::vector drawables{real::render::Drawable{
-            .triangles = triangles, .transform = translation(kTriangleOffset)}};
-        for (int frame = 0; frame < 3; ++frame) {
-            REQUIRE(renderer->renderFrame(frameOf(drawables)).has_value());
-        }
-    }
-    // The last triangle changes colour and moves nearer, so that it covers the others and the
-    // capture shows it was drawn from this frame's vertices rather than an earlier frame's.
-    const glm::vec4 lastColor{0.0F, 1.0F, 0.0F, 1.0F};
-    triangles.back() = counterclockwiseTriangle(lastColor);
-    for (real::render::Vertex& corner : triangles.back().corners) {
-        corner.position.z = 0.1F;
-    }
-    const std::vector drawables{
-        real::render::Drawable{.triangles = triangles, .transform = translation(kTriangleOffset)}};
-    const auto capture = renderer->captureFrame(frameOf(drawables));
-
-    REQUIRE(capture.has_value());
-    CHECK(closeTo(pixelAt(*capture, ndcOf(kTriangleCentroid, *capture)), expectedBytes(lastColor)));
 }
 
 TEST_CASE("A drawable appears where its transform and the camera put it", "[render][gpu]") {
@@ -324,45 +306,117 @@ TEST_CASE("A drawable appears where its transform and the camera put it", "[rend
     const glm::vec3 centre{0.5F, 0.25F, -1.0F};
     const glm::vec4 clearColor{0.0F, 0.0F, 0.0F, 1.0F};
     const glm::vec4 squareColor{1.0F, 0.0F, 0.0F, 1.0F};
-    const auto square = smallSquare(squareColor);
-    const std::vector drawables{
-        real::render::Drawable{.triangles = square, .transform = translation(centre)}};
+    const real::render::Mesh square = smallSquare(*renderer);
+    const std::array drawables{drawableOf(square, squareColor, translation(centre))};
     const auto capture = renderer->captureFrame(
         {.clearColor = clearColor, .camera = rightAngleCamera(), .drawables = drawables});
 
     REQUIRE(capture.has_value());
-    CHECK(closeTo(pixelAt(*capture, ndcOf(centre, *capture)), expectedBytes(squareColor)));
+    // A point inside each of the square's two triangles, away from the diagonal they share, so
+    // that both are drawn from the right indices.
+    const glm::vec3 inLowerRight = centre + glm::vec3{0.05F, -0.05F, 0.0F};
+    const glm::vec3 inUpperLeft = centre + glm::vec3{-0.05F, 0.05F, 0.0F};
+    CHECK(closeTo(pixelAt(*capture, ndcOf(inLowerRight, *capture)), expectedBytes(squareColor)));
+    CHECK(closeTo(pixelAt(*capture, ndcOf(inUpperLeft, *capture)), expectedBytes(squareColor)));
     const glm::vec3 mirroredInX{-centre.x, centre.y, centre.z};
     const glm::vec3 mirroredInY{centre.x, -centre.y, centre.z};
     CHECK(closeTo(pixelAt(*capture, ndcOf(mirroredInX, *capture)), expectedBytes(clearColor)));
     CHECK(closeTo(pixelAt(*capture, ndcOf(mirroredInY, *capture)), expectedBytes(clearColor)));
 }
 
-TEST_CASE("Each drawable draws its own triangles", "[render][gpu]") {
+TEST_CASE("Drawables sharing one mesh each draw it with their own transform and material",
+          "[render][gpu]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "camera test"});
+    const auto window = platform->createWindow({.title = "mesh test"});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
 
     const glm::vec4 red{1.0F, 0.0F, 0.0F, 1.0F};
     const glm::vec4 green{0.0F, 1.0F, 0.0F, 1.0F};
-    const auto redSquare = smallSquare(red);
-    const auto greenSquare = smallSquare(green);
+    const real::render::Mesh square = smallSquare(*renderer);
     const glm::vec3 left{-0.5F, 0.0F, -1.0F};
     const glm::vec3 right{0.5F, 0.0F, -1.0F};
-    // The empty drawable between the two must not shift where the second one's vertices start.
-    const std::vector drawables{
-        real::render::Drawable{.triangles = redSquare, .transform = translation(left)},
-        real::render::Drawable{.triangles = {}, .transform = glm::mat4{1.0F}},
-        real::render::Drawable{.triangles = greenSquare, .transform = translation(right)}};
-    const auto capture =
-        renderer->captureFrame({.camera = rightAngleCamera(), .drawables = drawables});
+    // The drawable without a mesh between the two draws nothing and does not disturb the others.
+    const std::array drawables{drawableOf(square, red, translation(left)),
+                               real::render::Drawable{.mesh = nullptr},
+                               drawableOf(square, green, translation(right))};
+    const glm::vec4 clearColor{0.0F, 0.0F, 1.0F, 1.0F};
+    const auto capture = renderer->captureFrame(
+        {.clearColor = clearColor, .camera = rightAngleCamera(), .drawables = drawables});
 
     REQUIRE(capture.has_value());
     CHECK(closeTo(pixelAt(*capture, ndcOf(left, *capture)), expectedBytes(red)));
     CHECK(closeTo(pixelAt(*capture, ndcOf(right, *capture)), expectedBytes(green)));
+    CHECK(closeTo(pixelAt(*capture, ndcOf({0.0F, 0.0F, -1.0F}, *capture)),
+                  expectedBytes(clearColor)));
+}
+
+TEST_CASE("A mesh destroyed right after a frame that drew it does not disturb later frames",
+          "[render][gpu]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "mesh lifetime test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const glm::vec4 red{1.0F, 0.0F, 0.0F, 1.0F};
+    const glm::vec4 green{0.0F, 1.0F, 0.0F, 1.0F};
+    const auto frameOf = [](std::span<const real::render::Drawable> drawables) {
+        return real::render::FrameDesc{.camera = rightAngleCamera(), .drawables = drawables};
+    };
+
+    // The triangle is destroyed while the GPU is most likely still drawing it: thousands of times
+    // over, covering the window, which takes the GPU far longer than the CPU takes to get to the
+    // next frames. In builds with assertions enabled, the debug layer fails an assertion if its
+    // memory is freed before the GPU is done.
+    {
+        const real::render::Mesh triangle = counterclockwiseTriangle(*renderer);
+        const std::vector drawables(4000, drawableOf(triangle, red,
+                                                     glm::scale(translation(kTriangleOffset),
+                                                                glm::vec3{4.0F, 4.0F, 1.0F})));
+        REQUIRE(renderer->renderFrame(frameOf(drawables)).has_value());
+    }
+    for (int frame = 0; frame < 5; ++frame) {
+        REQUIRE(renderer->renderFrame(frameOf({})).has_value());
+    }
+
+    // By now the first mesh's memory and descriptor have been handed back, and a new mesh may
+    // reuse them: it must draw its own triangle.
+    const real::render::Mesh square = smallSquare(*renderer);
+    const std::array drawables{drawableOf(square, green, translation(kTriangleOffset))};
+    const auto capture = renderer->captureFrame(frameOf(drawables));
+
+    REQUIRE(capture.has_value());
+    CHECK(closeTo(pixelAt(*capture, ndcOf(kTriangleOffset, *capture)), expectedBytes(green)));
+    // Inside where the triangle was, outside the square.
+    CHECK(closeTo(pixelAt(*capture, ndcOf(kTriangleCentroid, *capture)),
+                  expectedBytes(glm::vec4{0.0F, 0.0F, 0.0F, 1.0F})));
+}
+
+TEST_CASE("A mesh still draws after it and its renderer have been moved", "[render][gpu]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "mesh lifetime test"});
+    REQUIRE(window.has_value());
+    auto created = real::render::Renderer::create(*window);
+    REQUIRE(created.has_value());
+    // Declared before the meshes, so that it is destroyed after them, as it must be.
+    std::optional<real::render::Renderer> renderer;
+
+    real::render::Mesh first = counterclockwiseTriangle(*created);
+    const real::render::Mesh triangle = std::move(first);
+    renderer.emplace(std::move(*created));
+
+    const glm::vec4 baseColor{1.0F, 0.0F, 0.0F, 1.0F};
+    const std::array drawables{drawableOf(triangle, baseColor, translation(kTriangleOffset))};
+    const auto capture =
+        renderer->captureFrame({.camera = rightAngleCamera(), .drawables = drawables});
+
+    REQUIRE(capture.has_value());
+    CHECK(closeTo(pixelAt(*capture, ndcOf(kTriangleCentroid, *capture)), expectedBytes(baseColor)));
 }
 
 TEST_CASE("The nearer of two overlapping drawables covers the overlap, whatever their order",
@@ -378,23 +432,21 @@ TEST_CASE("The nearer of two overlapping drawables covers the overlap, whatever 
     // only around the near one's edges.
     const glm::vec4 nearColor{1.0F, 0.0F, 0.0F, 1.0F};
     const glm::vec4 farColor{0.0F, 1.0F, 0.0F, 1.0F};
-    const auto nearSquare = smallSquare(nearColor);
-    const auto farSquare = smallSquare(farColor);
+    const real::render::Mesh square = smallSquare(*renderer);
     const glm::vec3 nearCentre{0.0F, 0.0F, -1.0F};
     const glm::vec3 farCentre{0.0F, 0.0F, -2.0F};
-    const real::render::Drawable nearDrawable{.triangles = nearSquare,
-                                              .transform = translation(nearCentre)};
-    const real::render::Drawable farDrawable{
-        .triangles = farSquare,
-        .transform = glm::scale(translation(farCentre), glm::vec3{5.0F, 5.0F, 1.0F})};
-    // Inside the far square (0.5 m across) but outside the near one (0.1 m across at the far
+    const real::render::Drawable nearDrawable =
+        drawableOf(square, nearColor, translation(nearCentre));
+    const real::render::Drawable farDrawable = drawableOf(
+        square, farColor, glm::scale(translation(farCentre), glm::vec3{5.0F, 5.0F, 1.0F}));
+    // Inside the far square (1 m across) but outside the near one (0.4 m across at the far
     // square's distance in this view).
-    const glm::vec3 farOnly{0.2F, 0.0F, -2.0F};
+    const glm::vec3 farOnly{0.3F, 0.0F, -2.0F};
 
     for (const bool nearFirst : {true, false}) {
         CAPTURE(nearFirst);
-        const std::vector drawables = nearFirst ? std::vector{nearDrawable, farDrawable}
-                                                : std::vector{farDrawable, nearDrawable};
+        const std::array drawables = nearFirst ? std::array{nearDrawable, farDrawable}
+                                               : std::array{farDrawable, nearDrawable};
         const auto capture =
             renderer->captureFrame({.camera = rightAngleCamera(), .drawables = drawables});
 
@@ -415,13 +467,10 @@ TEST_CASE("Geometry behind the camera is not drawn", "[render][gpu]") {
     // The large triangle one metre behind the camera, once in each winding so that culling cannot
     // hide it: it would cover the middle of the window, mirrored, if points behind the camera were
     // not clipped.
-    const real::render::Triangle counterclockwise =
-        counterclockwiseTriangle({1.0F, 1.0F, 1.0F, 1.0F});
-    real::render::Triangle clockwise = counterclockwise;
-    std::swap(clockwise.corners.at(1), clockwise.corners.at(2));
-    const std::vector triangles{counterclockwise, clockwise};
-    const std::vector drawables{real::render::Drawable{
-        .triangles = triangles, .transform = translation({0.0F, 0.0F, 1.0F})}};
+    constexpr std::array<std::uint32_t, 6> kBothWindings{0, 1, 2, 0, 2, 1};
+    const real::render::Mesh triangle = makeMesh(*renderer, kTriangleCorners, kBothWindings);
+    const std::array drawables{
+        drawableOf(triangle, {1.0F, 1.0F, 1.0F, 1.0F}, translation({0.0F, 0.0F, 1.0F}))};
     const glm::vec4 clearColor{0.0F, 0.0F, 1.0F, 1.0F};
     const auto capture = renderer->captureFrame(
         {.clearColor = clearColor, .camera = rightAngleCamera(), .drawables = drawables});

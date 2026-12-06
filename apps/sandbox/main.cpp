@@ -16,6 +16,7 @@
 #include <glm/gtc/quaternion.hpp>
 #include <glm/mat4x4.hpp>
 #include <glm/trigonometric.hpp>
+#include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
 
@@ -35,6 +36,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -42,66 +44,78 @@
 
 namespace {
 
-// A one-metre square as two triangles: centred on centre, spanned by the half-edges across and
-// up. across x up is the side it is seen from: the corners run counterclockwise seen from there,
-// so the square is a front face only from that side.
-std::array<real::render::Triangle, 2> square(glm::vec3 centre, glm::vec3 across, glm::vec3 up,
-                                             glm::vec4 color) {
-    const real::render::Vertex bottomLeft{.position = centre - across - up, .color = color};
-    const real::render::Vertex bottomRight{.position = centre + across - up, .color = color};
-    const real::render::Vertex topRight{.position = centre + across + up, .color = color};
-    const real::render::Vertex topLeft{.position = centre - across + up, .color = color};
-    return {{{.corners = {{bottomLeft, bottomRight, topRight}}},
-             {.corners = {{bottomLeft, topRight, topLeft}}}}};
+// A mesh's vertices and indices and the base colour it is drawn in, before the mesh is created.
+struct ColouredMesh {
+    std::vector<real::render::Vertex> vertices;
+    std::vector<std::uint32_t> indices;
+    glm::vec4 baseColor{1.0F, 1.0F, 1.0F, 1.0F};
+};
+
+// Adds a square to mesh as four corners and two triangles: centred on centre, spanned by the
+// half-edges across and up. across x up is the side it is seen from and its normal: the corners
+// run counterclockwise seen from there, so the square is a front face only from that side.
+void addSquare(ColouredMesh& mesh, glm::vec3 centre, glm::vec3 across, glm::vec3 up) {
+    const glm::vec3 normal = glm::normalize(glm::cross(across, up));
+    const auto first = static_cast<std::uint32_t>(mesh.vertices.size());
+    // The texture's top left on the top left corner, as the square is seen.
+    mesh.vertices.insert(
+        mesh.vertices.end(),
+        {{.position = centre - across - up, .normal = normal, .uv = {0.0F, 1.0F}},
+         {.position = centre + across - up, .normal = normal, .uv = {1.0F, 1.0F}},
+         {.position = centre + across + up, .normal = normal, .uv = {1.0F, 0.0F}},
+         {.position = centre - across + up, .normal = normal, .uv = {0.0F, 0.0F}}});
+    mesh.indices.insert(mesh.indices.end(),
+                        {first, first + 1, first + 2, first, first + 2, first + 3});
 }
 
-// A cube one metre across, centred on its local origin, with a different colour on each face so
-// that which way it turns can be seen.
-std::array<real::render::Triangle, 12> makeCube() {
+// One face of a cube: a mesh holding a single square, drawn in the given colour.
+ColouredMesh cubeFace(glm::vec3 centre, glm::vec3 across, glm::vec3 up, glm::vec4 color) {
+    ColouredMesh face;
+    face.baseColor = color;
+    addSquare(face, centre, across, up);
+    return face;
+}
+
+// A cube one metre across, centred on its local origin, as one mesh per face, each with its own
+// colour so that which way the cube turns can be seen.
+std::array<ColouredMesh, 6> makeCube() {
     constexpr float kHalf = 0.5F;
     const glm::vec3 x{kHalf, 0.0F, 0.0F};
     const glm::vec3 y{0.0F, kHalf, 0.0F};
     const glm::vec3 z{0.0F, 0.0F, kHalf};
     // Each face's across x up is its outward normal: y x z = +x, z x y = -x, and so on.
-    const std::array faces{
-        square(x, y, z, {0.8F, 0.1F, 0.1F, 1.0F}),  // +X red
-        square(-x, z, y, {0.1F, 0.8F, 0.8F, 1.0F}), // -X cyan
-        square(y, z, x, {0.1F, 0.8F, 0.1F, 1.0F}),  // +Y green
-        square(-y, x, z, {0.8F, 0.1F, 0.8F, 1.0F}), // -Y magenta
-        square(z, x, y, {0.1F, 0.1F, 0.8F, 1.0F}),  // +Z blue
-        square(-z, y, x, {0.8F, 0.8F, 0.1F, 1.0F}), // -Z yellow
+    return {
+        cubeFace(x, y, z, {0.8F, 0.1F, 0.1F, 1.0F}),  // +X red
+        cubeFace(-x, z, y, {0.1F, 0.8F, 0.8F, 1.0F}), // -X cyan
+        cubeFace(y, z, x, {0.1F, 0.8F, 0.1F, 1.0F}),  // +Y green
+        cubeFace(-y, x, z, {0.8F, 0.1F, 0.8F, 1.0F}), // -Y magenta
+        cubeFace(z, x, y, {0.1F, 0.1F, 0.8F, 1.0F}),  // +Z blue
+        cubeFace(-z, y, x, {0.8F, 0.8F, 0.1F, 1.0F}), // -Z yellow
     };
-    std::array<real::render::Triangle, 12> triangles{};
-    for (std::size_t face = 0; face < faces.size(); ++face) {
-        triangles.at(face * 2) = faces.at(face).at(0);
-        triangles.at((face * 2) + 1) = faces.at(face).at(1);
-    }
-    return triangles;
 }
 
 // The ground: a flat checkerboard of one-metre squares at y = 0, kGroundSize metres along each
 // side and centred on the origin, to judge distance and motion by. Seen from above only: from
-// below its triangles are back faces and are culled.
+// below its triangles are back faces and are culled. One mesh holds the light squares, the other
+// the dark ones.
 constexpr int kGroundSize = 40;
 
-std::vector<real::render::Triangle> makeGround() {
-    const glm::vec4 light{0.35F, 0.35F, 0.35F, 1.0F};
-    const glm::vec4 dark{0.05F, 0.05F, 0.05F, 1.0F};
+std::array<ColouredMesh, 2> makeGround() {
+    std::array<ColouredMesh, 2> squares;
+    squares.at(0).baseColor = {0.35F, 0.35F, 0.35F, 1.0F};
+    squares.at(1).baseColor = {0.05F, 0.05F, 0.05F, 1.0F};
     // across x up = +x x -z = +y, so each square faces up.
     const glm::vec3 across{0.5F, 0.0F, 0.0F};
     const glm::vec3 up{0.0F, 0.0F, -0.5F};
     const float halfSize = static_cast<float>(kGroundSize) / 2.0F;
-    std::vector<real::render::Triangle> triangles;
-    triangles.reserve(static_cast<std::size_t>(kGroundSize) * kGroundSize * 2);
     for (int row = 0; row < kGroundSize; ++row) {
         for (int column = 0; column < kGroundSize; ++column) {
             const glm::vec3 centre{static_cast<float>(column) + 0.5F - halfSize, 0.0F,
                                    static_cast<float>(row) + 0.5F - halfSize};
-            const auto halves = square(centre, across, up, (row + column) % 2 == 0 ? light : dark);
-            triangles.insert(triangles.end(), halves.begin(), halves.end());
+            addSquare(squares.at(static_cast<std::size_t>((row + column) % 2)), centre, across, up);
         }
     }
-    return triangles;
+    return squares;
 }
 
 // Where one of the scene's cubes stands. It turns about its vertical axis, counterclockwise seen
@@ -125,6 +139,64 @@ constexpr std::array kCubes{
     CubePlacement{.position = {8.0F, 0.5F, 2.0F}},
     CubePlacement{.position = {-2.0F, 2.0F, -16.0F}, .yaw = 0.8F},
 };
+
+// The ground and the cubes: their meshes, the ground's two first, then the cube's six faces, and
+// the drawables that draw them, the ground first, then each cube's faces, the cubes in the order
+// of kCubes. Moving a scene keeps its drawables pointing at its meshes, which stay where the
+// vector put them. It must be destroyed before the renderer that made its meshes.
+struct Scene {
+    std::vector<real::render::Mesh> meshes;
+    std::vector<real::render::Drawable> drawables;
+};
+
+// Logs what failed and returns nothing if a mesh could not be created.
+std::optional<Scene> createScene(real::render::Renderer& renderer) {
+    const std::array ground = makeGround();
+    const std::array cube = makeCube();
+    Scene scene;
+    scene.meshes.reserve(ground.size() + cube.size());
+    for (const std::span<const ColouredMesh> part :
+         {std::span<const ColouredMesh>{ground}, std::span<const ColouredMesh>{cube}}) {
+        for (const ColouredMesh& mesh : part) {
+            auto created = renderer.createMesh(mesh.vertices, mesh.indices);
+            if (!created) {
+                REAL_LOG_CRITICAL(Application, "could not create a mesh: {}",
+                                  real::render::toString(created.error()));
+                return std::nullopt;
+            }
+            scene.meshes.push_back(std::move(*created));
+        }
+    }
+
+    scene.drawables.reserve(ground.size() + (kCubes.size() * cube.size()));
+    for (std::size_t index = 0; index < ground.size(); ++index) {
+        scene.drawables.push_back({.mesh = &scene.meshes.at(index),
+                                   .material = {.baseColor = ground.at(index).baseColor}});
+    }
+    for (std::size_t cubeIndex = 0; cubeIndex < kCubes.size(); ++cubeIndex) {
+        for (std::size_t face = 0; face < cube.size(); ++face) {
+            scene.drawables.push_back({.mesh = &scene.meshes.at(ground.size() + face),
+                                       .material = {.baseColor = cube.at(face).baseColor}});
+        }
+    }
+    return scene;
+}
+
+// Turns each cube's faces to where the cube stands the given number of seconds into the run.
+void placeCubes(Scene& scene, float seconds) {
+    constexpr std::size_t kGroundDrawables = 2;
+    constexpr std::size_t kFaces = 6;
+    for (std::size_t cubeIndex = 0; cubeIndex < kCubes.size(); ++cubeIndex) {
+        const CubePlacement& placement = kCubes.at(cubeIndex);
+        const glm::mat4 transform = glm::rotate(glm::translate(glm::mat4{1.0F}, placement.position),
+                                                placement.yaw + (seconds * placement.turnRate),
+                                                glm::vec3{0.0F, 1.0F, 0.0F});
+        const std::size_t firstFace = kGroundDrawables + (cubeIndex * kFaces);
+        for (std::size_t face = 0; face < kFaces; ++face) {
+            scene.drawables.at(firstFace + face).transform = transform;
+        }
+    }
+}
 
 // The fly camera's controls (README.md#running-the-sandbox). They steer only while flying;
 // otherwise the keys, the mouse and the wheel are left to the tool UI or to the other drags. Keys
@@ -434,8 +506,8 @@ std::optional<Options> parseOptions(std::span<char* const> args) {
 }
 
 // Startup and the main loop. Returns false if startup failed. Everything created here is
-// destroyed in reverse order when it returns: the renderer, the tool UI, the window, then the
-// platform.
+// destroyed in reverse order when it returns: the meshes, the renderer, the tool UI, the window,
+// then the platform.
 bool run(const Options& options) {
     auto platform = real::platform::Platform::create();
     if (!platform) {
@@ -467,12 +539,11 @@ bool run(const Options& options) {
     }
     REAL_LOG_INFO(Application, "started");
 
-    const std::array cube = makeCube();
-    const std::vector ground = makeGround();
-    // The ground first, then the cubes in the order of kCubes. Only the cubes' transforms change
-    // from frame to frame.
-    std::vector<real::render::Drawable> drawables{{.triangles = ground}};
-    drawables.resize(1 + kCubes.size(), real::render::Drawable{.triangles = cube});
+    // Created after the renderer, so that its meshes are destroyed before it, as they must be.
+    auto scene = createScene(*renderer);
+    if (!scene) {
+        return false;
+    }
 
     // Starts above and behind the cubes, looking down at them so that all of them are in view.
     const glm::vec3 cameraPosition{0.0F, 7.0F, 14.0F};
@@ -530,17 +601,12 @@ bool run(const Options& options) {
         showStatsOverlay(stats.latest(), vsync);
 
         const float seconds = std::chrono::duration<float>(runTime).count();
-        for (std::size_t index = 0; index < kCubes.size(); ++index) {
-            const CubePlacement& placement = kCubes.at(index);
-            drawables.at(index + 1).transform = glm::rotate(
-                glm::translate(glm::mat4{1.0F}, placement.position),
-                placement.yaw + (seconds * placement.turnRate), glm::vec3{0.0F, 1.0F, 0.0F});
-        }
+        placeCubes(*scene, seconds);
         // Over a dark blue, in linear colour, that is easy to tell apart from a window nothing
         // was presented to.
         const real::render::FrameDesc frame{.clearColor = {0.01F, 0.02F, 0.08F, 1.0F},
                                             .camera = editorCamera.camera(),
-                                            .drawables = drawables,
+                                            .drawables = scene->drawables,
                                             .ui = ui->endFrame(),
                                             .vsync = vsync};
         const auto report = renderer->renderFrame(frame);

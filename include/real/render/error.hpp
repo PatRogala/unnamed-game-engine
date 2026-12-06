@@ -14,6 +14,7 @@ enum class Error : std::uint8_t {
     DeviceCreationFailed,
     SwapChainCreationFailed,
     PipelineCreationFailed,
+    ResourceCreationFailed,
     DeviceLost,
     FrameFailed,
 };

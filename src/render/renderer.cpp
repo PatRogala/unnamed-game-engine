@@ -12,12 +12,13 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <format>
+#include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -53,39 +54,34 @@ constexpr float kDepthClearValue = 0.0F;
 // when it has finished them.
 constexpr UINT kTimestampsPerFrame = 2;
 
-// The triangles are copied byte for byte into a structured buffer, which the vertex shader reads
-// as its own Vertex struct (src/render/shaders/triangle.hlsl): three floats of position, then
-// four of colour, tightly packed.
-static_assert(std::is_trivially_copyable_v<Triangle>);
-static_assert(sizeof(Vertex) == 7 * sizeof(float));
+// A mesh's vertices are copied byte for byte into a structured buffer, which the vertex shader
+// reads as its own Vertex struct (src/render/shaders/mesh.hlsl): three floats of position, three
+// of normal, then two of texture coordinate, tightly packed.
+static_assert(std::is_trivially_copyable_v<Vertex>);
+static_assert(sizeof(Vertex) == 8 * sizeof(float));
 static_assert(offsetof(Vertex, position) == 0);
-static_assert(offsetof(Vertex, color) == 3 * sizeof(float));
-static_assert(sizeof(Triangle) == 3 * sizeof(Vertex));
+static_assert(offsetof(Vertex, normal) == 3 * sizeof(float));
+static_assert(offsetof(Vertex, uv) == 6 * sizeof(float));
 
 // The root constants of one draw, which the shaders read as their own DrawConstants
-// (src/render/shaders/triangle.hlsl). HLSL packs the column-major matrix as four 16-byte columns,
-// as glm::mat4 is stored, and the two integers right after it.
+// (src/render/shaders/mesh.hlsl). HLSL packs the column-major matrix as four 16-byte columns, as
+// glm::mat4 is stored, then the base colour in the next 16-byte row and the integer after it.
 // See docs/adr/0014-camera-and-transforms-on-the-gpu.md.
 struct DrawConstants {
     glm::mat4 clipFromLocal{1.0F};
+    glm::vec4 baseColor{1.0F, 1.0F, 1.0F, 1.0F};
     std::uint32_t vertexBufferIndex = 0;
-    std::uint32_t firstVertex = 0;
 };
 static_assert(std::is_trivially_copyable_v<DrawConstants>);
-static_assert(sizeof(DrawConstants) == 18 * sizeof(std::uint32_t));
+static_assert(sizeof(DrawConstants) == 21 * sizeof(std::uint32_t));
 static_assert(offsetof(DrawConstants, clipFromLocal) == 0);
-static_assert(offsetof(DrawConstants, vertexBufferIndex) == 16 * sizeof(float));
-static_assert(offsetof(DrawConstants, firstVertex) == 17 * sizeof(float));
+static_assert(offsetof(DrawConstants, baseColor) == 16 * sizeof(float));
+static_assert(offsetof(DrawConstants, vertexBufferIndex) == 20 * sizeof(float));
 static_assert(sizeof(DrawConstants) / sizeof(std::uint32_t) == detail::kDrawConstantCount);
 
-// How many vertices a drawable has.
-std::size_t vertexCount(const Drawable& drawable) {
-    return drawable.triangles.size() * 3;
-}
-
-// The fewest vertices a frame slot's vertex buffer has room for, so that the first few frames
-// with triangles do not each replace it. See docs/adr/0013-drawing-the-first-triangle.md.
-constexpr std::size_t kMinimumVertexCapacity = 48;
+// How many descriptors of the shader heap are kept for meshes, after the tool UI's. Each mesh
+// holds one from its creation until the GPU is done with it.
+constexpr UINT kMeshDescriptorCount = 4096;
 
 } // namespace
 
@@ -101,14 +97,19 @@ struct FrameSlot {
     UINT64 fenceValue = 0;
     // Whether the slot's previous frame wrote timestamps that have not been read yet.
     bool hasTimestamps = false;
+};
 
-    // The frame's triangles, in an upload heap: memory the CPU writes and the GPU reads directly.
-    // Created on the first frame with triangles and replaced by a larger one when a frame has
-    // more than fit. It stays mapped while it exists.
-    ComPtr<ID3D12Resource> vertexBuffer;
-    void* mappedVertices = nullptr;
-    // How many vertices the vertex buffer has room for.
-    std::size_t vertexCapacity = 0;
+// What a mesh holds on the GPU (docs/adr/0022-meshes-materials-and-textures-on-the-gpu.md).
+struct MeshState {
+    // The renderer that made the mesh, which frees what it holds.
+    RendererState* owner = nullptr;
+    // GPU memory holding the vertices, then the indices.
+    ComPtr<ID3D12Resource> buffer;
+    // Where the indices are in the buffer.
+    D3D12_INDEX_BUFFER_VIEW indexView{};
+    UINT indexCount = 0;
+    // The index in the shader heap of the structured-buffer view of the vertices.
+    UINT vertexDescriptor = 0;
 };
 
 struct RendererState {
@@ -156,7 +157,11 @@ struct RendererState {
     ComPtr<ID3D12DescriptorHeap> dsvHeap;
 
     std::array<FrameSlot, kFramesInFlight> frames;
+    // The command list records the frames and the meshes' uploads.
     ComPtr<ID3D12GraphicsCommandList7> commandList;
+    // Holds the memory of an upload's commands. Each upload waits until the GPU has finished, so
+    // one is enough.
+    ComPtr<ID3D12CommandAllocator> uploadAllocator;
     std::uint64_t frameNumber = 0;
     // How long the current renderFrame() or captureFrame() call has blocked so far, waiting for
     // the GPU or the display.
@@ -171,11 +176,47 @@ struct RendererState {
     UINT64 timestampFrequency = 0;
 
     ComPtr<ID3D12RootSignature> rootSignature;
-    ComPtr<ID3D12PipelineState> trianglePipeline;
-    // The descriptors shaders find their resources through. Descriptor i is the view of frame
-    // slot i's vertex buffer; the kToolUiDescriptorCount after those belong to the tool UI.
+    ComPtr<ID3D12PipelineState> meshPipeline;
+    // The descriptors shaders find their resources through. The first kToolUiDescriptorCount
+    // belong to the tool UI; the kMeshDescriptorCount after those to meshes.
     ComPtr<ID3D12DescriptorHeap> shaderHeap;
     UINT shaderDescriptorSize = 0;
+    // The meshes' descriptors that no mesh holds, the next one to hand out last.
+    std::vector<UINT> freeMeshDescriptors;
+
+    // How many meshes this renderer made still exist. Each one points back at this state.
+    std::size_t liveMeshCount = 0;
+    // How many meshes this renderer has made, to name each one's buffer.
+    std::uint64_t meshesCreated = 0;
+    // A mesh the application has destroyed, kept until the GPU has finished every frame that may
+    // draw it: those that were submitted before the fence was told to signal fenceValue.
+    struct RetiredMesh {
+        std::unique_ptr<MeshState> mesh;
+        UINT64 fenceValue = 0;
+    };
+    std::vector<RetiredMesh> retiredMeshes;
+
+    // Takes back a destroyed mesh's GPU memory and descriptor, to free once the GPU is done with
+    // them.
+    void retire(std::unique_ptr<MeshState> mesh) noexcept {
+        REAL_ASSERT(liveMeshCount > 0);
+        --liveMeshCount;
+        // Every frame that may draw it was submitted before Mesh's destructor could run.
+        retiredMeshes.push_back({.mesh = std::move(mesh), .fenceValue = lastFenceValue});
+    }
+
+    // Frees the retired meshes the GPU has finished with, handing their descriptors back.
+    void freeFinishedMeshes() {
+        const UINT64 completed = fence->GetCompletedValue();
+        const auto finished =
+            std::ranges::partition(retiredMeshes, [completed](const RetiredMesh& retired) {
+                return retired.fenceValue > completed;
+            });
+        for (const RetiredMesh& retired : finished) {
+            freeMeshDescriptors.push_back(retired.mesh->vertexDescriptor);
+        }
+        retiredMeshes.erase(finished.begin(), finished.end());
+    }
 
     // Only with RendererDesc::toolUi. Declared last, so that it shuts down first, while
     // everything it uses still exists.
@@ -186,6 +227,9 @@ struct RendererState {
 // undefined behaviour. Signalling the fence after all submitted work and waiting for it ensures
 // the GPU is done.
 RendererState::~RendererState() {
+    // A mesh that outlived its renderer would hand its memory back to a renderer that is gone.
+    REAL_ASSERT(liveMeshCount == 0,
+                "every mesh must be destroyed before the renderer that made it");
     if (queue != nullptr && fence != nullptr) {
         ++lastFenceValue;
         if (const HRESULT result = queue->Signal(fence.Get(), lastFenceValue); FAILED(result)) {
@@ -405,14 +449,19 @@ std::expected<void, Error> createQueue(detail::RendererState& state) {
 }
 
 // Direct3D reports device removal through whichever call happens to notice it, so a failed call
-// is checked against the device before it is reported as anything else.
-Error frameFailure(detail::RendererState& state, std::string_view call, HRESULT result) {
+// is checked against the device before it is reported as the given error.
+Error failure(detail::RendererState& state, std::string_view call, HRESULT result,
+              Error otherwise) {
     if (FAILED(state.device->GetDeviceRemovedReason())) {
         detail::logDeviceRemoval(*state.device.Get());
         return Error::DeviceLost;
     }
     REAL_LOG_ERROR(Render, "{} failed: {}", call, describe(result));
-    return Error::FrameFailed;
+    return otherwise;
+}
+
+Error frameFailure(detail::RendererState& state, std::string_view call, HRESULT result) {
+    return failure(state, call, result, Error::FrameFailed);
 }
 
 // The timestamp queries that measure each frame's GPU time, and the buffer they are read through.
@@ -478,6 +527,13 @@ std::expected<void, Error> createFrameResources(detail::RendererState& state) {
         }
         allocator->SetName(std::format(L"frame {} command allocator", index).c_str());
     }
+    if (const HRESULT result = state.device->CreateCommandAllocator(
+            D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&state.uploadAllocator));
+        FAILED(result)) {
+        REAL_LOG_ERROR(Render, "CreateCommandAllocator failed: {}", describe(result));
+        return std::unexpected(Error::DeviceCreationFailed);
+    }
+    state.uploadAllocator->SetName(L"upload command allocator");
 
     // ID3D12Device4::CreateCommandList1 creates the list closed, ready for its first Reset, and
     // version 7 of the list records Enhanced Barriers (docs/adr/0007-direct3d-12-on-windows.md).
@@ -670,18 +726,18 @@ std::expected<void, Error> createDrawingResources(detail::RendererState& state) 
     }
     state.rootSignature = std::move(*rootSignature);
 
-    auto pipeline = detail::createTrianglePipeline(*state.device.Get(), *state.rootSignature.Get(),
-                                                   kBackBufferViewFormat, kDepthFormat);
+    auto pipeline = detail::createMeshPipeline(*state.device.Get(), *state.rootSignature.Get(),
+                                               kBackBufferViewFormat, kDepthFormat);
     if (!pipeline) {
         return std::unexpected(pipeline.error());
     }
-    state.trianglePipeline = std::move(*pipeline);
+    state.meshPipeline = std::move(*pipeline);
 
     // Shader-visible, so that the GPU can read it while executing commands, not only the CPU
     // while recording them.
     const D3D12_DESCRIPTOR_HEAP_DESC heapDesc{
         .Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-        .NumDescriptors = static_cast<UINT>(kFramesInFlight) + detail::kToolUiDescriptorCount,
+        .NumDescriptors = detail::kToolUiDescriptorCount + kMeshDescriptorCount,
         .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
         .NodeMask = 0,
     };
@@ -694,6 +750,10 @@ std::expected<void, Error> createDrawingResources(detail::RendererState& state) 
     state.shaderHeap->SetName(L"shader descriptors");
     state.shaderDescriptorSize =
         state.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    state.freeMeshDescriptors.reserve(kMeshDescriptorCount);
+    for (UINT offset = kMeshDescriptorCount; offset > 0; --offset) {
+        state.freeMeshDescriptors.push_back(detail::kToolUiDescriptorCount + offset - 1);
+    }
     return {};
 }
 
@@ -863,23 +923,22 @@ void recordCopy(ID3D12GraphicsCommandList7& list, ID3D12Resource& backBuffer,
     list.CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
 }
 
-// Replaces the slot's vertex buffer with one that has room for the given number of vertices, and
-// points the slot's descriptor at it. The GPU must have finished the slot's previous frame, the
-// last one to read the old buffer.
-std::expected<void, Error> growVertexBuffer(detail::RendererState& state, detail::FrameSlot& slot,
-                                            UINT slotIndex, std::size_t vertexCount) {
-    const std::size_t capacity = std::bit_ceil(std::max(vertexCount, kMinimumVertexCapacity));
+// A buffer of the given size in a heap of the given type, such as GPU memory (DEFAULT) or memory
+// the CPU writes and the GPU reads (UPLOAD).
+std::expected<ComPtr<ID3D12Resource>, HRESULT> createBuffer(detail::RendererState& state,
+                                                            D3D12_HEAP_TYPE heapType, UINT64 size,
+                                                            D3D12_RESOURCE_STATES initialState) {
     const D3D12_HEAP_PROPERTIES heap{
-        .Type = D3D12_HEAP_TYPE_UPLOAD,
+        .Type = heapType,
         .CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
         .MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN,
         .CreationNodeMask = 0,
         .VisibleNodeMask = 0,
     };
-    const D3D12_RESOURCE_DESC bufferDesc{
+    const D3D12_RESOURCE_DESC desc{
         .Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
         .Alignment = 0,
-        .Width = capacity * sizeof(Vertex),
+        .Width = size,
         .Height = 1,
         .DepthOrArraySize = 1,
         .MipLevels = 1,
@@ -888,22 +947,111 @@ std::expected<void, Error> growVertexBuffer(detail::RendererState& state, detail
         .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
         .Flags = D3D12_RESOURCE_FLAG_NONE,
     };
-    // A buffer in an upload heap must be created readable by the GPU, and stays that way.
     ComPtr<ID3D12Resource> buffer;
     if (const HRESULT result = state.device->CreateCommittedResource(
-            &heap, D3D12_HEAP_FLAG_NONE, &bufferDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
-            IID_PPV_ARGS(&buffer));
+            &heap, D3D12_HEAP_FLAG_NONE, &desc, initialState, nullptr, IID_PPV_ARGS(&buffer));
         FAILED(result)) {
-        return std::unexpected(frameFailure(state, "CreateCommittedResource", result));
+        return std::unexpected(result);
     }
-    buffer->SetName(std::format(L"frame {} vertices", slotIndex).c_str());
+    return buffer;
+}
+
+// Copies the whole of source into destination on the queue, and returns once the GPU has done
+// it. Every frame submitted before is finished too.
+std::expected<void, Error> copyAndWait(detail::RendererState& state, ID3D12Resource& destination,
+                                       ID3D12Resource& source) {
+    // The previous upload was waited for, so the allocator is free. The command list may still
+    // be executing a frame: a list can be reset as soon as it has been submitted.
+    if (const HRESULT result = state.uploadAllocator->Reset(); FAILED(result)) {
+        return std::unexpected(
+            failure(state, "ID3D12CommandAllocator::Reset", result, Error::ResourceCreationFailed));
+    }
+    ID3D12GraphicsCommandList7& list = *state.commandList.Get();
+    if (const HRESULT result = list.Reset(state.uploadAllocator.Get(), nullptr); FAILED(result)) {
+        return std::unexpected(failure(state, "ID3D12GraphicsCommandList::Reset", result,
+                                       Error::ResourceCreationFailed));
+    }
+    // A buffer created in the common state is promoted to a copy destination by the copy itself,
+    // and returns to the common state once the GPU has finished the commands. From there, a frame
+    // can read it as an index buffer and a shader resource without a barrier.
+    list.CopyResource(&destination, &source);
+    if (const HRESULT result = list.Close(); FAILED(result)) {
+        return std::unexpected(failure(state, "ID3D12GraphicsCommandList::Close", result,
+                                       Error::ResourceCreationFailed));
+    }
+    const std::array<ID3D12CommandList*, 1> lists{state.commandList.Get()};
+    state.queue->ExecuteCommandLists(static_cast<UINT>(lists.size()), lists.data());
+
+    ++state.lastFenceValue;
+    if (const HRESULT result = state.queue->Signal(state.fence.Get(), state.lastFenceValue);
+        FAILED(result)) {
+        return std::unexpected(
+            failure(state, "ID3D12CommandQueue::Signal", result, Error::ResourceCreationFailed));
+    }
+    state.waitForFence(state.lastFenceValue);
+    // On a removed device the wait returns at once, without the copy having been made.
+    if (FAILED(state.device->GetDeviceRemovedReason())) {
+        detail::logDeviceRemoval(*state.device.Get());
+        return std::unexpected(Error::DeviceLost);
+    }
+    return {};
+}
+
+// Creates a mesh's buffer in GPU memory, copies the vertices and then the indices into it through
+// an upload buffer, and creates the view the vertex shader reads the vertices through.
+std::expected<std::unique_ptr<detail::MeshState>, Error>
+uploadMesh(detail::RendererState& state, std::span<const Vertex> vertices,
+           std::span<const std::uint32_t> indices) {
+    state.freeFinishedMeshes();
+    if (state.freeMeshDescriptors.empty()) {
+        REAL_LOG_ERROR(Render, "no descriptor left for a mesh: all {} are held by meshes",
+                       kMeshDescriptorCount);
+        return std::unexpected(Error::ResourceCreationFailed);
+    }
+
+    const UINT64 vertexBytes = vertices.size_bytes();
+    const UINT64 size = vertexBytes + indices.size_bytes();
+    auto buffer = createBuffer(state, D3D12_HEAP_TYPE_DEFAULT, size, D3D12_RESOURCE_STATE_COMMON);
+    if (!buffer) {
+        return std::unexpected(failure(state, "CreateCommittedResource", buffer.error(),
+                                       Error::ResourceCreationFailed));
+    }
+    // A buffer in an upload heap must be created readable by the GPU, and stays that way.
+    auto upload =
+        createBuffer(state, D3D12_HEAP_TYPE_UPLOAD, size, D3D12_RESOURCE_STATE_GENERIC_READ);
+    if (!upload) {
+        return std::unexpected(failure(state, "CreateCommittedResource", upload.error(),
+                                       Error::ResourceCreationFailed));
+    }
+    (*buffer)->SetName(std::format(L"mesh {}", state.meshesCreated).c_str());
+    (*upload)->SetName(std::format(L"mesh {} upload", state.meshesCreated).c_str());
+    ++state.meshesCreated;
 
     // An empty read range tells Direct3D the CPU will not read the buffer, only write it.
     const D3D12_RANGE readRange{.Begin = 0, .End = 0};
     void* mapped = nullptr;
-    if (const HRESULT result = buffer->Map(0, &readRange, &mapped); FAILED(result)) {
-        return std::unexpected(frameFailure(state, "ID3D12Resource::Map", result));
+    if (const HRESULT result = (*upload)->Map(0, &readRange, &mapped); FAILED(result)) {
+        return std::unexpected(
+            failure(state, "ID3D12Resource::Map", result, Error::ResourceCreationFailed));
     }
+    auto* const bytes = static_cast<std::byte*>(mapped);
+    std::memcpy(bytes, vertices.data(), vertices.size_bytes());
+    std::memcpy(bytes + vertexBytes, indices.data(), indices.size_bytes());
+    // A null written range tells Direct3D the CPU may have written all of it.
+    (*upload)->Unmap(0, nullptr);
+
+    if (auto copied = copyAndWait(state, *buffer->Get(), *upload->Get()); !copied) {
+        return std::unexpected(copied.error());
+    }
+
+    auto mesh = std::make_unique<detail::MeshState>();
+    mesh->owner = &state;
+    mesh->indexCount = static_cast<UINT>(indices.size());
+    mesh->indexView = {.BufferLocation = (*buffer)->GetGPUVirtualAddress() + vertexBytes,
+                       .SizeInBytes = static_cast<UINT>(indices.size_bytes()),
+                       .Format = DXGI_FORMAT_R32_UINT};
+    mesh->vertexDescriptor = state.freeMeshDescriptors.back();
+    state.freeMeshDescriptors.pop_back();
 
     // A structured buffer view: the shader sees an array of Vertex.
     const D3D12_SHADER_RESOURCE_VIEW_DESC viewDesc{
@@ -911,60 +1059,19 @@ std::expected<void, Error> growVertexBuffer(detail::RendererState& state, detail
         .ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
         .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
         .Buffer = {.FirstElement = 0,
-                   .NumElements = static_cast<UINT>(capacity),
+                   .NumElements = static_cast<UINT>(vertices.size()),
                    .StructureByteStride = sizeof(Vertex),
                    .Flags = D3D12_BUFFER_SRV_FLAG_NONE},
     };
     D3D12_CPU_DESCRIPTOR_HANDLE descriptor = state.shaderHeap->GetCPUDescriptorHandleForHeapStart();
-    descriptor.ptr += static_cast<SIZE_T>(slotIndex) * state.shaderDescriptorSize;
-    state.device->CreateShaderResourceView(buffer.Get(), &viewDesc, descriptor);
-
-    // Releasing the old buffer is safe: the slot's previous frame was its last user.
-    slot.vertexBuffer = std::move(buffer);
-    slot.mappedVertices = mapped;
-    slot.vertexCapacity = capacity;
-    REAL_LOG_DEBUG(Render, "frame {} vertex buffer: room for {} vertices", slotIndex, capacity);
-    return {};
-}
-
-// How many vertices all of a frame's drawables have together.
-std::size_t frameVertexCount(const FrameDesc& frame) {
-    std::size_t count = 0;
-    for (const Drawable& drawable : frame.drawables) {
-        count += vertexCount(drawable);
-    }
-    return count;
-}
-
-// Copies the triangles of every drawable, one drawable after another, into the slot's vertex
-// buffer, growing it if they do not fit.
-std::expected<void, Error> uploadTriangles(detail::RendererState& state, detail::FrameSlot& slot,
-                                           UINT slotIndex, const FrameDesc& frame) {
-    // A frame without triangles never needs a vertex buffer, and memcpy into one that does not
-    // exist yet is undefined even for zero bytes.
-    const std::size_t totalVertexCount = frameVertexCount(frame);
-    if (totalVertexCount == 0) {
-        return {};
-    }
-    if (totalVertexCount > slot.vertexCapacity) {
-        if (auto grown = growVertexBuffer(state, slot, slotIndex, totalVertexCount); !grown) {
-            return grown;
-        }
-    }
-    std::span destination{static_cast<std::byte*>(slot.mappedVertices),
-                          totalVertexCount * sizeof(Vertex)};
-    for (const Drawable& drawable : frame.drawables) {
-        if (drawable.triangles.empty()) {
-            continue;
-        }
-        std::memcpy(destination.data(), drawable.triangles.data(), drawable.triangles.size_bytes());
-        destination = destination.subspan(drawable.triangles.size_bytes());
-    }
-    return {};
+    descriptor.ptr += static_cast<SIZE_T>(mesh->vertexDescriptor) * state.shaderDescriptorSize;
+    state.device->CreateShaderResourceView(buffer->Get(), &viewDesc, descriptor);
+    mesh->buffer = std::move(*buffer);
+    return mesh;
 }
 
 // Records drawing the frame's drawables into the render target the view points to.
-void recordDrawables(detail::RendererState& state, UINT slotIndex, const FrameDesc& frame,
+void recordDrawables(detail::RendererState& state, const FrameDesc& frame,
                      D3D12_CPU_DESCRIPTOR_HANDLE renderTarget) {
     ID3D12GraphicsCommandList7& list = *state.commandList.Get();
 
@@ -972,7 +1079,7 @@ void recordDrawables(detail::RendererState& state, UINT slotIndex, const FrameDe
     std::array<ID3D12DescriptorHeap*, 1> heaps{state.shaderHeap.Get()};
     list.SetDescriptorHeaps(static_cast<UINT>(heaps.size()), heaps.data());
     list.SetGraphicsRootSignature(state.rootSignature.Get());
-    list.SetPipelineState(state.trianglePipeline.Get());
+    list.SetPipelineState(state.meshPipeline.Get());
 
     // The viewport maps clip space to the whole back buffer; the scissor lets every pixel of it
     // through.
@@ -998,19 +1105,21 @@ void recordDrawables(detail::RendererState& state, UINT slotIndex, const FrameDe
         static_cast<float>(state.swapChainSize.x) / static_cast<float>(state.swapChainSize.y);
     const glm::mat4 clipFromWorld =
         clipFromView(frame.camera, aspectRatio) * viewFromWorld(frame.camera);
-    // The slot's vertex buffer view sits at the slot's index in the heap, and the drawables'
-    // vertices follow each other in it in the order uploadTriangles() copied them.
-    DrawConstants constants{.vertexBufferIndex = slotIndex, .firstVertex = 0};
     for (const Drawable& drawable : frame.drawables) {
-        const auto count = static_cast<UINT>(vertexCount(drawable));
-        if (count == 0) {
+        if (drawable.mesh == nullptr) {
             continue;
         }
-        constants.clipFromLocal = clipFromWorld * drawable.transform;
+        const detail::MeshState& mesh = detail::meshState(*drawable.mesh);
+        REAL_ASSERT(mesh.owner == &state,
+                    "a drawable's mesh must be made by the renderer that draws it");
+        const DrawConstants constants{.clipFromLocal = clipFromWorld * drawable.transform,
+                                      .baseColor = drawable.material.baseColor,
+                                      .vertexBufferIndex = mesh.vertexDescriptor};
         list.SetGraphicsRoot32BitConstants(detail::kDrawConstantsParameter,
                                            detail::kDrawConstantCount, &constants, 0);
-        list.DrawInstanced(count, 1, 0, 0);
-        constants.firstVertex += count;
+        list.IASetIndexBuffer(&mesh.indexView);
+        // Each index picks a vertex, and SV_VertexID is the index itself.
+        list.DrawIndexedInstanced(mesh.indexCount, 1, 0, 0, 0);
     }
 }
 
@@ -1026,8 +1135,8 @@ void recordToolUi(detail::RendererState& state, ImDrawData& ui,
     state.toolUi->record(list, ui);
 }
 
-// Records clearing the current back buffer and the depth buffer, drawing the frame's triangles and
-// tool UI and, if a readback is given, copying the back buffer there.
+// Records clearing the current back buffer and the depth buffer, drawing the frame's drawables
+// and tool UI and, if a readback is given, copying the back buffer there.
 std::expected<void, Error> recordFrame(detail::RendererState& state, detail::FrameSlot& slot,
                                        UINT slotIndex, const FrameDesc& frame,
                                        const Readback* readback) {
@@ -1051,8 +1160,8 @@ std::expected<void, Error> recordFrame(detail::RendererState& state, detail::Fra
     list.ClearRenderTargetView(view, color.data(), 0, nullptr);
     list.ClearDepthStencilView(state.dsvHeap->GetCPUDescriptorHandleForHeapStart(),
                                D3D12_CLEAR_FLAG_DEPTH, kDepthClearValue, 0, 0, nullptr);
-    if (frameVertexCount(frame) > 0) {
-        recordDrawables(state, slotIndex, frame, view);
+    if (!frame.drawables.empty()) {
+        recordDrawables(state, frame, view);
     }
     if (frame.ui != nullptr) {
         recordToolUi(state, *frame.ui, rtvAt(state, kBackBufferCount + backBufferIndex));
@@ -1136,14 +1245,12 @@ submitFrame(detail::RendererState& state, const FrameDesc& frame, const Readback
     const auto slotIndex = static_cast<UINT>(state.frameNumber % kFramesInFlight);
     detail::FrameSlot& slot = state.frames.at(slotIndex);
     // Until the GPU has finished the slot's previous frame, it may still read the slot's command
-    // allocator and vertex buffer.
+    // allocator.
     state.waitForFence(slot.fenceValue);
+    state.freeFinishedMeshes();
     const auto gpuTime = readGpuTime(state, slot, slotIndex);
     if (!gpuTime) {
         return std::unexpected(gpuTime.error());
-    }
-    if (auto uploaded = uploadTriangles(state, slot, slotIndex, frame); !uploaded) {
-        return std::unexpected(uploaded.error());
     }
     if (auto recorded = recordFrame(state, slot, slotIndex, frame, readback); !recorded) {
         return std::unexpected(recorded.error());
@@ -1229,9 +1336,8 @@ std::expected<Renderer, Error> Renderer::create(const platform::Window& window,
     }
     if (desc.toolUi) {
         auto toolUi = detail::ToolUiBackend::create(
-            *state->device.Get(), *state->queue.Get(), *state->shaderHeap.Get(),
-            static_cast<UINT>(kFramesInFlight), static_cast<UINT>(kFramesInFlight),
-            kToolUiViewFormat);
+            *state->device.Get(), *state->queue.Get(), *state->shaderHeap.Get(), 0,
+            static_cast<UINT>(kFramesInFlight), kToolUiViewFormat);
         if (!toolUi) {
             return std::unexpected(toolUi.error());
         }
@@ -1306,6 +1412,53 @@ std::expected<FrameCapture, Error> Renderer::captureFrame(const FrameDesc& frame
         capture.report = {.gpuTime = *gpuTime, .waitTime = state.waitTime};
         return capture;
     });
+}
+
+std::expected<Mesh, Error> Renderer::createMesh(std::span<const Vertex> vertices,
+                                                std::span<const std::uint32_t> indices) {
+    REAL_ASSERT(m_state != nullptr, "createMesh on a moved-from renderer");
+    REAL_ASSERT(!vertices.empty(), "a mesh needs at least one vertex");
+    REAL_ASSERT(!indices.empty() && indices.size() % 3 == 0,
+                "a mesh's indices must form at least one whole triangle");
+    // Descriptors and index buffer views count in 32-bit numbers.
+    REAL_ASSERT(vertices.size_bytes() + indices.size_bytes() <=
+                std::numeric_limits<std::uint32_t>::max());
+    REAL_ASSERT(std::ranges::all_of(
+                    indices, [&vertices](std::uint32_t index) { return index < vertices.size(); }),
+                "every index must pick one of the mesh's vertices");
+    detail::RendererState& state = *m_state;
+    return uploadMesh(state, vertices, indices).transform([&state](auto mesh) {
+        ++state.liveMeshCount;
+        return Mesh{std::move(mesh)};
+    });
+}
+
+Mesh::Mesh(std::unique_ptr<detail::MeshState> state) noexcept : m_state(std::move(state)) {}
+
+Mesh::Mesh(Mesh&& other) noexcept = default;
+
+Mesh& Mesh::operator=(Mesh&& other) noexcept {
+    if (this != &other) {
+        release();
+        m_state = std::move(other.m_state);
+    }
+    return *this;
+}
+
+Mesh::~Mesh() {
+    release();
+}
+
+void Mesh::release() noexcept {
+    if (m_state != nullptr) {
+        detail::RendererState& owner = *m_state->owner;
+        owner.retire(std::move(m_state));
+    }
+}
+
+const detail::MeshState& detail::meshState(const Mesh& mesh) noexcept {
+    REAL_ASSERT(mesh.m_state != nullptr, "a moved-from mesh cannot be drawn");
+    return *mesh.m_state;
 }
 
 } // namespace real::render
