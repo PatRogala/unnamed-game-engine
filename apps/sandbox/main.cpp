@@ -157,8 +157,7 @@ bool run(const Options& options) {
     }
     REAL_LOG_INFO(Application, "started");
 
-    // A cube at the world's origin, seen from slightly above and in front of it. A convex shape
-    // needs no depth buffer: back faces are culled, and no two front faces overlap.
+    // A cube at the world's origin, seen from slightly above and in front of it.
     const std::array cube = makeCube();
     const glm::vec3 cameraPosition{0.0F, 1.5F, 4.0F};
     const real::render::Camera camera{

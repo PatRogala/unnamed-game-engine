@@ -28,12 +28,13 @@ static_assert(kDrawConstantCount <= 64);
 [[nodiscard]] std::expected<ComPtr<ID3D12RootSignature>, Error>
 createRootSignature(ID3D12Device& device);
 
-// The pipeline that draws FrameDesc's drawables into a render target of the given format: no
-// input layout, no depth, counterclockwise front faces, back faces culled. Fails with
-// PipelineCreationFailed.
+// The pipeline that draws FrameDesc's drawables into a render target and a depth buffer of the
+// given formats: no input layout, counterclockwise front faces, back faces culled, and a
+// reversed-Z depth test that keeps the nearer, greater depth (docs/math-conventions.md). Fails
+// with PipelineCreationFailed.
 [[nodiscard]] std::expected<ComPtr<ID3D12PipelineState>, Error>
 createTrianglePipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
-                       DXGI_FORMAT renderTargetFormat);
+                       DXGI_FORMAT renderTargetFormat, DXGI_FORMAT depthFormat);
 
 } // namespace real::render::detail
 

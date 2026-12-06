@@ -23,7 +23,8 @@ ADR-0006 deliberately, or undo the change.
 | Matrix storage        | Column-major, indexed `m[column][row]`                         |
 | Transform order       | `T * R * S`: scale, then rotate, then translate                |
 | Quaternion            | Constructed `(w, x, y, z)`, stored `x, y, z, w`                |
-| NDC depth             | [0, 1], near plane at 0                                        |
+| NDC depth             | [0, 1], reversed-Z: near plane at 1, distance towards 0        |
+| Depth test            | `GREATER`, depth buffer `D32_FLOAT` cleared to 0               |
 | Far plane             | None: an infinite perspective projection                       |
 | Matrix names          | Destination from source: `clipFromView * viewFromWorld`        |
 | Front face            | Corners counterclockwise on screen; back faces are culled      |
@@ -90,19 +91,27 @@ never by constructor argument position.
 
 Projections map view space to clip space; dividing by w gives NDC.
 
-- **Depth range [0, 1]**: a point on the near plane has NDC z = 0, and z approaches 1 with
-  distance (a projection with a far plane, such as `glm::perspective`, maps that plane to 1).
-  This is the range Vulkan, Direct3D 12, and Metal use. It is set by
-  `GLM_FORCE_DEPTH_ZERO_TO_ONE` on `real::engine`; without it GLM produces OpenGL's [−1, 1].
+- **Depth range [0, 1]**: GLM's projections put the near plane at NDC z = 0 and a far plane, if
+  any, at 1. This is the range Vulkan, Direct3D 12, and Metal use. It is set by
+  `GLM_FORCE_DEPTH_ZERO_TO_ONE` on `real::engine`; without it GLM produces OpenGL's [−1, 1]. The
+  camera's projection reverses it (below).
 - NDC +x is the camera's right and NDC +y its up, before any graphics-API flip (see below).
 - A point in front of the camera has a positive clip-space w.
 
-A camera's projection has **no far plane**: `real::render::clipFromView` uses
-`glm::infinitePerspective`, so the near plane maps to depth 0 and depth approaches 1 with
-distance without ever reaching a plane that cuts the scene off. A point nearer than the near plane
-gets a negative depth and is clipped; a point behind the camera gets a negative w. The camera's
-matrices are tested in `tests/render_camera_tests.cpp`, and the reasons are in
-[ADR-0014](adr/0014-camera-and-transforms-on-the-gpu.md).
+A camera's projection is **reversed-Z with no far plane**. `real::render::clipFromView` takes
+`glm::infinitePerspective` and replaces its clip-space z by w − z, which turns NDC depth d into
+1 − d: the near plane maps to depth **1**, and a point at distance d to `near / d`, which
+approaches **0** without ever reaching a plane that cuts the scene off. A float depth buffer keeps
+far more precision this way, because a float's densest values, near 0, meet the distances where
+the projection packs depths closest together. A point nearer than the near plane gets a depth
+above 1 (clip-space z > w) and is clipped; a point behind the camera gets a negative w.
+
+The depth buffer matches: `D32_FLOAT`, cleared to **0** each frame (infinitely far away), with the
+depth test **`GREATER`**, so a pixel is drawn only where it is nearer than what is already there,
+and of two at the same depth the first drawn stays. The camera's matrices are tested in
+`tests/render_camera_tests.cpp` and the depth test on the GPU in `tests/render_gpu_tests.cpp`; the
+reasons are in [ADR-0014](adr/0014-camera-and-transforms-on-the-gpu.md) and
+[ADR-0017](adr/0017-depth-buffer-with-reversed-z.md).
 
 Engine code calls GLM's **unsuffixed** functions: `glm::perspective`,
 `glm::infinitePerspective`, `glm::ortho`, `glm::lookAt`, `glm::quatLookAt`, `glm::frustum`.
@@ -120,11 +129,9 @@ The graphics API is Direct3D 12 with HLSL shaders
   screen, which is what GLM's projections produce, and the viewport transform maps it to a
   framebuffer whose origin is the top-left pixel. No Y flip is needed in the projection matrix
   or the viewport.
-- **Reversed-Z** is adopted: the near plane maps to depth 1 and the far plane to 0, which gives a
-  float depth buffer much better precision at a distance. It changes the projection matrix, the
-  depth test (`GREATER`), and the depth clear value (0). It is implemented, documented in the
-  summary above, and tested together with the first depth buffer; until then the summary
-  describes GLM's unreversed projection.
+- **Reversed-Z** is used for the camera's projection and the depth buffer, as described under
+  *Projection and depth* above. GLM's own projections, which `tests/math_conventions_tests.cpp`
+  checks, stay unreversed; only `real::render::clipFromView` reverses them.
 - **Front face.** A triangle's front face is the side from which its corners appear
   counterclockwise (see *Front face* in [`CONTEXT.md`](../CONTEXT.md)), and only front faces are
   drawn. This is the opposite of Direct3D's default, so every pipeline sets

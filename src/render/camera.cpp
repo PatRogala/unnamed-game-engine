@@ -26,7 +26,15 @@ glm::mat4 clipFromView(const Camera& camera, float aspectRatio) {
                 "the vertical field of view must be between 0 and pi radians");
     REAL_ASSERT(camera.nearPlane > 0.0F, "the near plane must be in front of the camera");
     REAL_ASSERT(aspectRatio > 0.0F, "the aspect ratio must be positive");
-    return glm::infinitePerspective(camera.verticalFieldOfView, aspectRatio, camera.nearPlane);
+    // Reversed-Z (docs/math-conventions.md): replacing clip-space z by w - z turns NDC depth d
+    // into 1 - d, so GLM's near plane at 0 moves to 1 and the distance towards 0. GLM's infinite
+    // projection gives z = -viewZ - near and w = -viewZ, so the reversed z is exactly the near
+    // plane's distance and NDC depth is near / distance.
+    glm::mat4 reverseDepth{1.0F};
+    reverseDepth[2][2] = -1.0F; // z' = -z ...
+    reverseDepth[3][2] = 1.0F;  // ... + w
+    return reverseDepth *
+           glm::infinitePerspective(camera.verticalFieldOfView, aspectRatio, camera.nearPlane);
 }
 
 } // namespace real::render
