@@ -179,16 +179,19 @@ or while a drag that began on one is still going on, is left to the panel. While
 being steered the tool UI gets neither the mouse nor the keyboard, so nothing under the hidden
 cursor is hovered or clicked and WASD never reaches a text field. Escape is ignored while the
 camera is being steered and while a text field has the keyboard; there it only leaves the field. The frame is presented with vsync, so the loop runs at the display's refresh
-rate. Over
-the scene it shows the tool UI: the Camera panel, which can be moved, resized and docked
-to the window's edges ([ADR-0015](docs/adr/0015-dear-imgui-for-the-tool-ui.md)).
+rate, unless vsync is turned off. Over
+the scene it shows the tool UI: the Camera and Rendering panels, which can be moved, resized and
+docked to the window's edges ([ADR-0015](docs/adr/0015-dear-imgui-for-the-tool-ui.md)).
 The Camera panel shows the camera's position in metres, its yaw, pitch and vertical field of view
 in degrees, and the fly speed and mouse sensitivity, all following the camera as it flies; editing
 any of them changes the camera in the same frame, and the speed is the same one the mouse wheel
 changes. *Reset camera* goes back to the starting view, keeping the speed and sensitivity. In the
 top-right corner is the stats overlay (see `CONTEXT.md`): frames per second and frame time, then CPU
 time and GPU time, each averaged over the last half second with the longest frame next to it, or
-`--` until they have been measured. Clicks pass through it to the scene. The
+`--` until they have been measured, and "vsync off" while vsync is off. Clicks pass through it to
+the scene. The Rendering panel's *Vsync* checkbox turns vsync on or off while the sandbox runs;
+without it, frames run as fast as they can and the stats overlay shows how fast that is. The image
+does not tear ([ADR-0020](docs/adr/0020-turning-vsync-off.md)). The
 renderer logs the adapter it chose, the swap chain, the Direct3D 12 runtime it loaded, and which
 validation is on under the `render` category. The last line before shutdown gives the number of frames, the run time, and the average
 frame time:
@@ -206,6 +209,9 @@ label `gpu`, so `ctest --label-exclude gpu` runs everything else on a machine wi
 access, at a large cost in speed. It has an effect only in builds with assertions enabled, where
 the debug layer is on; there, any validation warning or error is logged and then fails an
 assertion. The `sandbox.gpu_validation` test runs the sandbox with it on.
+
+`--no-vsync` starts the sandbox with vsync off. The `sandbox.no_vsync` test runs the sandbox with
+it.
 
 The `real_render_gpu_tests` executable holds the tests that create a renderer, such as checking a
 frame capture's pixels against the clear colour or a triangle's colour. Like the sandbox tests, they need a real window

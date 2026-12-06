@@ -177,6 +177,14 @@ To hand a finished back buffer to the operating system to show on the window, at
 next refresh.
 _Avoid_: Flip, swap, display
 
+**Vsync**:
+Presenting in step with the display: each frame is handed to the display at its next refresh, and
+once the swap chain is full the renderer waits for one, so frames run no faster than the display
+refreshes. With vsync off, the renderer presents as soon as a frame is finished and the display
+shows the newest finished frame at each refresh; the frames in between are never shown, and the
+image does not tear.
+_Avoid_: Frame cap, frame limiter, sync interval (Direct3D's parameter)
+
 **Front face**:
 The side of a triangle from which its three corners appear in counterclockwise order. Only front
 faces are drawn; a triangle seen from behind is not drawn at all.
@@ -229,8 +237,8 @@ _Avoid_: Window (kept for the operating-system window), widget, view
 
 **Stats overlay**:
 A small piece of tool UI fixed in a corner of the window, without a title, showing how fast frames
-run: frames per second, frame time, CPU time and GPU time. Unlike a panel, it cannot be moved,
-docked or clicked.
+run: frames per second, frame time, CPU time and GPU time, and whether vsync is off. Unlike a
+panel, it cannot be moved, docked or clicked.
 _Avoid_: Panel (which has a title and can be moved), HUD, FPS counter, debug text
 
 **Fly camera**:
