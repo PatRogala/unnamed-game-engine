@@ -1,8 +1,10 @@
 #ifndef REAL_RENDER_RENDERER_HPP
 #define REAL_RENDER_RENDERER_HPP
 
+#include "real/render/camera.hpp"
 #include "real/render/error.hpp"
 
+#include <glm/mat4x4.hpp>
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
@@ -35,8 +37,8 @@ struct RendererDesc {
 // One corner of a triangle. The renderer copies it to the GPU byte for byte, so its layout is
 // fixed (docs/adr/0013-drawing-the-first-triangle.md).
 struct Vertex {
-    // In clip space with w = 1, since there is no camera yet: x from -1 at the window's left edge
-    // to 1 at its right, y from -1 at the bottom to 1 at the top, and z from 0 to 1.
+    // In the local space of the drawable the triangle belongs to, in metres
+    // (docs/adr/0014-camera-and-transforms-on-the-gpu.md).
     glm::vec3 position{0.0F, 0.0F, 0.0F};
     // Linear, not sRGB-encoded. Between the corners the colour is blended across the triangle.
     glm::vec4 color{0.0F, 0.0F, 0.0F, 1.0F};
@@ -48,16 +50,30 @@ struct Triangle {
     std::array<Vertex, 3> corners{};
 };
 
+// Triangles and the transform that places them in world space, for one frame (see "drawable" in
+// CONTEXT.md).
+struct Drawable {
+    // In local space. Borrowed only until renderFrame() or captureFrame() returns: the renderer
+    // copies them. An empty span draws nothing.
+    // The initializer lets a drawable be described without clang warning that triangles is
+    // missing; clang-tidy calls it redundant.
+    std::span<const Triangle> triangles{}; // NOLINT(readability-redundant-member-init)
+    // Maps the triangles' local space to world space.
+    glm::mat4 transform{1.0F};
+};
+
 // What the application wants in one frame.
 struct FrameDesc {
     // Linear, not sRGB-encoded: the back buffer's view encodes it for the display
     // (docs/adr/0011-presenting-to-the-window.md).
     glm::vec4 clearColor{0.0F, 0.0F, 0.0F, 1.0F};
+    // Where the drawables are seen from. The renderer fits its view to the window's shape.
+    Camera camera{};
     // Drawn over the clear colour in order, later ones over earlier ones. Borrowed only until
-    // renderFrame() or captureFrame() returns: the renderer copies them.
+    // renderFrame() or captureFrame() returns.
     // The initializer lets a frame be described as {.clearColor = ...} without clang warning that
-    // triangles is missing; clang-tidy calls it redundant.
-    std::span<const Triangle> triangles{}; // NOLINT(readability-redundant-member-init)
+    // drawables is missing; clang-tidy calls it redundant.
+    std::span<const Drawable> drawables{}; // NOLINT(readability-redundant-member-init)
 };
 
 // A frame capture (see CONTEXT.md): a back buffer's pixels as the display gets them.

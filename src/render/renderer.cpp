@@ -4,9 +4,10 @@
 #include "real/log.hpp"
 #include "real/platform/window.hpp"
 #include "real/render/adapter.hpp"
+#include "real/render/camera.hpp"
 
-#include <directx/d3dx12_check_feature_support.h>
 #include <glm/common.hpp>
+#include <glm/mat4x4.hpp>
 #include <glm/vec2.hpp>
 
 #include <algorithm>
@@ -48,6 +49,27 @@ static_assert(sizeof(Vertex) == 7 * sizeof(float));
 static_assert(offsetof(Vertex, position) == 0);
 static_assert(offsetof(Vertex, color) == 3 * sizeof(float));
 static_assert(sizeof(Triangle) == 3 * sizeof(Vertex));
+
+// The root constants of one draw, which the shaders read as their own DrawConstants
+// (src/render/shaders/triangle.hlsl). HLSL packs the column-major matrix as four 16-byte columns,
+// as glm::mat4 is stored, and the two integers right after it.
+// See docs/adr/0014-camera-and-transforms-on-the-gpu.md.
+struct DrawConstants {
+    glm::mat4 clipFromLocal{1.0F};
+    std::uint32_t vertexBufferIndex = 0;
+    std::uint32_t firstVertex = 0;
+};
+static_assert(std::is_trivially_copyable_v<DrawConstants>);
+static_assert(sizeof(DrawConstants) == 18 * sizeof(std::uint32_t));
+static_assert(offsetof(DrawConstants, clipFromLocal) == 0);
+static_assert(offsetof(DrawConstants, vertexBufferIndex) == 16 * sizeof(float));
+static_assert(offsetof(DrawConstants, firstVertex) == 17 * sizeof(float));
+static_assert(sizeof(DrawConstants) / sizeof(std::uint32_t) == detail::kDrawConstantCount);
+
+// How many vertices a drawable has.
+std::size_t vertexCount(const Drawable& drawable) {
+    return drawable.triangles.size() * 3;
+}
 
 // The fewest vertices a frame slot's vertex buffer has room for, so that the first few frames
 // with triangles do not each replace it. See docs/adr/0013-drawing-the-first-triangle.md.
@@ -733,26 +755,44 @@ std::expected<void, Error> growVertexBuffer(detail::RendererState& state, detail
     return {};
 }
 
-// Copies the frame's triangles into the slot's vertex buffer, growing it if they do not fit.
+// How many vertices all of a frame's drawables have together.
+std::size_t frameVertexCount(const FrameDesc& frame) {
+    std::size_t count = 0;
+    for (const Drawable& drawable : frame.drawables) {
+        count += vertexCount(drawable);
+    }
+    return count;
+}
+
+// Copies the triangles of every drawable, one drawable after another, into the slot's vertex
+// buffer, growing it if they do not fit.
 std::expected<void, Error> uploadTriangles(detail::RendererState& state, detail::FrameSlot& slot,
-                                           UINT slotIndex, std::span<const Triangle> triangles) {
+                                           UINT slotIndex, const FrameDesc& frame) {
     // A frame without triangles never needs a vertex buffer, and memcpy into one that does not
     // exist yet is undefined even for zero bytes.
-    if (triangles.empty()) {
+    const std::size_t totalVertexCount = frameVertexCount(frame);
+    if (totalVertexCount == 0) {
         return {};
     }
-    const std::size_t vertexCount = triangles.size() * 3;
-    if (vertexCount > slot.vertexCapacity) {
-        if (auto grown = growVertexBuffer(state, slot, slotIndex, vertexCount); !grown) {
+    if (totalVertexCount > slot.vertexCapacity) {
+        if (auto grown = growVertexBuffer(state, slot, slotIndex, totalVertexCount); !grown) {
             return grown;
         }
     }
-    std::memcpy(slot.mappedVertices, triangles.data(), triangles.size_bytes());
+    std::span destination{static_cast<std::byte*>(slot.mappedVertices),
+                          totalVertexCount * sizeof(Vertex)};
+    for (const Drawable& drawable : frame.drawables) {
+        if (drawable.triangles.empty()) {
+            continue;
+        }
+        std::memcpy(destination.data(), drawable.triangles.data(), drawable.triangles.size_bytes());
+        destination = destination.subspan(drawable.triangles.size_bytes());
+    }
     return {};
 }
 
-// Records drawing the frame's triangles into the render target the view points to.
-void recordTriangles(detail::RendererState& state, UINT slotIndex, std::size_t triangleCount,
+// Records drawing the frame's drawables into the render target the view points to.
+void recordDrawables(detail::RendererState& state, UINT slotIndex, const FrameDesc& frame,
                      D3D12_CPU_DESCRIPTOR_HANDLE renderTarget) {
     ID3D12GraphicsCommandList7& list = *state.commandList.Get();
 
@@ -761,8 +801,6 @@ void recordTriangles(detail::RendererState& state, UINT slotIndex, std::size_t t
     list.SetDescriptorHeaps(static_cast<UINT>(heaps.size()), heaps.data());
     list.SetGraphicsRootSignature(state.rootSignature.Get());
     list.SetPipelineState(state.trianglePipeline.Get());
-    // The slot's vertex buffer view sits at the slot's index in the heap.
-    list.SetGraphicsRoot32BitConstant(detail::kDrawConstantsParameter, slotIndex, 0);
 
     // The viewport maps clip space to the whole back buffer; the scissor lets every pixel of it
     // through.
@@ -781,7 +819,26 @@ void recordTriangles(detail::RendererState& state, UINT slotIndex, std::size_t t
     list.OMSetRenderTargets(1, &renderTarget, FALSE, nullptr);
 
     list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    list.DrawInstanced(static_cast<UINT>(triangleCount * 3), 1, 0, 0);
+
+    // The camera's view fits the back buffer's shape, so nothing is stretched.
+    const float aspectRatio =
+        static_cast<float>(state.swapChainSize.x) / static_cast<float>(state.swapChainSize.y);
+    const glm::mat4 clipFromWorld =
+        clipFromView(frame.camera, aspectRatio) * viewFromWorld(frame.camera);
+    // The slot's vertex buffer view sits at the slot's index in the heap, and the drawables'
+    // vertices follow each other in it in the order uploadTriangles() copied them.
+    DrawConstants constants{.vertexBufferIndex = slotIndex, .firstVertex = 0};
+    for (const Drawable& drawable : frame.drawables) {
+        const auto count = static_cast<UINT>(vertexCount(drawable));
+        if (count == 0) {
+            continue;
+        }
+        constants.clipFromLocal = clipFromWorld * drawable.transform;
+        list.SetGraphicsRoot32BitConstants(detail::kDrawConstantsParameter,
+                                           detail::kDrawConstantCount, &constants, 0);
+        list.DrawInstanced(count, 1, 0, 0);
+        constants.firstVertex += count;
+    }
 }
 
 // Records clearing the current back buffer, drawing the frame's triangles and, if a readback is
@@ -806,8 +863,8 @@ std::expected<void, Error> recordFrame(detail::RendererState& state, detail::Fra
     const std::array color{frame.clearColor.x, frame.clearColor.y, frame.clearColor.z,
                            frame.clearColor.w};
     list.ClearRenderTargetView(view, color.data(), 0, nullptr);
-    if (!frame.triangles.empty()) {
-        recordTriangles(state, slotIndex, frame.triangles.size(), view);
+    if (frameVertexCount(frame) > 0) {
+        recordDrawables(state, slotIndex, frame, view);
     }
     if (readback != nullptr) {
         recordBarrier(list, backBuffer, kDrawing, kCopying);
@@ -846,7 +903,7 @@ std::expected<void, Error> submitFrame(detail::RendererState& state, const Frame
     // Until the GPU has finished the slot's previous frame, it may still read the slot's command
     // allocator and vertex buffer.
     state.waitForFence(slot.fenceValue);
-    if (auto uploaded = uploadTriangles(state, slot, slotIndex, frame.triangles); !uploaded) {
+    if (auto uploaded = uploadTriangles(state, slot, slotIndex, frame); !uploaded) {
         return uploaded;
     }
     if (auto recorded = recordFrame(state, slot, slotIndex, frame, readback); !recorded) {

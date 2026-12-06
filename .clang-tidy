@@ -45,6 +45,10 @@ CheckOptions:
   # do { ... } while (false) is the idiom that makes a statement-like macro behave as
   # one statement, for example in an unbraced if/else.
   - { key: cppcoreguidelines-avoid-do-while.IgnoreMacros,        value: true       }
+  # Each REAL_ASSERT expands to a do/while and an if, which the check otherwise counts as
+  # nested branches of the function that asserts: three preconditions alone exceed the
+  # threshold. A function's own control flow still counts.
+  - { key: readability-function-cognitive-complexity.IgnoreMacros, value: true     }
   # GLM's types have no checked accessor, and m[column][row] is how the math conventions
   # are written (docs/math-conventions.md). GLM asserts the index in debug builds.
   # The std:: classes are the check's own defaults.
