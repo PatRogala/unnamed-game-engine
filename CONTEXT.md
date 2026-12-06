@@ -190,10 +190,38 @@ The side of a triangle from which its three corners appear in counterclockwise o
 faces are drawn; a triangle seen from behind is not drawn at all.
 _Avoid_: Front side, visible side, outward side
 
+**Mesh**:
+Triangles in their own local space that the renderer keeps on the GPU across frames, from when the
+application creates it until the application lets it go. Every corner of every mesh carries the
+same data: a position, a normal and a texture coordinate.
+_Avoid_: Geometry, model, vertex buffer
+
 **Drawable**:
-Something the application asks the renderer to draw in one frame: triangles in their own local
-space and the transform that places them. It lasts only for that frame.
-_Avoid_: Object, entity, mesh (kept for geometry that stays on the GPU across frames), model
+Something the application asks the renderer to draw in one frame: a mesh, the material it is drawn
+with, and the transform that places it. The drawable lasts only for that frame; the mesh it names stays.
+_Avoid_: Object, entity, instance, model
+
+**Material**:
+How a surface looks: a base colour, which a texture may vary across the surface. Lighting then
+brightens or darkens that colour.
+_Avoid_: Shader, surface, appearance
+
+**Texture**:
+An image the GPU samples while drawing, together with smaller copies of it, each half the size of
+the previous one, used where the surface is seen from far away.
+_Avoid_: Image (which is the decoded pixels before they reach the GPU), bitmap, map
+
+**Model**:
+Everything loaded from one model file: its meshes, the materials they use, and where each mesh is
+placed relative to the others. A model is not drawn as one piece; each placed mesh becomes its own
+drawable.
+_Avoid_: Asset (which also covers images and other files), scene, prefab, object
+
+**Directional light**:
+Light that arrives from one direction everywhere in the scene, as sunlight does, with one colour
+and strength. How brightly it lights a surface depends only on the angle between the surface and
+that direction, not on where the surface is.
+_Avoid_: Sun, light (on its own), point light (which comes from one place)
 
 **Frame capture**:
 A copy of a back buffer's pixels, exactly as they are handed to the display, taken just before the
