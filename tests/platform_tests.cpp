@@ -17,11 +17,21 @@
 
 namespace {
 
-real::platform::Platform createOffscreenPlatform() {
-    REQUIRE(SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen"));
+real::platform::Platform createPlatform(const char* videoDriver) {
+    REQUIRE(SDL_SetHint(SDL_HINT_VIDEO_DRIVER, videoDriver));
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
     return std::move(*platform);
+}
+
+real::platform::Platform createOffscreenPlatform() {
+    return createPlatform("offscreen");
+}
+
+// SDL's dummy video driver also needs no display, and unlike the offscreen driver it supports
+// SDL's relative mouse mode, which mouse capture is built on.
+real::platform::Platform createDummyPlatform() {
+    return createPlatform("dummy");
 }
 
 void pushEvent(SDL_Event event) {
@@ -132,4 +142,77 @@ TEST_CASE("A quit from the operating system becomes a quit request", "[platform]
     CHECK(std::ranges::any_of(events, [](const real::platform::Event& event) {
         return std::holds_alternative<real::platform::QuitRequested>(event);
     }));
+}
+
+namespace {
+
+SDL_Event mouseMotionEvent(glm::vec2 position, glm::vec2 delta) {
+    SDL_Event event{};
+    event.type = SDL_EVENT_MOUSE_MOTION;
+    event.motion.x = position.x;
+    event.motion.y = position.y;
+    event.motion.xrel = delta.x;
+    event.motion.yrel = delta.y;
+    return event;
+}
+
+} // namespace
+
+TEST_CASE("Mouse capture holds the mouse position and keeps reporting its motion", "[platform]") {
+    auto platform = createDummyPlatform();
+    const auto window = platform.createWindow({.title = "test"});
+    REQUIRE(window.has_value());
+    pushEvent(mouseMotionEvent({40.0F, 30.0F}, {0.0F, 0.0F}));
+    (void)platform.pollEvents();
+
+    REQUIRE(platform.beginMouseCapture().has_value());
+    CHECK(platform.input().isMouseCaptured());
+
+    pushEvent(mouseMotionEvent({90.0F, 70.0F}, {50.0F, 40.0F}));
+    (void)platform.pollEvents();
+    CHECK(platform.input().isMouseCaptured());
+    CHECK(platform.input().mousePosition() == glm::vec2{40.0F, 30.0F});
+    CHECK(platform.input().mouseDelta() == glm::vec2{50.0F, 40.0F});
+
+    platform.endMouseCapture();
+    CHECK_FALSE(platform.input().isMouseCaptured());
+    (void)platform.pollEvents();
+    CHECK_FALSE(platform.input().isMouseCaptured());
+    CHECK(platform.input().mousePosition() == glm::vec2{40.0F, 30.0F});
+}
+
+TEST_CASE("Beginning or ending mouse capture a second time changes nothing", "[platform]") {
+    auto platform = createDummyPlatform();
+    const auto window = platform.createWindow({.title = "test"});
+    REQUIRE(window.has_value());
+
+    platform.endMouseCapture();
+    CHECK_FALSE(platform.input().isMouseCaptured());
+
+    REQUIRE(platform.beginMouseCapture().has_value());
+    REQUIRE(platform.beginMouseCapture().has_value());
+    CHECK(platform.input().isMouseCaptured());
+
+    platform.endMouseCapture();
+    platform.endMouseCapture();
+    CHECK_FALSE(platform.input().isMouseCaptured());
+}
+
+TEST_CASE("Mouse capture ends when the window loses focus", "[platform]") {
+    auto platform = createDummyPlatform();
+    const auto window = platform.createWindow({.title = "test"});
+    REQUIRE(window.has_value());
+    pushEvent(mouseMotionEvent({40.0F, 30.0F}, {0.0F, 0.0F}));
+    (void)platform.pollEvents();
+    REQUIRE(platform.beginMouseCapture().has_value());
+
+    pushEvent(mouseMotionEvent({60.0F, 30.0F}, {20.0F, 0.0F}));
+    SDL_Event focusLost{};
+    focusLost.type = SDL_EVENT_WINDOW_FOCUS_LOST;
+    pushEvent(focusLost);
+    (void)platform.pollEvents();
+
+    CHECK_FALSE(platform.input().isMouseCaptured());
+    CHECK(platform.input().mouseDelta() == glm::vec2{20.0F, 0.0F});
+    CHECK(platform.input().mousePosition() == glm::vec2{40.0F, 30.0F});
 }

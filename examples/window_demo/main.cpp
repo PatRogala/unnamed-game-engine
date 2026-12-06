@@ -4,6 +4,8 @@
 #include "real/platform/platform.hpp"
 #include "real/platform/window.hpp"
 
+#include <glm/vec2.hpp>
+
 #include <array>
 #include <cstdlib>
 #include <string_view>
@@ -64,6 +66,38 @@ void logInput(const real::platform::InputState& input) {
     }
 }
 
+// Holding the right mouse button captures the mouse, as the fly camera does; how far it moved
+// while captured is logged when the button is released.
+struct MouseCaptureDemo {
+    bool captured = false;
+    glm::vec2 travelled{0.0F, 0.0F};
+};
+
+void updateMouseCapture(real::platform::Platform& platform, MouseCaptureDemo& demo) {
+    const auto& input = platform.input();
+    const bool captured = input.isMouseCaptured();
+    if (demo.captured && !captured) {
+        REAL_LOG_INFO(Platform, "mouse capture ended because the window lost focus");
+    }
+    if (captured) {
+        demo.travelled += input.mouseDelta();
+        if (input.wasReleased(MouseButton::Right)) {
+            platform.endMouseCapture();
+            REAL_LOG_INFO(Platform, "mouse capture ended after the mouse moved by ({}, {})",
+                          demo.travelled.x, demo.travelled.y);
+        }
+    } else if (input.wasPressed(MouseButton::Right)) {
+        if (const auto began = platform.beginMouseCapture(); began) {
+            demo.travelled = {0.0F, 0.0F};
+            REAL_LOG_INFO(Platform, "mouse captured; move it, then release the right button");
+        } else {
+            REAL_LOG_WARN(Platform, "could not capture the mouse: {}",
+                          real::platform::toString(began.error()));
+        }
+    }
+    demo.captured = input.isMouseCaptured();
+}
+
 } // namespace
 
 int main() {
@@ -81,11 +115,14 @@ int main() {
         return EXIT_FAILURE;
     }
     const auto pixelSize = window->pixelSize();
-    REAL_LOG_INFO(Platform, "window open, {}x{} pixels; press Escape to quit", pixelSize.x,
-                  pixelSize.y);
+    REAL_LOG_INFO(Platform,
+                  "window open, {}x{} pixels; hold the right mouse button to capture the mouse, "
+                  "press Escape to quit",
+                  pixelSize.x, pixelSize.y);
 
     // Without a renderer nothing waits for the display, so this loop keeps one CPU core busy. The
     // sandbox's loop is paced by presenting with vsync.
+    MouseCaptureDemo mouseCapture;
     bool running = true;
     while (running) {
         for (const auto& event : platform->pollEvents()) {
@@ -99,6 +136,7 @@ int main() {
 
         const auto& input = platform->input();
         logInput(input);
+        updateMouseCapture(*platform, mouseCapture);
         if (input.wasPressed(Key::Escape)) {
             running = false;
         }

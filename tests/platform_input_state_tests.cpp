@@ -139,3 +139,42 @@ TEST_CASE("Wheel movement within a frame adds up, and the next frame starts from
     input.beginFrame();
     CHECK(input.wheelDelta() == 0.0F);
 }
+
+TEST_CASE("While the mouse is captured its position stays put and its motion still adds up",
+          "[platform][input]") {
+    InputState input;
+    input.beginFrame();
+    input.mouseMoved({100.0F, 50.0F}, {0.0F, 0.0F});
+
+    input.mouseCaptureChanged(true);
+    CHECK(input.isMouseCaptured());
+    input.mouseMoved({140.0F, 20.0F}, {40.0F, -30.0F});
+    input.mouseMoved({145.0F, 25.0F}, {5.0F, 5.0F});
+
+    CHECK(input.mousePosition() == glm::vec2{100.0F, 50.0F});
+    CHECK(input.mouseDelta() == glm::vec2{45.0F, -25.0F});
+}
+
+TEST_CASE("Once mouse capture ends the position follows the mouse again", "[platform][input]") {
+    InputState input;
+    input.beginFrame();
+    input.mouseCaptureChanged(true);
+    input.mouseMoved({30.0F, 30.0F}, {30.0F, 30.0F});
+
+    input.mouseCaptureChanged(false);
+    CHECK_FALSE(input.isMouseCaptured());
+    input.mouseMoved({31.0F, 32.0F}, {1.0F, 2.0F});
+
+    CHECK(input.mousePosition() == glm::vec2{31.0F, 32.0F});
+    CHECK(input.mouseDelta() == glm::vec2{31.0F, 32.0F});
+}
+
+TEST_CASE("Mouse capture lasts across frames until it ends", "[platform][input]") {
+    InputState input;
+    CHECK_FALSE(input.isMouseCaptured());
+
+    input.mouseCaptureChanged(true);
+    input.beginFrame();
+
+    CHECK(input.isMouseCaptured());
+}

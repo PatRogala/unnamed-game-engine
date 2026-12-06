@@ -48,6 +48,20 @@ class Platform {
         return m_input;
     }
 
+    // Begins mouse capture (see CONTEXT.md) for the window, which must exist. While it lasts,
+    // input().mousePosition() stays where the cursor was when it began, and input().mouseDelta()
+    // keeps reporting motion in the same window size units as without capture, even at the
+    // window's edges. It lasts until endMouseCapture(), or until the window loses focus, after
+    // which pollEvents() has ended it; input().isMouseCaptured() tells which. Beginning it again
+    // while it lasts changes nothing.
+    //
+    //   MouseCaptureFailed  the operating system refused to capture the mouse
+    [[nodiscard]] std::expected<void, Error> beginMouseCapture();
+
+    // Ends mouse capture and puts the cursor back where it was when capture began. Does nothing
+    // if the mouse is not captured.
+    void endMouseCapture();
+
   private:
     friend struct detail::SdlAccess;
 

@@ -5,6 +5,7 @@
 #include "real/platform/key.hpp"
 
 #include <SDL3/SDL.h>
+#include <glm/vec2.hpp>
 
 #include <cstddef>
 #include <utility>
@@ -49,6 +50,15 @@ static_assert(std::to_underlying(MouseButton::Right) == SDL_BUTTON_RIGHT);
 static_assert(std::to_underlying(MouseButton::X1) == SDL_BUTTON_X1);
 static_assert(std::to_underlying(MouseButton::X2) == SDL_BUTTON_X2);
 static_assert(kMouseButtonCount == static_cast<std::size_t>(SDL_BUTTON_X2) + 1);
+
+// The one window there can be, or null if there is none.
+SDL_Window* currentWindow() {
+    int count = 0;
+    SDL_Window** windows = SDL_GetWindows(&count);
+    SDL_Window* window = (windows != nullptr && count > 0) ? *windows : nullptr;
+    SDL_free(static_cast<void*>(windows));
+    return window;
+}
 
 // Used only by assertions, so it is unused when they are off.
 [[maybe_unused]] std::size_t openWindowCount() {
@@ -112,6 +122,13 @@ Platform::~Platform() {
 std::expected<Platform, Error> Platform::create() {
     REAL_ASSERT(SDL_WasInit(SDL_INIT_VIDEO) == 0, "only one platform can exist at a time");
 
+    // During mouse capture SDL reports the mouse's raw motion, which ignores the pointer speed and
+    // acceleration the user chose. Applying them keeps mouseDelta() in window size units, so
+    // whatever the mouse steers moves as fast with capture as without it.
+    if (!SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_SYSTEM_SCALE, "1")) {
+        REAL_LOG_WARN(Platform, "could not scale captured mouse motion: {}", SDL_GetError());
+    }
+
     // SDL's own main() is not used: on Windows SDL only offers it, and SDL_Init works without
     // it, so the engine does not include SDL_main.h.
     if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -164,6 +181,13 @@ std::vector<Event> Platform::pollEvents() {
         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
             events.emplace_back(WindowResized{{event.window.data1, event.window.data2}});
             break;
+        case SDL_EVENT_WINDOW_FOCUS_LOST:
+        case SDL_EVENT_WINDOW_DESTROYED:
+            // SDL only pauses capture while the window has no focus and resumes it when focus
+            // returns. Ending it instead means the application never finds the mouse captured
+            // again without having asked.
+            endMouseCapture();
+            break;
         case SDL_EVENT_KEY_DOWN:
         case SDL_EVENT_KEY_UP:
             applyKeyboardEvent(m_input, event.key);
@@ -184,6 +208,45 @@ std::vector<Event> Platform::pollEvents() {
         }
     }
     return events;
+}
+
+std::expected<void, Error> Platform::beginMouseCapture() {
+    REAL_ASSERT(m_ownsSdl, "beginMouseCapture on a moved-from platform");
+    if (m_input.isMouseCaptured()) {
+        return {};
+    }
+    SDL_Window* window = currentWindow();
+    REAL_ASSERT(window != nullptr, "mouse capture needs a window");
+    // SDL calls this relative mouse mode: it hides the cursor, keeps it inside the window, and
+    // reports motion even when the cursor cannot move any further.
+    if (!SDL_SetWindowRelativeMouseMode(window, true)) {
+        REAL_LOG_ERROR(Platform, "SDL_SetWindowRelativeMouseMode failed: {}", SDL_GetError());
+        return std::unexpected(Error::MouseCaptureFailed);
+    }
+    m_input.mouseCaptureChanged(true);
+    return {};
+}
+
+void Platform::endMouseCapture() {
+    REAL_ASSERT(m_ownsSdl, "endMouseCapture on a moved-from platform");
+    if (!m_input.isMouseCaptured()) {
+        return;
+    }
+    m_input.mouseCaptureChanged(false);
+    SDL_Window* window = currentWindow();
+    if (window == nullptr) {
+        // The window was destroyed, and its capture with it.
+        return;
+    }
+    // Ending relative mode puts the cursor where SDL's own record of the mouse position says,
+    // which drifts with the motion during capture. Warping first, as SDL's documentation
+    // advises, moves that record back to where capture began. The input state's position stayed
+    // there all along.
+    const glm::vec2 position = m_input.mousePosition();
+    SDL_WarpMouseInWindow(window, position.x, position.y);
+    if (!SDL_SetWindowRelativeMouseMode(window, false)) {
+        REAL_LOG_ERROR(Platform, "SDL_SetWindowRelativeMouseMode failed: {}", SDL_GetError());
+    }
 }
 
 } // namespace real::platform
