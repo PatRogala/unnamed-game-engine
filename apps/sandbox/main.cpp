@@ -7,8 +7,12 @@
 #include "real/render/renderer.hpp"
 
 #include <glm/ext/matrix_transform.hpp>
+#include <glm/geometric.hpp>
+#include <glm/gtc/quaternion.hpp>
 #include <glm/mat4x4.hpp>
+#include <glm/trigonometric.hpp>
 #include <glm/vec3.hpp>
+#include <glm/vec4.hpp>
 
 #include <array>
 #include <charconv>
@@ -25,6 +29,43 @@
 #include <variant>
 
 namespace {
+
+// One square face of a cube, as two triangles: centred on centre, spanned by the half-edges
+// across and up. across x up must point out of the cube, so that the corners run
+// counterclockwise seen from outside and the face is a front face only from there.
+std::array<real::render::Triangle, 2> cubeFace(glm::vec3 centre, glm::vec3 across, glm::vec3 up,
+                                               glm::vec4 color) {
+    const real::render::Vertex bottomLeft{.position = centre - across - up, .color = color};
+    const real::render::Vertex bottomRight{.position = centre + across - up, .color = color};
+    const real::render::Vertex topRight{.position = centre + across + up, .color = color};
+    const real::render::Vertex topLeft{.position = centre - across + up, .color = color};
+    return {{{.corners = {{bottomLeft, bottomRight, topRight}}},
+             {.corners = {{bottomLeft, topRight, topLeft}}}}};
+}
+
+// A cube one metre across, centred on its local origin, with a different colour on each face so
+// that which way it turns can be seen.
+std::array<real::render::Triangle, 12> makeCube() {
+    constexpr float kHalf = 0.5F;
+    const glm::vec3 x{kHalf, 0.0F, 0.0F};
+    const glm::vec3 y{0.0F, kHalf, 0.0F};
+    const glm::vec3 z{0.0F, 0.0F, kHalf};
+    // Each face's across x up is its outward normal: y x z = +x, z x y = -x, and so on.
+    const std::array faces{
+        cubeFace(x, y, z, {0.8F, 0.1F, 0.1F, 1.0F}),  // +X red
+        cubeFace(-x, z, y, {0.1F, 0.8F, 0.8F, 1.0F}), // -X cyan
+        cubeFace(y, z, x, {0.1F, 0.8F, 0.1F, 1.0F}),  // +Y green
+        cubeFace(-y, x, z, {0.8F, 0.1F, 0.8F, 1.0F}), // -Y magenta
+        cubeFace(z, x, y, {0.1F, 0.1F, 0.8F, 1.0F}),  // +Z blue
+        cubeFace(-z, y, x, {0.8F, 0.8F, 0.1F, 1.0F}), // -Z yellow
+    };
+    std::array<real::render::Triangle, 12> triangles{};
+    for (std::size_t face = 0; face < faces.size(); ++face) {
+        triangles.at(face * 2) = faces.at(face).at(0);
+        triangles.at((face * 2) + 1) = faces.at(face).at(1);
+    }
+    return triangles;
+}
 
 struct Options {
     // Stop after this many frames, as if the user had quit. Lets the smoke test run the whole
@@ -105,20 +146,16 @@ bool run(const Options& options) {
     }
     REAL_LOG_INFO(Application, "started");
 
-    // One triangle with a red, a green and a blue corner, listed counterclockwise so that its
-    // front faces the viewer. The colours blend across it.
-    const std::array triangles{real::render::Triangle{
-        .corners = {{{.position = {-0.5F, -0.5F, 0.0F}, .color = {1.0F, 0.0F, 0.0F, 1.0F}},
-                     {.position = {0.5F, -0.5F, 0.0F}, .color = {0.0F, 1.0F, 0.0F, 1.0F}},
-                     {.position = {0.0F, 0.5F, 0.0F}, .color = {0.0F, 0.0F, 1.0F, 1.0F}}}}}};
-    // Over a dark blue, in linear colour, that is easy to tell apart from a window nothing was
-    // presented to.
-    // Two metres in front of the default camera.
-    const std::array drawables{real::render::Drawable{
-        .triangles = triangles,
-        .transform = glm::translate(glm::mat4{1.0F}, glm::vec3{0.0F, 0.0F, -2.0F})}};
-    const real::render::FrameDesc frame{.clearColor = {0.01F, 0.02F, 0.08F, 1.0F},
-                                        .drawables = drawables};
+    // A cube at the world's origin, seen from slightly above and in front of it. A convex shape
+    // needs no depth buffer: back faces are culled, and no two front faces overlap.
+    const std::array cube = makeCube();
+    const glm::vec3 cameraPosition{0.0F, 1.5F, 4.0F};
+    const real::render::Camera camera{
+        .position = cameraPosition,
+        .orientation =
+            glm::quatLookAt(glm::normalize(-cameraPosition), glm::vec3{0.0F, 1.0F, 0.0F})};
+    // How fast the cube turns about +Y, counterclockwise seen from above.
+    const float turnRate = glm::radians(45.0F); // per second
 
     // A reason to stop ends the loop after the current frame finishes, never partway through it.
     real::FrameClock clock;
@@ -140,6 +177,14 @@ bool run(const Options& options) {
             running = false;
         }
 
+        const float angle = std::chrono::duration<float>(runTime).count() * turnRate;
+        const std::array drawables{real::render::Drawable{
+            .triangles = cube,
+            .transform = glm::rotate(glm::mat4{1.0F}, angle, glm::vec3{0.0F, 1.0F, 0.0F})}};
+        // Over a dark blue, in linear colour, that is easy to tell apart from a window nothing
+        // was presented to.
+        const real::render::FrameDesc frame{
+            .clearColor = {0.01F, 0.02F, 0.08F, 1.0F}, .camera = camera, .drawables = drawables};
         if (auto rendered = renderer->renderFrame(frame); !rendered) {
             REAL_LOG_CRITICAL(Application, "could not render a frame: {}",
                               real::render::toString(rendered.error()));

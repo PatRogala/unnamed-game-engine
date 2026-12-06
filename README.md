@@ -155,10 +155,11 @@ CI.
 `apps/sandbox` is the application the engine is developed against; each example, by contrast,
 shows one part of the engine's API. It opens a window, starts the renderer, and runs the main
 loop until the window is closed or Escape is pressed, then shuts down, logging each step under the
-`application` log category. Each frame it clears the window to dark blue, draws a triangle
-with a red, a green and a blue corner, and presents it with vsync, so the loop runs at the display's refresh rate. The renderer logs the adapter it chose, the
-swap chain, the Direct3D 12 runtime it loaded, and which validation is on under the `render`
-category. The last line before shutdown gives the number of frames, the run time, and the average
+`application` log category. Each frame it clears the window to dark blue, draws a cube with a
+different colour on each face, seen from slightly above and turning counterclockwise about its
+vertical axis, and presents it with vsync, so the loop runs at the display's refresh rate. The
+renderer logs the adapter it chose, the swap chain, the Direct3D 12 runtime it loaded, and which
+validation is on under the `render` category. The last line before shutdown gives the number of frames, the run time, and the average
 frame time:
 
 ```powershell
