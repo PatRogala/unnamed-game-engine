@@ -13,6 +13,7 @@
 
 #include <glm/ext/matrix_transform.hpp>
 #include <glm/geometric.hpp>
+#include <glm/gtc/color_space.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <glm/mat4x4.hpp>
 #include <glm/trigonometric.hpp>
@@ -96,26 +97,54 @@ std::array<ColouredMesh, 6> makeCube() {
 
 // The ground: a flat checkerboard of one-metre squares at y = 0, kGroundSize metres along each
 // side and centred on the origin, to judge distance and motion by. Seen from above only: from
-// below its triangles are back faces and are culled. One mesh holds the light squares, the other
-// the dark ones.
+// below its triangles are back faces and are culled. It is one square whose texture holds two by
+// two of the checkerboard's squares and repeats across it, so that its mip levels can be seen
+// keeping the distant squares from shimmering.
 constexpr int kGroundSize = 40;
+// The texture's width and height in pixels: half of it for each checkerboard square.
+constexpr int kGroundTextureSize = 256;
 
-std::array<ColouredMesh, 2> makeGround() {
-    std::array<ColouredMesh, 2> squares;
-    squares.at(0).baseColor = {0.35F, 0.35F, 0.35F, 1.0F};
-    squares.at(1).baseColor = {0.05F, 0.05F, 0.05F, 1.0F};
-    // across x up = +x x -z = +y, so each square faces up.
-    const glm::vec3 across{0.5F, 0.0F, 0.0F};
-    const glm::vec3 up{0.0F, 0.0F, -0.5F};
+ColouredMesh makeGround() {
+    ColouredMesh ground;
     const float halfSize = static_cast<float>(kGroundSize) / 2.0F;
-    for (int row = 0; row < kGroundSize; ++row) {
-        for (int column = 0; column < kGroundSize; ++column) {
-            const glm::vec3 centre{static_cast<float>(column) + 0.5F - halfSize, 0.0F,
-                                   static_cast<float>(row) + 0.5F - halfSize};
-            addSquare(squares.at(static_cast<std::size_t>((row + column) % 2)), centre, across, up);
+    // across x up = +x x -z = +y, so it faces up.
+    addSquare(ground, glm::vec3{0.0F}, {halfSize, 0.0F, 0.0F}, {0.0F, 0.0F, -halfSize});
+    // The texture covers two metres, so it repeats once for every two metres of the ground.
+    for (real::render::Vertex& vertex : ground.vertices) {
+        vertex.uv *= halfSize;
+    }
+    return ground;
+}
+
+// The ground's texture: the checkerboard's light and dark squares, two by two, with each mip
+// level as TextureDesc wants it. Every level down to 2x2 is still an exact checkerboard; the 1x1
+// level is the average of the two colours, taken in linear light as the GPU filters.
+std::vector<std::vector<std::byte>> makeGroundTexture() {
+    const glm::vec3 light{0.35F};
+    const glm::vec3 dark{0.05F};
+    const auto encoded = [](glm::vec3 linear) {
+        const glm::vec3 srgb = glm::round(glm::convertLinearToSRGB(linear) * 255.0F);
+        return std::array{static_cast<std::byte>(srgb.x), static_cast<std::byte>(srgb.y),
+                          static_cast<std::byte>(srgb.z), std::byte{0xff}};
+    };
+    const auto colorAt = [&light, &dark](int size, int row, int column) {
+        if (size == 1) {
+            return (light + dark) / 2.0F;
+        }
+        return (row < size / 2) == (column < size / 2) ? light : dark;
+    };
+    std::vector<std::vector<std::byte>> mips;
+    for (int size = kGroundTextureSize; size >= 1; size /= 2) {
+        std::vector<std::byte>& level = mips.emplace_back();
+        level.reserve(static_cast<std::size_t>(size) * static_cast<std::size_t>(size) * 4);
+        for (int row = 0; row < size; ++row) {
+            for (int column = 0; column < size; ++column) {
+                const auto texel = encoded(colorAt(size, row, column));
+                level.insert(level.end(), texel.begin(), texel.end());
+            }
         }
     }
-    return squares;
+    return mips;
 }
 
 // Where one of the scene's cubes stands. It turns about its vertical axis, counterclockwise seen
@@ -140,20 +169,34 @@ constexpr std::array kCubes{
     CubePlacement{.position = {-2.0F, 2.0F, -16.0F}, .yaw = 0.8F},
 };
 
-// The ground and the cubes: their meshes, the ground's two first, then the cube's six faces, and
-// the drawables that draw them, the ground first, then each cube's faces, the cubes in the order
-// of kCubes. Moving a scene keeps its drawables pointing at its meshes, which stay where the
-// vector put them. It must be destroyed before the renderer that made its meshes.
+// The ground and the cubes: their meshes, the ground's first, then the cube's six faces, the
+// ground's texture, and the drawables that draw them, the ground first, then each cube's faces,
+// the cubes in the order of kCubes. Moving a scene keeps its drawables pointing at its meshes and
+// texture, which stay where their vectors put them. It must be destroyed before the renderer that
+// made them.
 struct Scene {
     std::vector<real::render::Mesh> meshes;
+    std::vector<real::render::Texture> textures;
     std::vector<real::render::Drawable> drawables;
 };
 
-// Logs what failed and returns nothing if a mesh could not be created.
+// Logs what failed and returns nothing if a mesh or the texture could not be created.
 std::optional<Scene> createScene(real::render::Renderer& renderer) {
-    const std::array ground = makeGround();
+    const std::array ground{makeGround()};
     const std::array cube = makeCube();
     Scene scene;
+
+    const std::vector<std::vector<std::byte>> groundMips = makeGroundTexture();
+    const std::vector<std::span<const std::byte>> mipSpans(groundMips.begin(), groundMips.end());
+    auto texture = renderer.createTexture(
+        {.size = {kGroundTextureSize, kGroundTextureSize}, .mips = mipSpans});
+    if (!texture) {
+        REAL_LOG_CRITICAL(Application, "could not create the ground's texture: {}",
+                          real::render::toString(texture.error()));
+        return std::nullopt;
+    }
+    scene.textures.push_back(std::move(*texture));
+
     scene.meshes.reserve(ground.size() + cube.size());
     for (const std::span<const ColouredMesh> part :
          {std::span<const ColouredMesh>{ground}, std::span<const ColouredMesh>{cube}}) {
@@ -169,10 +212,8 @@ std::optional<Scene> createScene(real::render::Renderer& renderer) {
     }
 
     scene.drawables.reserve(ground.size() + (kCubes.size() * cube.size()));
-    for (std::size_t index = 0; index < ground.size(); ++index) {
-        scene.drawables.push_back({.mesh = &scene.meshes.at(index),
-                                   .material = {.baseColor = ground.at(index).baseColor}});
-    }
+    scene.drawables.push_back(
+        {.mesh = &scene.meshes.front(), .material = {.baseColorTexture = &scene.textures.front()}});
     for (std::size_t cubeIndex = 0; cubeIndex < kCubes.size(); ++cubeIndex) {
         for (std::size_t face = 0; face < cube.size(); ++face) {
             scene.drawables.push_back({.mesh = &scene.meshes.at(ground.size() + face),
@@ -184,7 +225,7 @@ std::optional<Scene> createScene(real::render::Renderer& renderer) {
 
 // Turns each cube's faces to where the cube stands the given number of seconds into the run.
 void placeCubes(Scene& scene, float seconds) {
-    constexpr std::size_t kGroundDrawables = 2;
+    constexpr std::size_t kGroundDrawables = 1;
     constexpr std::size_t kFaces = 6;
     for (std::size_t cubeIndex = 0; cubeIndex < kCubes.size(); ++cubeIndex) {
         const CubePlacement& placement = kCubes.at(cubeIndex);

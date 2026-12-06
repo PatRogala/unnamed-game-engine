@@ -163,6 +163,7 @@ shows one part of the engine's API. It opens a window, starts the renderer, and 
 loop until the window is closed or Escape is pressed, then shuts down, logging each step under the
 `application` log category. Each frame it clears the window to dark blue and draws a small test
 scene to judge motion and depth by: a checkered ground of one-metre squares, 40 m along each side,
+drawn with a mipmapped texture so that its distant squares do not shimmer,
 and eight one-metre cubes with a different colour on each face, spread across about 20 m at
 different distances and heights, two of them turning about their vertical axes. The camera starts
 above and behind the scene, looking down at it, and is steered as in the viewports of other

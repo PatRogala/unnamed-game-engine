@@ -25,6 +25,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -70,7 +71,7 @@ static_assert(offsetof(Vertex, uv) == 6 * sizeof(float));
 
 // The root constants of one draw, which the shaders read as their own DrawConstants
 // (src/render/shaders/mesh.hlsl). HLSL packs each column-major matrix as four 16-byte columns, as
-// glm::mat4 is stored, then the base colour in the next 16-byte row and the integer after it.
+// glm::mat4 is stored, then the base colour in the next 16-byte row and the integers after it.
 // See docs/adr/0014-camera-and-transforms-on-the-gpu.md.
 struct DrawConstants {
     glm::mat4 clipFromLocal{1.0F};
@@ -78,13 +79,15 @@ struct DrawConstants {
     glm::mat4 worldNormalFromLocal{1.0F};
     glm::vec4 baseColor{1.0F, 1.0F, 1.0F, 1.0F};
     std::uint32_t vertexBufferIndex = 0;
+    std::uint32_t baseColorTextureIndex = 0;
 };
 static_assert(std::is_trivially_copyable_v<DrawConstants>);
-static_assert(sizeof(DrawConstants) == 37 * sizeof(std::uint32_t));
+static_assert(sizeof(DrawConstants) == 38 * sizeof(std::uint32_t));
 static_assert(offsetof(DrawConstants, clipFromLocal) == 0);
 static_assert(offsetof(DrawConstants, worldNormalFromLocal) == 16 * sizeof(float));
 static_assert(offsetof(DrawConstants, baseColor) == 32 * sizeof(float));
 static_assert(offsetof(DrawConstants, vertexBufferIndex) == 36 * sizeof(float));
+static_assert(offsetof(DrawConstants, baseColorTextureIndex) == 37 * sizeof(float));
 static_assert(sizeof(DrawConstants) / sizeof(std::uint32_t) == detail::kDrawConstantCount);
 
 // The root constants of one frame, which the pixel shader reads as its own FrameConstants
@@ -101,9 +104,33 @@ static_assert(offsetof(FrameConstants, lightColor) == 4 * sizeof(float));
 static_assert(offsetof(FrameConstants, ambientColor) == 8 * sizeof(float));
 static_assert(sizeof(FrameConstants) / sizeof(std::uint32_t) == detail::kFrameConstantCount);
 
-// How many descriptors of the shader heap are kept for meshes, after the tool UI's. Each mesh
-// holds one from its creation until the GPU is done with it.
-constexpr UINT kMeshDescriptorCount = 4096;
+// How many descriptors of the shader heap are kept for meshes and textures, after the tool UI's.
+// Each mesh and texture holds one from its creation until the GPU is done with it, and the white
+// texture holds one for as long as the renderer exists.
+constexpr UINT kResourceDescriptorCount = 4096;
+
+// Base colour textures hold sRGB-encoded colour, so that sampling them decodes it to linear
+// (docs/adr/0022-meshes-materials-and-textures-on-the-gpu.md).
+constexpr DXGI_FORMAT kTextureFormat = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+constexpr std::size_t kTextureBytesPerPixel = 4;
+
+// How many levels a full mip chain has for a texture of the given size: one for each halving of
+// its larger side, rounded down, until it reaches 1, and the largest level.
+std::size_t mipCount(glm::ivec2 size) {
+    std::size_t count = 1;
+    for (int side = std::max(size.x, size.y); side > 1; side /= 2) {
+        ++count;
+    }
+    return count;
+}
+
+// The size of the given mip level of a texture whose largest level has the given size.
+glm::ivec2 mipSize(glm::ivec2 size, std::size_t level) {
+    for (std::size_t index = 0; index < level; ++index) {
+        size = glm::max(size / 2, glm::ivec2{1, 1});
+    }
+    return size;
+}
 
 } // namespace
 
@@ -119,6 +146,16 @@ struct FrameSlot {
     UINT64 fenceValue = 0;
     // Whether the slot's previous frame wrote timestamps that have not been read yet.
     bool hasTimestamps = false;
+};
+
+// What a texture holds on the GPU (docs/adr/0022-meshes-materials-and-textures-on-the-gpu.md).
+struct TextureState {
+    // The renderer that made the texture, which frees what it holds.
+    RendererState* owner = nullptr;
+    // GPU memory holding every mip level, in the shader-resource layout from creation on.
+    ComPtr<ID3D12Resource> texture;
+    // The index in the shader heap of the view the pixel shader samples it through.
+    UINT descriptor = 0;
 };
 
 // What a mesh holds on the GPU (docs/adr/0022-meshes-materials-and-textures-on-the-gpu.md).
@@ -179,7 +216,7 @@ struct RendererState {
     ComPtr<ID3D12DescriptorHeap> dsvHeap;
 
     std::array<FrameSlot, kFramesInFlight> frames;
-    // The command list records the frames and the meshes' uploads.
+    // The command list records the frames and the meshes' and textures' uploads.
     ComPtr<ID3D12GraphicsCommandList7> commandList;
     // Holds the memory of an upload's commands. Each upload waits until the GPU has finished, so
     // one is enough.
@@ -200,44 +237,53 @@ struct RendererState {
     ComPtr<ID3D12RootSignature> rootSignature;
     ComPtr<ID3D12PipelineState> meshPipeline;
     // The descriptors shaders find their resources through. The first kToolUiDescriptorCount
-    // belong to the tool UI; the kMeshDescriptorCount after those to meshes.
+    // belong to the tool UI; the kResourceDescriptorCount after those to meshes and textures.
     ComPtr<ID3D12DescriptorHeap> shaderHeap;
     UINT shaderDescriptorSize = 0;
-    // The meshes' descriptors that no mesh holds, the next one to hand out last.
-    std::vector<UINT> freeMeshDescriptors;
+    // The meshes' and textures' descriptors that none holds, the next one to hand out last.
+    std::vector<UINT> freeDescriptors;
 
-    // How many meshes this renderer made still exist. Each one points back at this state.
-    std::size_t liveMeshCount = 0;
-    // How many meshes this renderer has made, to name each one's buffer.
+    // A 1x1 white texture that a material without a texture samples, so that the shader needs no
+    // branch. Held by the renderer itself, not counted in liveResourceCount.
+    std::unique_ptr<TextureState> whiteTexture;
+
+    // How many meshes and textures this renderer made still exist. Each one points back at this
+    // state.
+    std::size_t liveResourceCount = 0;
+    // How many meshes and textures this renderer has made, to name each one's GPU memory.
     std::uint64_t meshesCreated = 0;
-    // A mesh the application has destroyed, kept until the GPU has finished every frame that may
-    // draw it: those that were submitted before the fence was told to signal fenceValue.
-    struct RetiredMesh {
-        std::unique_ptr<MeshState> mesh;
+    std::uint64_t texturesCreated = 0;
+    // A mesh's or texture's GPU memory and descriptor after the application has destroyed it, kept
+    // until the GPU has finished every frame that may draw with it: those that were submitted
+    // before the fence was told to signal fenceValue.
+    struct Retired {
+        ComPtr<ID3D12Resource> resource;
+        UINT descriptor = 0;
         UINT64 fenceValue = 0;
     };
-    std::vector<RetiredMesh> retiredMeshes;
+    std::vector<Retired> retired;
 
-    // Takes back a destroyed mesh's GPU memory and descriptor, to free once the GPU is done with
-    // them.
-    void retire(std::unique_ptr<MeshState> mesh) noexcept {
-        REAL_ASSERT(liveMeshCount > 0);
-        --liveMeshCount;
-        // Every frame that may draw it was submitted before Mesh's destructor could run.
-        retiredMeshes.push_back({.mesh = std::move(mesh), .fenceValue = lastFenceValue});
+    // Takes back a destroyed mesh's or texture's GPU memory and descriptor, to free once the GPU
+    // is done with them.
+    void retire(ComPtr<ID3D12Resource> resource, UINT descriptor) noexcept {
+        REAL_ASSERT(liveResourceCount > 0);
+        --liveResourceCount;
+        // Every frame that may draw with it was submitted before its destructor could run.
+        retired.push_back({.resource = std::move(resource),
+                           .descriptor = descriptor,
+                           .fenceValue = lastFenceValue});
     }
 
-    // Frees the retired meshes the GPU has finished with, handing their descriptors back.
-    void freeFinishedMeshes() {
+    // Frees the retired meshes and textures the GPU has finished with, handing their descriptors
+    // back.
+    void freeFinishedResources() {
         const UINT64 completed = fence->GetCompletedValue();
-        const auto finished =
-            std::ranges::partition(retiredMeshes, [completed](const RetiredMesh& retired) {
-                return retired.fenceValue > completed;
-            });
-        for (const RetiredMesh& retired : finished) {
-            freeMeshDescriptors.push_back(retired.mesh->vertexDescriptor);
+        const auto finished = std::ranges::partition(
+            retired, [completed](const Retired& entry) { return entry.fenceValue > completed; });
+        for (const Retired& entry : finished) {
+            freeDescriptors.push_back(entry.descriptor);
         }
-        retiredMeshes.erase(finished.begin(), finished.end());
+        retired.erase(finished.begin(), finished.end());
     }
 
     // Only with RendererDesc::toolUi. Declared last, so that it shuts down first, while
@@ -249,9 +295,10 @@ struct RendererState {
 // undefined behaviour. Signalling the fence after all submitted work and waiting for it ensures
 // the GPU is done.
 RendererState::~RendererState() {
-    // A mesh that outlived its renderer would hand its memory back to a renderer that is gone.
-    REAL_ASSERT(liveMeshCount == 0,
-                "every mesh must be destroyed before the renderer that made it");
+    // A mesh or texture that outlived its renderer would hand its memory back to a renderer that
+    // is gone.
+    REAL_ASSERT(liveResourceCount == 0,
+                "every mesh and texture must be destroyed before the renderer that made it");
     if (queue != nullptr && fence != nullptr) {
         ++lastFenceValue;
         if (const HRESULT result = queue->Signal(fence.Get(), lastFenceValue); FAILED(result)) {
@@ -759,7 +806,7 @@ std::expected<void, Error> createDrawingResources(detail::RendererState& state) 
     // while recording them.
     const D3D12_DESCRIPTOR_HEAP_DESC heapDesc{
         .Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-        .NumDescriptors = detail::kToolUiDescriptorCount + kMeshDescriptorCount,
+        .NumDescriptors = detail::kToolUiDescriptorCount + kResourceDescriptorCount,
         .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
         .NodeMask = 0,
     };
@@ -772,9 +819,9 @@ std::expected<void, Error> createDrawingResources(detail::RendererState& state) 
     state.shaderHeap->SetName(L"shader descriptors");
     state.shaderDescriptorSize =
         state.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    state.freeMeshDescriptors.reserve(kMeshDescriptorCount);
-    for (UINT offset = kMeshDescriptorCount; offset > 0; --offset) {
-        state.freeMeshDescriptors.push_back(detail::kToolUiDescriptorCount + offset - 1);
+    state.freeDescriptors.reserve(kResourceDescriptorCount);
+    for (UINT offset = kResourceDescriptorCount; offset > 0; --offset) {
+        state.freeDescriptors.push_back(detail::kToolUiDescriptorCount + offset - 1);
     }
     return {};
 }
@@ -978,26 +1025,26 @@ std::expected<ComPtr<ID3D12Resource>, HRESULT> createBuffer(detail::RendererStat
     return buffer;
 }
 
-// Copies the whole of source into destination on the queue, and returns once the GPU has done
-// it. Every frame submitted before is finished too.
-std::expected<void, Error> copyAndWait(detail::RendererState& state, ID3D12Resource& destination,
-                                       ID3D12Resource& source) {
+// Readies the command list to record an upload's commands, and returns it.
+std::expected<ID3D12GraphicsCommandList7*, Error> beginUpload(detail::RendererState& state) {
     // The previous upload was waited for, so the allocator is free. The command list may still
     // be executing a frame: a list can be reset as soon as it has been submitted.
     if (const HRESULT result = state.uploadAllocator->Reset(); FAILED(result)) {
         return std::unexpected(
             failure(state, "ID3D12CommandAllocator::Reset", result, Error::ResourceCreationFailed));
     }
-    ID3D12GraphicsCommandList7& list = *state.commandList.Get();
-    if (const HRESULT result = list.Reset(state.uploadAllocator.Get(), nullptr); FAILED(result)) {
+    ID3D12GraphicsCommandList7* const list = state.commandList.Get();
+    if (const HRESULT result = list->Reset(state.uploadAllocator.Get(), nullptr); FAILED(result)) {
         return std::unexpected(failure(state, "ID3D12GraphicsCommandList::Reset", result,
                                        Error::ResourceCreationFailed));
     }
-    // A buffer created in the common state is promoted to a copy destination by the copy itself,
-    // and returns to the common state once the GPU has finished the commands. From there, a frame
-    // can read it as an index buffer and a shader resource without a barrier.
-    list.CopyResource(&destination, &source);
-    if (const HRESULT result = list.Close(); FAILED(result)) {
+    return list;
+}
+
+// Submits the upload's commands recorded since beginUpload(), and returns once the GPU has
+// executed them. Every frame submitted before is finished too.
+std::expected<void, Error> finishUpload(detail::RendererState& state) {
+    if (const HRESULT result = state.commandList->Close(); FAILED(result)) {
         return std::unexpected(failure(state, "ID3D12GraphicsCommandList::Close", result,
                                        Error::ResourceCreationFailed));
     }
@@ -1019,15 +1066,38 @@ std::expected<void, Error> copyAndWait(detail::RendererState& state, ID3D12Resou
     return {};
 }
 
+// Whether a descriptor of the shader heap is free for one more mesh or texture, after freeing
+// what the GPU has finished with. Logs it if not.
+bool hasFreeDescriptor(detail::RendererState& state) {
+    state.freeFinishedResources();
+    if (state.freeDescriptors.empty()) {
+        REAL_LOG_ERROR(Render, "no descriptor left: all {} are held by meshes and textures",
+                       kResourceDescriptorCount);
+        return false;
+    }
+    return true;
+}
+
+// Takes a free descriptor; hasFreeDescriptor() must have found one.
+UINT takeDescriptor(detail::RendererState& state) {
+    REAL_ASSERT(!state.freeDescriptors.empty());
+    const UINT descriptor = state.freeDescriptors.back();
+    state.freeDescriptors.pop_back();
+    return descriptor;
+}
+
+D3D12_CPU_DESCRIPTOR_HANDLE shaderDescriptorAt(const detail::RendererState& state, UINT index) {
+    D3D12_CPU_DESCRIPTOR_HANDLE descriptor = state.shaderHeap->GetCPUDescriptorHandleForHeapStart();
+    descriptor.ptr += static_cast<SIZE_T>(index) * state.shaderDescriptorSize;
+    return descriptor;
+}
+
 // Creates a mesh's buffer in GPU memory, copies the vertices and then the indices into it through
 // an upload buffer, and creates the view the vertex shader reads the vertices through.
 std::expected<std::unique_ptr<detail::MeshState>, Error>
 uploadMesh(detail::RendererState& state, std::span<const Vertex> vertices,
            std::span<const std::uint32_t> indices) {
-    state.freeFinishedMeshes();
-    if (state.freeMeshDescriptors.empty()) {
-        REAL_LOG_ERROR(Render, "no descriptor left for a mesh: all {} are held by meshes",
-                       kMeshDescriptorCount);
+    if (!hasFreeDescriptor(state)) {
         return std::unexpected(Error::ResourceCreationFailed);
     }
 
@@ -1062,8 +1132,16 @@ uploadMesh(detail::RendererState& state, std::span<const Vertex> vertices,
     // A null written range tells Direct3D the CPU may have written all of it.
     (*upload)->Unmap(0, nullptr);
 
-    if (auto copied = copyAndWait(state, *buffer->Get(), *upload->Get()); !copied) {
-        return std::unexpected(copied.error());
+    const auto list = beginUpload(state);
+    if (!list) {
+        return std::unexpected(list.error());
+    }
+    // A buffer created in the common state is promoted to a copy destination by the copy itself,
+    // and returns to the common state once the GPU has finished the commands. From there, a frame
+    // can read it as an index buffer and a shader resource without a barrier.
+    (*list)->CopyResource(buffer->Get(), upload->Get());
+    if (auto uploaded = finishUpload(state); !uploaded) {
+        return std::unexpected(uploaded.error());
     }
 
     auto mesh = std::make_unique<detail::MeshState>();
@@ -1072,8 +1150,7 @@ uploadMesh(detail::RendererState& state, std::span<const Vertex> vertices,
     mesh->indexView = {.BufferLocation = (*buffer)->GetGPUVirtualAddress() + vertexBytes,
                        .SizeInBytes = static_cast<UINT>(indices.size_bytes()),
                        .Format = DXGI_FORMAT_R32_UINT};
-    mesh->vertexDescriptor = state.freeMeshDescriptors.back();
-    state.freeMeshDescriptors.pop_back();
+    mesh->vertexDescriptor = takeDescriptor(state);
 
     // A structured buffer view: the shader sees an array of Vertex.
     const D3D12_SHADER_RESOURCE_VIEW_DESC viewDesc{
@@ -1085,11 +1162,191 @@ uploadMesh(detail::RendererState& state, std::span<const Vertex> vertices,
                    .StructureByteStride = sizeof(Vertex),
                    .Flags = D3D12_BUFFER_SRV_FLAG_NONE},
     };
-    D3D12_CPU_DESCRIPTOR_HANDLE descriptor = state.shaderHeap->GetCPUDescriptorHandleForHeapStart();
-    descriptor.ptr += static_cast<SIZE_T>(mesh->vertexDescriptor) * state.shaderDescriptorSize;
-    state.device->CreateShaderResourceView(buffer->Get(), &viewDesc, descriptor);
+    state.device->CreateShaderResourceView(buffer->Get(), &viewDesc,
+                                           shaderDescriptorAt(state, mesh->vertexDescriptor));
     mesh->buffer = std::move(*buffer);
     return mesh;
+}
+
+// Creates a texture in GPU memory, ready to be copied into, with all of its mip levels.
+std::expected<ComPtr<ID3D12Resource>, HRESULT>
+createTextureResource(detail::RendererState& state, glm::ivec2 size, std::size_t mipLevels) {
+    // Enhanced Barriers' creation call, which takes a layout rather than a legacy state
+    // (docs/adr/0007-direct3d-12-on-windows.md).
+    ComPtr<ID3D12Device10> device10;
+    if (const HRESULT result = state.device.As(&device10); FAILED(result)) {
+        return std::unexpected(result);
+    }
+    const D3D12_HEAP_PROPERTIES heap{
+        .Type = D3D12_HEAP_TYPE_DEFAULT,
+        .CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
+        .MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN,
+        .CreationNodeMask = 0,
+        .VisibleNodeMask = 0,
+    };
+    const D3D12_RESOURCE_DESC1 desc{
+        .Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        .Alignment = 0,
+        .Width = static_cast<UINT64>(size.x),
+        .Height = static_cast<UINT>(size.y),
+        .DepthOrArraySize = 1,
+        .MipLevels = static_cast<UINT16>(mipLevels),
+        .Format = kTextureFormat,
+        .SampleDesc = {.Count = 1, .Quality = 0},
+        .Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN,
+        .Flags = D3D12_RESOURCE_FLAG_NONE,
+        .SamplerFeedbackMipRegion = {.Width = 0, .Height = 0, .Depth = 0},
+    };
+    ComPtr<ID3D12Resource> texture;
+    if (const HRESULT result = device10->CreateCommittedResource3(
+            &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_BARRIER_LAYOUT_COPY_DEST, nullptr, nullptr, 0,
+            nullptr, IID_PPV_ARGS(&texture));
+        FAILED(result)) {
+        return std::unexpected(result);
+    }
+    return texture;
+}
+
+// Records the change of a freshly copied texture's layout to the one the pixel shader samples it
+// in, where it stays. Nothing later in the upload's commands reads it; the frames that do are
+// submitted after the upload has finished.
+void recordCopiedToShaderResource(ID3D12GraphicsCommandList7& list, ID3D12Resource& texture) {
+    const D3D12_TEXTURE_BARRIER barrier{
+        .SyncBefore = D3D12_BARRIER_SYNC_COPY,
+        .SyncAfter = D3D12_BARRIER_SYNC_NONE,
+        .AccessBefore = D3D12_BARRIER_ACCESS_COPY_DEST,
+        .AccessAfter = D3D12_BARRIER_ACCESS_NO_ACCESS,
+        .LayoutBefore = D3D12_BARRIER_LAYOUT_COPY_DEST,
+        .LayoutAfter = D3D12_BARRIER_LAYOUT_SHADER_RESOURCE,
+        .pResource = &texture,
+        // 0xffffffff as the first mip level means every subresource.
+        .Subresources = {.IndexOrFirstMipLevel = 0xffffffff,
+                         .NumMipLevels = 0,
+                         .FirstArraySlice = 0,
+                         .NumArraySlices = 0,
+                         .FirstPlane = 0,
+                         .NumPlanes = 0},
+        .Flags = D3D12_TEXTURE_BARRIER_FLAG_NONE,
+    };
+    const D3D12_BARRIER_GROUP group{
+        .Type = D3D12_BARRIER_TYPE_TEXTURE,
+        .NumBarriers = 1,
+        .pTextureBarriers = &barrier,
+    };
+    list.Barrier(1, &group);
+}
+
+// Creates a texture in GPU memory, copies each mip level into it through an upload buffer, and
+// creates the view the pixel shader samples it through. The description has been checked.
+std::expected<std::unique_ptr<detail::TextureState>, Error>
+uploadTexture(detail::RendererState& state, const TextureDesc& desc) {
+    if (!hasFreeDescriptor(state)) {
+        return std::unexpected(Error::ResourceCreationFailed);
+    }
+
+    const auto mipLevels = static_cast<UINT>(desc.mips.size());
+    auto texture = createTextureResource(state, desc.size, mipLevels);
+    if (!texture) {
+        return std::unexpected(failure(state, "CreateCommittedResource3", texture.error(),
+                                       Error::ResourceCreationFailed));
+    }
+    // Copies from a buffer into a texture need each level at a 512-byte boundary and each row at
+    // a 256-byte one, so the upload buffer holds the levels as Direct3D lays them out.
+    const D3D12_RESOURCE_DESC textureDesc = (*texture)->GetDesc();
+    std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints(mipLevels);
+    std::vector<UINT> rowCounts(mipLevels);
+    std::vector<UINT64> rowSizes(mipLevels);
+    UINT64 uploadSize = 0;
+    state.device->GetCopyableFootprints(&textureDesc, 0, mipLevels, 0, footprints.data(),
+                                        rowCounts.data(), rowSizes.data(), &uploadSize);
+
+    // A buffer in an upload heap must be created readable by the GPU, and stays that way.
+    auto upload =
+        createBuffer(state, D3D12_HEAP_TYPE_UPLOAD, uploadSize, D3D12_RESOURCE_STATE_GENERIC_READ);
+    if (!upload) {
+        return std::unexpected(failure(state, "CreateCommittedResource", upload.error(),
+                                       Error::ResourceCreationFailed));
+    }
+    (*texture)->SetName(std::format(L"texture {}", state.texturesCreated).c_str());
+    (*upload)->SetName(std::format(L"texture {} upload", state.texturesCreated).c_str());
+    ++state.texturesCreated;
+
+    // An empty read range tells Direct3D the CPU will not read the buffer, only write it.
+    const D3D12_RANGE readRange{.Begin = 0, .End = 0};
+    void* mapped = nullptr;
+    if (const HRESULT result = (*upload)->Map(0, &readRange, &mapped); FAILED(result)) {
+        return std::unexpected(
+            failure(state, "ID3D12Resource::Map", result, Error::ResourceCreationFailed));
+    }
+    const std::span destination{static_cast<std::byte*>(mapped),
+                                static_cast<std::size_t>(uploadSize)};
+    for (const auto& [source, footprint, rowCount, rowBytesInUpload] :
+         std::views::zip(desc.mips, footprints, rowCounts, rowSizes)) {
+        const auto rowSize = static_cast<std::size_t>(rowBytesInUpload);
+        for (UINT row = 0; row < rowCount; ++row) {
+            const std::size_t rowStart =
+                static_cast<std::size_t>(footprint.Offset) +
+                (static_cast<std::size_t>(row) * footprint.Footprint.RowPitch);
+            const auto rowBytes = source.subspan(static_cast<std::size_t>(row) * rowSize, rowSize);
+            std::ranges::copy(rowBytes, destination.subspan(rowStart, rowSize).begin());
+        }
+    }
+    // A null written range tells Direct3D the CPU may have written all of it.
+    (*upload)->Unmap(0, nullptr);
+
+    const auto list = beginUpload(state);
+    if (!list) {
+        return std::unexpected(list.error());
+    }
+    for (UINT level = 0; level < mipLevels; ++level) {
+        const D3D12_TEXTURE_COPY_LOCATION target{
+            .pResource = texture->Get(),
+            .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+            .SubresourceIndex = level,
+        };
+        const D3D12_TEXTURE_COPY_LOCATION source{
+            .pResource = upload->Get(),
+            .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            .PlacedFootprint = footprints.at(level),
+        };
+        (*list)->CopyTextureRegion(&target, 0, 0, 0, &source, nullptr);
+    }
+    recordCopiedToShaderResource(**list, *texture->Get());
+    if (auto uploaded = finishUpload(state); !uploaded) {
+        return std::unexpected(uploaded.error());
+    }
+
+    auto created = std::make_unique<detail::TextureState>();
+    created->owner = &state;
+    created->descriptor = takeDescriptor(state);
+    const D3D12_SHADER_RESOURCE_VIEW_DESC viewDesc{
+        .Format = kTextureFormat,
+        .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+        .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        .Texture2D = {.MostDetailedMip = 0,
+                      .MipLevels = mipLevels,
+                      .PlaneSlice = 0,
+                      .ResourceMinLODClamp = 0.0F},
+    };
+    state.device->CreateShaderResourceView(texture->Get(), &viewDesc,
+                                           shaderDescriptorAt(state, created->descriptor));
+    created->texture = std::move(*texture);
+    return created;
+}
+
+// The 1x1 white texture a material without a texture samples. Fails with PipelineCreationFailed,
+// as it is part of what drawing needs.
+std::expected<void, Error> createWhiteTexture(detail::RendererState& state) {
+    constexpr std::array kWhite{std::byte{0xff}, std::byte{0xff}, std::byte{0xff}, std::byte{0xff}};
+    const std::array<std::span<const std::byte>, 1> mips{kWhite};
+    auto white = uploadTexture(state, {.size = {1, 1}, .mips = mips});
+    if (!white) {
+        REAL_LOG_ERROR(Render, "could not create the white texture: {}", toString(white.error()));
+        return std::unexpected(Error::PipelineCreationFailed);
+    }
+    (*white)->texture->SetName(L"white texture");
+    state.whiteTexture = std::move(*white);
+    return {};
 }
 
 // Records drawing the frame's drawables into the render target the view points to.
@@ -1148,10 +1405,17 @@ void recordDrawables(detail::RendererState& state, const FrameDesc& frame,
         // when the transform scales unevenly; for a rotation it is the rotation itself.
         const glm::mat3 worldNormalFromLocal =
             glm::transpose(glm::inverse(glm::mat3{drawable.transform}));
+        const detail::TextureState& texture =
+            drawable.material.baseColorTexture != nullptr
+                ? detail::textureState(*drawable.material.baseColorTexture)
+                : *state.whiteTexture;
+        REAL_ASSERT(texture.owner == &state,
+                    "a material's texture must be made by the renderer that draws it");
         const DrawConstants constants{.clipFromLocal = clipFromWorld * drawable.transform,
                                       .worldNormalFromLocal = glm::mat4{worldNormalFromLocal},
                                       .baseColor = drawable.material.baseColor,
-                                      .vertexBufferIndex = mesh.vertexDescriptor};
+                                      .vertexBufferIndex = mesh.vertexDescriptor,
+                                      .baseColorTextureIndex = texture.descriptor};
         list.SetGraphicsRoot32BitConstants(detail::kDrawConstantsParameter,
                                            detail::kDrawConstantCount, &constants, 0);
         list.IASetIndexBuffer(&mesh.indexView);
@@ -1284,7 +1548,7 @@ submitFrame(detail::RendererState& state, const FrameDesc& frame, const Readback
     // Until the GPU has finished the slot's previous frame, it may still read the slot's command
     // allocator.
     state.waitForFence(slot.fenceValue);
-    state.freeFinishedMeshes();
+    state.freeFinishedResources();
     const auto gpuTime = readGpuTime(state, slot, slotIndex);
     if (!gpuTime) {
         return std::unexpected(gpuTime.error());
@@ -1370,6 +1634,9 @@ std::expected<Renderer, Error> Renderer::create(const platform::Window& window,
     }
     if (auto drawing = createDrawingResources(*state); !drawing) {
         return std::unexpected(drawing.error());
+    }
+    if (auto white = createWhiteTexture(*state); !white) {
+        return std::unexpected(white.error());
     }
     if (desc.toolUi) {
         auto toolUi = detail::ToolUiBackend::create(
@@ -1465,8 +1732,29 @@ std::expected<Mesh, Error> Renderer::createMesh(std::span<const Vertex> vertices
                 "every index must pick one of the mesh's vertices");
     detail::RendererState& state = *m_state;
     return uploadMesh(state, vertices, indices).transform([&state](auto mesh) {
-        ++state.liveMeshCount;
+        ++state.liveResourceCount;
         return Mesh{std::move(mesh)};
+    });
+}
+
+std::expected<Texture, Error> Renderer::createTexture(const TextureDesc& desc) {
+    REAL_ASSERT(m_state != nullptr, "createTexture on a moved-from renderer");
+    REAL_ASSERT(desc.size.x >= 1 && desc.size.y >= 1 &&
+                    desc.size.x <= D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION &&
+                    desc.size.y <= D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION,
+                "a texture's width and height must each be from 1 to 16384 pixels");
+    REAL_ASSERT(desc.mips.size() == mipCount(desc.size),
+                "a texture needs its whole mip chain, down to 1x1");
+    for (const auto& [level, mip] : std::views::enumerate(desc.mips)) {
+        const glm::ivec2 size = mipSize(desc.size, static_cast<std::size_t>(level));
+        REAL_ASSERT(mip.size() == static_cast<std::size_t>(size.x) *
+                                      static_cast<std::size_t>(size.y) * kTextureBytesPerPixel,
+                    "each mip level must hold four bytes for each of its pixels");
+    }
+    detail::RendererState& state = *m_state;
+    return uploadTexture(state, desc).transform([&state](auto texture) {
+        ++state.liveResourceCount;
+        return Texture{std::move(texture)};
     });
 }
 
@@ -1488,14 +1776,43 @@ Mesh::~Mesh() {
 
 void Mesh::release() noexcept {
     if (m_state != nullptr) {
-        detail::RendererState& owner = *m_state->owner;
-        owner.retire(std::move(m_state));
+        m_state->owner->retire(std::move(m_state->buffer), m_state->vertexDescriptor);
+        m_state.reset();
     }
 }
 
 const detail::MeshState& detail::meshState(const Mesh& mesh) noexcept {
     REAL_ASSERT(mesh.m_state != nullptr, "a moved-from mesh cannot be drawn");
     return *mesh.m_state;
+}
+
+Texture::Texture(std::unique_ptr<detail::TextureState> state) noexcept
+    : m_state(std::move(state)) {}
+
+Texture::Texture(Texture&& other) noexcept = default;
+
+Texture& Texture::operator=(Texture&& other) noexcept {
+    if (this != &other) {
+        release();
+        m_state = std::move(other.m_state);
+    }
+    return *this;
+}
+
+Texture::~Texture() {
+    release();
+}
+
+void Texture::release() noexcept {
+    if (m_state != nullptr) {
+        m_state->owner->retire(std::move(m_state->texture), m_state->descriptor);
+        m_state.reset();
+    }
+}
+
+const detail::TextureState& detail::textureState(const Texture& texture) noexcept {
+    REAL_ASSERT(texture.m_state != nullptr, "a moved-from texture cannot be drawn with");
+    return *texture.m_state;
 }
 
 } // namespace real::render

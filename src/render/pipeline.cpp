@@ -40,14 +40,34 @@ std::expected<ComPtr<ID3D12RootSignature>, Error> createRootSignature(ID3D12Devi
             .ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL,
         },
     }};
+    // Every texture is sampled the same way, so one sampler fixed in the root signature is enough
+    // and needs no sampler heap. Anisotropic filtering is linear between mip levels too.
+    constexpr UINT kMaxAnisotropy = 8;
+    const D3D12_STATIC_SAMPLER_DESC sampler{
+        .Filter = D3D12_FILTER_ANISOTROPIC,
+        .AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+        .AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+        .AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+        .MipLODBias = 0.0F,
+        .MaxAnisotropy = kMaxAnisotropy,
+        // Used only by comparison filters.
+        .ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER,
+        // Used only by the border address mode.
+        .BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK,
+        .MinLOD = 0.0F,
+        .MaxLOD = D3D12_FLOAT32_MAX,
+        .ShaderRegister = 0,
+        .RegisterSpace = 0,
+        .ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL,
+    };
     // Bindless (docs/adr/0007-direct3d-12-on-windows.md): shaders find their resources in the
     // descriptor heap by index, so the root signature declares no descriptor tables.
     const D3D12_VERSIONED_ROOT_SIGNATURE_DESC desc{
         .Version = D3D_ROOT_SIGNATURE_VERSION_1_1,
         .Desc_1_1 = {.NumParameters = static_cast<UINT>(parameters.size()),
                      .pParameters = parameters.data(),
-                     .NumStaticSamplers = 0,
-                     .pStaticSamplers = nullptr,
+                     .NumStaticSamplers = 1,
+                     .pStaticSamplers = &sampler,
                      .Flags = D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED},
     };
     static_assert(kDrawConstantsParameter == 0, "the draw constants are the first parameter");

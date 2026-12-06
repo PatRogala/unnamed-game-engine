@@ -10,6 +10,7 @@
 #include <glm/vec4.hpp>
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <memory>
@@ -27,6 +28,7 @@ class Window;
 namespace real::render {
 
 class Mesh;
+class Texture;
 
 namespace detail {
 // Holds the Direct3D 12 objects. Defined in renderer.cpp, so that this header needs no Windows or
@@ -36,6 +38,10 @@ struct RendererState;
 struct MeshState;
 // The renderer reads a mesh's state through this when it draws it.
 [[nodiscard]] const MeshState& meshState(const Mesh& mesh) noexcept;
+// A texture's GPU memory and descriptor, also defined in renderer.cpp.
+struct TextureState;
+// The renderer reads a texture's state through this when it draws with it.
+[[nodiscard]] const TextureState& textureState(const Texture& texture) noexcept;
 } // namespace detail
 
 struct RendererDesc {
@@ -86,10 +92,53 @@ class Mesh {
     std::unique_ptr<detail::MeshState> m_state;
 };
 
+// The pixels of a texture to create, as Renderer::createTexture() takes them.
+struct TextureDesc {
+    // The width and height of the largest mip level, in pixels, each at least 1.
+    glm::ivec2 size{0, 0};
+    // The whole mip chain, largest first, as asset::Image holds it: each level halves the previous
+    // one's width and height, rounded down and at least 1, down to a last level of 1x1. Each level
+    // is four bytes per pixel, red, green, blue, alpha, with the colour sRGB-encoded and alpha
+    // linear, row by row from the top, with no padding between rows. Borrowed only for the call.
+    // The initializer lets a texture be described as {.size = ...} without clang warning that
+    // mips is missing; clang-tidy calls it redundant.
+    std::span<const std::span<const std::byte>> mips{}; // NOLINT(readability-redundant-member-init)
+};
+
+// An image the renderer keeps on the GPU with its mip levels, to sample while drawing (see
+// "texture" in CONTEXT.md), made by Renderer::createTexture(). Its lifetime rules are a mesh's:
+// the application owns it, may destroy it right after a frame that drew with it, and must destroy
+// it before the renderer that made it. Moving a texture, or the renderer, keeps it usable; a
+// moved-from texture can only be destroyed or assigned to.
+class Texture {
+  public:
+    Texture(Texture&& other) noexcept;
+    Texture& operator=(Texture&& other) noexcept;
+    Texture(const Texture&) = delete;
+    Texture& operator=(const Texture&) = delete;
+    ~Texture();
+
+  private:
+    friend class Renderer;
+    friend const detail::TextureState& detail::textureState(const Texture& texture) noexcept;
+
+    explicit Texture(std::unique_ptr<detail::TextureState> state) noexcept;
+    // Hands the GPU memory to the renderer that made it, to free when the GPU is done with it.
+    void release() noexcept;
+
+    // Empty once moved from.
+    std::unique_ptr<detail::TextureState> m_state;
+};
+
 // How a drawable's surface looks (see "material" in CONTEXT.md).
 struct Material {
     // Linear, not sRGB-encoded. Alpha is kept for later: every surface is drawn opaque.
     glm::vec4 baseColor{1.0F, 1.0F, 1.0F, 1.0F};
+    // Multiplies the base colour where the mesh's texture coordinates sample it, filtered between
+    // texels and mip levels, repeating outside 0 to 1. Without one, the base colour is used as it
+    // is. Borrowed only until renderFrame() or captureFrame() returns; it must have been made by
+    // the renderer that draws it.
+    const Texture* baseColorTexture = nullptr;
 };
 
 // A mesh drawn with a material where a transform places it, for one frame (see "drawable" in
@@ -178,8 +227,8 @@ struct FrameCapture {
 // renderFrame(). Destroying it waits until the GPU has finished its work.
 //
 // The renderer borrows the window it was created for: the window must be neither destroyed nor
-// moved while the renderer exists. See docs/adr/0011-presenting-to-the-window.md. Every mesh it
-// made must be destroyed before it is.
+// moved while the renderer exists. See docs/adr/0011-presenting-to-the-window.md. Every mesh and
+// texture it made must be destroyed before it is.
 //
 // In builds with assertions enabled, the Direct3D 12 debug layer is on and a validation warning or
 // error fails an assertion (docs/adr/0012-validation-warnings-fail.md). An executable that creates
@@ -231,6 +280,16 @@ class Renderer {
     //   DeviceLost              the GPU stopped accepting work, as for renderFrame()
     [[nodiscard]] std::expected<Mesh, Error> createMesh(std::span<const Vertex> vertices,
                                                         std::span<const std::uint32_t> indices);
+
+    // Copies the texture's mip levels to GPU memory and returns once the copy has finished, like
+    // createMesh(). A size below 1 or above 16384 in either direction, a mip chain that is not
+    // the whole chain TextureDesc describes, or a level whose byte count does not match its size
+    // is a programmer error.
+    //
+    //   ResourceCreationFailed  the GPU memory or a descriptor for the texture could not be had;
+    //                           it is logged
+    //   DeviceLost              the GPU stopped accepting work, as for renderFrame()
+    [[nodiscard]] std::expected<Texture, Error> createTexture(const TextureDesc& desc);
 
   private:
     explicit Renderer(std::unique_ptr<detail::RendererState> state) noexcept;
