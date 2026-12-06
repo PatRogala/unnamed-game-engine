@@ -153,6 +153,11 @@ To hand a finished back buffer to the operating system to show on the window, at
 next refresh.
 _Avoid_: Flip, swap, display
 
+**Front face**:
+The side of a triangle from which its three corners appear in counterclockwise order. Only front
+faces are drawn; a triangle seen from behind is not drawn at all.
+_Avoid_: Front side, visible side, outward side
+
 **Frame capture**:
 A copy of a back buffer's pixels, exactly as they are handed to the display, taken just before the
 frame is presented. Used to check what the renderer actually produced.

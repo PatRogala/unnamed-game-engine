@@ -6,6 +6,7 @@
 #include "real/platform/window.hpp"
 #include "real/render/renderer.hpp"
 
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <cstddef>
@@ -100,9 +101,16 @@ bool run(const Options& options) {
     }
     REAL_LOG_INFO(Application, "started");
 
-    // A dark blue, in linear colour, that is easy to tell apart from a window nothing was
+    // One triangle with a red, a green and a blue corner, listed counterclockwise so that its
+    // front faces the viewer. The colours blend across it.
+    const std::array triangles{real::render::Triangle{
+        .corners = {{{.position = {-0.5F, -0.5F, 0.0F}, .color = {1.0F, 0.0F, 0.0F, 1.0F}},
+                     {.position = {0.5F, -0.5F, 0.0F}, .color = {0.0F, 1.0F, 0.0F, 1.0F}},
+                     {.position = {0.0F, 0.5F, 0.0F}, .color = {0.0F, 0.0F, 1.0F, 1.0F}}}}}};
+    // Over a dark blue, in linear colour, that is easy to tell apart from a window nothing was
     // presented to.
-    const real::render::FrameDesc frame{.clearColor = {0.01F, 0.02F, 0.08F, 1.0F}};
+    const real::render::FrameDesc frame{.clearColor = {0.01F, 0.02F, 0.08F, 1.0F},
+                                        .triangles = triangles};
 
     // A reason to stop ends the loop after the current frame finishes, never partway through it.
     real::FrameClock clock;

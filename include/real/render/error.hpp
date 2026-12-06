@@ -13,6 +13,7 @@ enum class Error : std::uint8_t {
     NoSuitableAdapter,
     DeviceCreationFailed,
     SwapChainCreationFailed,
+    PipelineCreationFailed,
     DeviceLost,
     FrameFailed,
 };

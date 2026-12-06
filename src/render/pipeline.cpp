@@ -1,0 +1,124 @@
+#include "pipeline.hpp"
+
+#include "real/assert.hpp"
+#include "real/log.hpp"
+
+#include <directx/d3dx12_core.h>
+
+#include <limits>
+#include <span>
+#include <string_view>
+
+#include "shaders/kTrianglePixelShader.h"
+#include "shaders/kTriangleVertexShader.h"
+
+namespace real::render::detail {
+
+namespace {
+
+D3D12_SHADER_BYTECODE bytecode(std::span<const unsigned char> shader) {
+    return {.pShaderBytecode = shader.data(), .BytecodeLength = shader.size_bytes()};
+}
+
+} // namespace
+
+std::expected<ComPtr<ID3D12RootSignature>, Error> createRootSignature(ID3D12Device& device) {
+    const D3D12_ROOT_PARAMETER1 drawConstants{
+        .ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+        .Constants = {.ShaderRegister = 0,
+                      .RegisterSpace = 0,
+                      .Num32BitValues = kDrawConstantCount},
+        .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL,
+    };
+    // Bindless (docs/adr/0007-direct3d-12-on-windows.md): shaders find their resources in the
+    // descriptor heap by index, so the root signature declares no descriptor tables.
+    const D3D12_VERSIONED_ROOT_SIGNATURE_DESC desc{
+        .Version = D3D_ROOT_SIGNATURE_VERSION_1_1,
+        .Desc_1_1 = {.NumParameters = 1,
+                     .pParameters = &drawConstants,
+                     .NumStaticSamplers = 0,
+                     .pStaticSamplers = nullptr,
+                     .Flags = D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED},
+    };
+    static_assert(kDrawConstantsParameter == 0, "the draw constants are the first parameter");
+
+    ComPtr<ID3DBlob> serialized;
+    ComPtr<ID3DBlob> errors;
+    if (const HRESULT result = D3D12SerializeVersionedRootSignature(&desc, &serialized, &errors);
+        FAILED(result)) {
+        // The description above is all there is to serialize, so this is a bug in it.
+        const std::string_view message =
+            errors != nullptr
+                ? std::string_view{static_cast<const char*>(errors->GetBufferPointer()),
+                                   errors->GetBufferSize()}
+                : std::string_view{};
+        REAL_LOG_CRITICAL(Render, "could not serialize the root signature: {} {}", describe(result),
+                          message);
+        REAL_UNREACHABLE();
+    }
+
+    ComPtr<ID3D12RootSignature> rootSignature;
+    if (const HRESULT result =
+            device.CreateRootSignature(0, serialized->GetBufferPointer(),
+                                       serialized->GetBufferSize(), IID_PPV_ARGS(&rootSignature));
+        FAILED(result)) {
+        REAL_LOG_ERROR(Render, "CreateRootSignature failed: {}", describe(result));
+        return std::unexpected(Error::PipelineCreationFailed);
+    }
+    rootSignature->SetName(L"bindless root signature");
+    return rootSignature;
+}
+
+std::expected<ComPtr<ID3D12PipelineState>, Error>
+createTrianglePipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
+                       DXGI_FORMAT renderTargetFormat) {
+    // Direct3D's default treats clockwise corners as the front face; the engine's convention is
+    // counterclockwise, like glTF (docs/math-conventions.md).
+    CD3DX12_RASTERIZER_DESC rasterizer{D3D12_DEFAULT};
+    rasterizer.CullMode = D3D12_CULL_MODE_BACK;
+    rasterizer.FrontCounterClockwise = TRUE;
+
+    CD3DX12_DEPTH_STENCIL_DESC depthStencil{D3D12_DEFAULT};
+    depthStencil.DepthEnable = FALSE;
+
+    const D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{
+        .pRootSignature = &rootSignature,
+        .VS = bytecode(kTriangleVertexShader),
+        .PS = bytecode(kTrianglePixelShader),
+        .DS = {.pShaderBytecode = nullptr, .BytecodeLength = 0},
+        .HS = {.pShaderBytecode = nullptr, .BytecodeLength = 0},
+        .GS = {.pShaderBytecode = nullptr, .BytecodeLength = 0},
+        .StreamOutput = {.pSODeclaration = nullptr,
+                         .NumEntries = 0,
+                         .pBufferStrides = nullptr,
+                         .NumStrides = 0,
+                         .RasterizedStream = 0},
+        // Opaque: each pixel shader result replaces what is in the render target.
+        .BlendState = CD3DX12_BLEND_DESC{D3D12_DEFAULT},
+        .SampleMask = std::numeric_limits<UINT>::max(),
+        .RasterizerState = rasterizer,
+        .DepthStencilState = depthStencil,
+        // No input layout: the vertex shader reads its vertices from a buffer itself.
+        .InputLayout = {.pInputElementDescs = nullptr, .NumElements = 0},
+        .IBStripCutValue = D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED,
+        .PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
+        .NumRenderTargets = 1,
+        .RTVFormats = {renderTargetFormat},
+        .DSVFormat = DXGI_FORMAT_UNKNOWN,
+        .SampleDesc = {.Count = 1, .Quality = 0},
+        .NodeMask = 0,
+        .CachedPSO = {.pCachedBlob = nullptr, .CachedBlobSizeInBytes = 0},
+        .Flags = D3D12_PIPELINE_STATE_FLAG_NONE,
+    };
+
+    ComPtr<ID3D12PipelineState> pipeline;
+    if (const HRESULT result = device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pipeline));
+        FAILED(result)) {
+        REAL_LOG_ERROR(Render, "CreateGraphicsPipelineState failed: {}", describe(result));
+        return std::unexpected(Error::PipelineCreationFailed);
+    }
+    pipeline->SetName(L"triangle pipeline");
+    return pipeline;
+}
+
+} // namespace real::render::detail

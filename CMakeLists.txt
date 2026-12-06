@@ -34,6 +34,7 @@ include(CompilerSetup)
 include(CompilerWarnings)
 include(CodeQuality)
 include(AgilitySdk)
+include(Shaders)
 
 add_subdirectory(src)
 

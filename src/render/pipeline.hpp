@@ -1,0 +1,38 @@
+#ifndef REAL_RENDER_PIPELINE_HPP
+#define REAL_RENDER_PIPELINE_HPP
+
+#include "real/render/error.hpp"
+
+#include <expected>
+
+#include "d3d12.hpp"
+
+// The root signature and pipeline states the renderer draws with. See
+// docs/adr/0013-drawing-the-first-triangle.md.
+
+namespace real::render::detail {
+
+// The root parameter holding the draw constants: 32-bit values the shaders read as
+// ConstantBuffer<DrawConstants> at register b0. It is the root signature's only parameter.
+inline constexpr UINT kDrawConstantsParameter = 0;
+
+// How many 32-bit values the draw constants hold: the vertex buffer's index in the descriptor
+// heap.
+inline constexpr UINT kDrawConstantCount = 1;
+
+// The one root signature every pipeline uses. It lets shaders index the CBV/SRV/UAV descriptor
+// heap directly (ResourceDescriptorHeap[]) and passes them the draw constants. Fails with
+// PipelineCreationFailed.
+[[nodiscard]] std::expected<ComPtr<ID3D12RootSignature>, Error>
+createRootSignature(ID3D12Device& device);
+
+// The pipeline that draws FrameDesc's triangles into a render target of the given format: no
+// input layout, no depth, counterclockwise front faces, back faces culled. Fails with
+// PipelineCreationFailed.
+[[nodiscard]] std::expected<ComPtr<ID3D12PipelineState>, Error>
+createTrianglePipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
+                       DXGI_FORMAT renderTargetFormat);
+
+} // namespace real::render::detail
+
+#endif // REAL_RENDER_PIPELINE_HPP
