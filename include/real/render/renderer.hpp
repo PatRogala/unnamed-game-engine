@@ -90,6 +90,11 @@ struct FrameDesc {
     // colours are sRGB-encoded, as ImGui makes them. Not const, because drawing it updates the
     // textures it points to.
     ImDrawData* ui = nullptr;
+    // With vsync (see CONTEXT.md), presenting waits for the display, which paces the main loop to
+    // its refresh rate. Without it, frames run as fast as the GPU and CPU allow and the display
+    // shows the newest one at each refresh, without tearing. It may change on any frame
+    // (docs/adr/0020-turning-vsync-off.md).
+    bool vsync = true;
 };
 
 // What the renderer measured during one renderFrame() or captureFrame() call.

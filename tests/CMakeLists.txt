@@ -121,4 +121,12 @@ if(TARGET real_sandbox)
     set_tests_properties(sandbox.gpu_validation
         PROPERTIES
             LABELS gpu)
+
+    # The same without vsync, so that presenting without waiting for the display is run end to
+    # end (docs/adr/0020-turning-vsync-off.md).
+    add_test(NAME sandbox.no_vsync
+        COMMAND real_sandbox --max-frames 10 --no-vsync)
+    set_tests_properties(sandbox.no_vsync
+        PROPERTIES
+            LABELS gpu)
 endif()

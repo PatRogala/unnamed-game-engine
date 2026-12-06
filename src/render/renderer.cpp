@@ -656,7 +656,7 @@ std::expected<void, Error> createSwapChain(detail::RendererState& state) {
         REAL_LOG_ERROR(Render, "could not create the depth buffer: {}", describe(depth.error()));
         return std::unexpected(Error::SwapChainCreationFailed);
     }
-    REAL_LOG_INFO(Render, "swap chain: {}x{} pixels, {} buffers, vsync on", state.swapChainSize.x,
+    REAL_LOG_INFO(Render, "swap chain: {}x{} pixels, {} buffers", state.swapChainSize.x,
                   state.swapChainSize.y, kBackBufferCount);
     return {};
 }
@@ -1153,9 +1153,12 @@ submitFrame(detail::RendererState& state, const FrameDesc& frame, const Readback
     state.queue->ExecuteCommandLists(static_cast<UINT>(lists.size()), lists.data());
 
     // With a sync interval of 1, Present waits for the display's next refresh once the swap
-    // chain's queue of frames is full, which paces the main loop.
+    // chain's queue of frames is full, which paces the main loop. With 0 it does not wait, and
+    // without DXGI_PRESENT_ALLOW_TEARING the display still shows only whole frames
+    // (docs/adr/0020-turning-vsync-off.md).
+    const UINT syncInterval = frame.vsync ? 1 : 0;
     const auto presentStart = std::chrono::steady_clock::now();
-    const HRESULT presented = state.swapChain->Present(1, 0);
+    const HRESULT presented = state.swapChain->Present(syncInterval, 0);
     state.waitTime += std::chrono::steady_clock::now() - presentStart;
     state.debugLayer.logDxgiMessages();
     if (FAILED(presented)) {

@@ -166,6 +166,37 @@ TEST_CASE("A frame capture shows the frame it was asked for, not an earlier one"
     CHECK(everyPixelIs(*capture, expectedBytes(requested)));
 }
 
+TEST_CASE("Frames presented with vsync off look the same as with it on", "[render][gpu]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "vsync test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const glm::vec4 clearColor{0.0F, 0.0F, 1.0F, 1.0F};
+    const std::array triangles{counterclockwiseTriangle({1.0F, 0.0F, 0.0F, 1.0F})};
+    const std::array drawables{
+        real::render::Drawable{.triangles = triangles, .transform = translation(kTriangleOffset)}};
+    const real::render::FrameDesc withVsync{
+        .clearColor = clearColor, .camera = rightAngleCamera(), .drawables = drawables};
+    real::render::FrameDesc withoutVsync = withVsync;
+    withoutVsync.vsync = false;
+
+    // Switching on any frame is allowed: enough frames without vsync to cycle every back buffer,
+    // then one with it, then a capture without it.
+    for (int frame = 0; frame < 5; ++frame) {
+        REQUIRE(renderer->renderFrame(withoutVsync).has_value());
+    }
+    const auto captureWith = renderer->captureFrame(withVsync);
+    const auto captureWithout = renderer->captureFrame(withoutVsync);
+
+    REQUIRE(captureWith.has_value());
+    REQUIRE(captureWithout.has_value());
+    CHECK(captureWithout->pixelSize == captureWith->pixelSize);
+    CHECK(captureWithout->pixels == captureWith->pixels);
+}
+
 TEST_CASE("Each frame's GPU time is reported once the GPU has finished it", "[render][gpu]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());

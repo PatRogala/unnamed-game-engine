@@ -196,8 +196,9 @@ std::string timeLine(std::string_view label, const std::optional<real::TimeSumma
 
 // The stats overlay (see CONTEXT.md): fixed in the window's top-right corner, without a title,
 // and letting every click through to the scene. Shows "--" for what has not been measured yet.
+// With vsync off it says so, since the numbers are then no longer limited by the display.
 // Call it between the tool UI's beginFrame() and endFrame().
-void showStatsOverlay(const std::optional<real::FrameSummary>& summary) {
+void showStatsOverlay(const std::optional<real::FrameSummary>& summary, bool vsync) {
     const ImGuiViewport& viewport = *ImGui::GetMainViewport();
     // Half a line from the corner, so that the margin grows with the display scale like the text.
     const float margin = ImGui::GetFontSize() / 2.0F;
@@ -222,6 +223,29 @@ void showStatsOverlay(const std::optional<real::FrameSummary>& summary) {
         ImGui::TextUnformatted(cpuLine.c_str());
         const std::string gpuLine = timeLine("GPU", summary ? summary->gpuTime : std::nullopt);
         ImGui::TextUnformatted(gpuLine.c_str());
+        if (!vsync) {
+            ImGui::TextUnformatted("vsync off");
+        }
+    }
+    ImGui::End();
+}
+
+// The Rendering panel: how frames are presented. Turning vsync on or off applies from this frame
+// on and is logged (docs/adr/0020-turning-vsync-off.md). Call it between the tool UI's
+// beginFrame() and endFrame().
+void showRenderingPanel(bool& vsync) {
+    const ImGuiViewport& viewport = *ImGui::GetMainViewport();
+    const float margin = ImGui::GetFontSize() / 2.0F;
+    // In the bottom-left corner, out of the way of the camera panel above it.
+    ImGui::SetNextWindowPos(
+        {viewport.WorkPos.x + margin, viewport.WorkPos.y + viewport.WorkSize.y - margin},
+        ImGuiCond_FirstUseEver, {0.0F, 1.0F});
+    if (!ImGui::Begin("Rendering", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::End();
+        return;
+    }
+    if (ImGui::Checkbox("Vsync", &vsync)) {
+        REAL_LOG_INFO(Application, "vsync {}", vsync ? "on" : "off");
     }
     ImGui::End();
 }
@@ -312,6 +336,9 @@ struct Options {
     // Has the GPU validate shader resource accesses too; much slower. Needs a build with
     // assertions enabled.
     bool gpuValidation = false;
+    // Presents without waiting for the display from the first frame on, so that frames run as
+    // fast as they can. The Rendering panel can turn vsync back on.
+    bool vsync = true;
 };
 
 std::optional<std::uint64_t> parseFrameCount(std::string_view text) {
@@ -336,10 +363,14 @@ std::optional<Options> parseOptions(std::span<char* const> args) {
             options.gpuValidation = true;
             continue;
         }
+        if (arg == "--no-vsync") {
+            options.vsync = false;
+            continue;
+        }
         if (arg != "--max-frames") {
             REAL_LOG_CRITICAL(Application,
                               "unknown argument '{}'; usage: real_sandbox "
-                              "[--max-frames <count>] [--gpu-validation]",
+                              "[--max-frames <count>] [--gpu-validation] [--no-vsync]",
                               arg);
             return std::nullopt;
         }
@@ -407,6 +438,10 @@ bool run(const Options& options) {
         .orientation = glm::quatLookAt(glm::normalize(cameraTarget - cameraPosition),
                                        glm::vec3{0.0F, 1.0F, 0.0F})};
     real::editor::FlyCamera flyCamera{startingView};
+    bool vsync = options.vsync;
+    if (!vsync) {
+        REAL_LOG_INFO(Application, "vsync off");
+    }
 
     // A reason to stop ends the loop after the current frame finishes, never partway through it.
     real::FrameClock clock;
@@ -443,7 +478,8 @@ bool run(const Options& options) {
         // Panels dock to the window's edges; the scene stays visible in the middle.
         ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
         showCameraPanel(flyCamera, startingView);
-        showStatsOverlay(stats.latest());
+        showRenderingPanel(vsync);
+        showStatsOverlay(stats.latest(), vsync);
 
         const float seconds = std::chrono::duration<float>(runTime).count();
         for (std::size_t index = 0; index < kCubes.size(); ++index) {
@@ -457,7 +493,8 @@ bool run(const Options& options) {
         const real::render::FrameDesc frame{.clearColor = {0.01F, 0.02F, 0.08F, 1.0F},
                                             .camera = flyCamera.camera(),
                                             .drawables = drawables,
-                                            .ui = ui->endFrame()};
+                                            .ui = ui->endFrame(),
+                                            .vsync = vsync};
         const auto report = renderer->renderFrame(frame);
         if (!report) {
             REAL_LOG_CRITICAL(Application, "could not render a frame: {}",
