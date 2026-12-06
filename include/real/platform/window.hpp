@@ -12,6 +12,12 @@ struct SDL_Window;
 
 namespace real::platform {
 
+namespace detail {
+// Gives the engine's own subsystems that talk to SDL what they need from a window. Defined in
+// src/platform/sdl_access.hpp; not part of the public API.
+struct SdlAccess;
+} // namespace detail
+
 struct WindowDesc {
     std::string title;
     glm::ivec2 windowSize{1280, 720};
@@ -32,6 +38,7 @@ class Window {
 
   private:
     friend class Platform;
+    friend struct detail::SdlAccess;
 
     struct Deleter {
         void operator()(SDL_Window* window) const noexcept;

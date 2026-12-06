@@ -13,10 +13,11 @@ add_executable(real_engine_tests
     platform_tests.cpp
     render_adapter_tests.cpp
     render_camera_tests.cpp
+    tool_ui_tests.cpp
     version_tests.cpp)
 
 # SDL3::SDL3 is listed here because real::engine links it PRIVATE (see src/CMakeLists.txt). Only
-# the platform tests use it, to choose SDL's offscreen video driver and to inject events.
+# the platform and tool UI tests use it, to choose SDL's offscreen video driver and to inject events.
 target_link_libraries(real_engine_tests
     PRIVATE
         real::engine

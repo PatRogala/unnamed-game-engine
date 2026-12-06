@@ -5,6 +5,7 @@
 #include "real/platform/platform.hpp"
 #include "real/platform/window.hpp"
 #include "real/render/renderer.hpp"
+#include "real/tool_ui/context.hpp"
 
 #include <glm/ext/matrix_transform.hpp>
 #include <glm/geometric.hpp>
@@ -27,6 +28,8 @@
 #include <string_view>
 #include <system_error>
 #include <variant>
+
+#include <imgui.h>
 
 namespace {
 
@@ -121,7 +124,8 @@ std::optional<Options> parseOptions(std::span<char* const> args) {
 }
 
 // Startup and the main loop. Returns false if startup failed. Everything created here is
-// destroyed in reverse order when it returns: the renderer, the window, then the platform.
+// destroyed in reverse order when it returns: the renderer, the tool UI, the window, then the
+// platform.
 bool run(const Options& options) {
     auto platform = real::platform::Platform::create();
     if (!platform) {
@@ -137,8 +141,15 @@ bool run(const Options& options) {
         return false;
     }
 
-    auto renderer =
-        real::render::Renderer::create(*window, {.gpuBasedValidation = options.gpuValidation});
+    auto ui = real::tool_ui::Context::create(*platform, *window);
+    if (!ui) {
+        REAL_LOG_CRITICAL(Application, "could not start the tool UI: {}",
+                          real::tool_ui::toString(ui.error()));
+        return false;
+    }
+
+    auto renderer = real::render::Renderer::create(
+        *window, {.gpuBasedValidation = options.gpuValidation, .toolUi = true});
     if (!renderer) {
         REAL_LOG_CRITICAL(Application, "could not start the renderer: {}",
                           real::render::toString(renderer.error()));
@@ -177,14 +188,21 @@ bool run(const Options& options) {
             running = false;
         }
 
+        ui->beginFrame();
+        // Panels dock to the window's edges; the scene stays visible in the middle.
+        ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
+        ImGui::ShowDemoWindow();
+
         const float angle = std::chrono::duration<float>(runTime).count() * turnRate;
         const std::array drawables{real::render::Drawable{
             .triangles = cube,
             .transform = glm::rotate(glm::mat4{1.0F}, angle, glm::vec3{0.0F, 1.0F, 0.0F})}};
         // Over a dark blue, in linear colour, that is easy to tell apart from a window nothing
         // was presented to.
-        const real::render::FrameDesc frame{
-            .clearColor = {0.01F, 0.02F, 0.08F, 1.0F}, .camera = camera, .drawables = drawables};
+        const real::render::FrameDesc frame{.clearColor = {0.01F, 0.02F, 0.08F, 1.0F},
+                                            .camera = camera,
+                                            .drawables = drawables,
+                                            .ui = ui->endFrame()};
         if (auto rendered = renderer->renderFrame(frame); !rendered) {
             REAL_LOG_CRITICAL(Application, "could not render a frame: {}",
                               real::render::toString(rendered.error()));

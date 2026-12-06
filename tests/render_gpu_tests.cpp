@@ -1,6 +1,7 @@
 #include "real/platform/platform.hpp"
 #include "real/platform/window.hpp"
 #include "real/render/renderer.hpp"
+#include "real/tool_ui/context.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <glm/common.hpp>
@@ -17,6 +18,8 @@
 #include <numbers>
 #include <utility>
 #include <vector>
+
+#include <imgui.h>
 
 // These tests present to a real window on the desktop and need a GPU that meets the engine's
 // baseline (docs/adr/0010-graphics-device-initialization.md), so they carry the gpu label that CI
@@ -50,6 +53,19 @@ glm::ivec4 pixelAt(const real::render::FrameCapture& capture, glm::vec2 ndc) {
     // NDC y points up the window; the capture's rows run from the top down.
     const glm::vec2 fraction{(ndc.x + 1.0F) / 2.0F, (1.0F - ndc.y) / 2.0F};
     const glm::ivec2 pixel{glm::vec2{capture.pixelSize} * fraction};
+    const std::size_t offset =
+        ((static_cast<std::size_t>(pixel.y) * static_cast<std::size_t>(capture.pixelSize.x)) +
+         static_cast<std::size_t>(pixel.x)) *
+        4;
+    return glm::ivec4{capture.pixels.at(offset), capture.pixels.at(offset + 1),
+                      capture.pixels.at(offset + 2), capture.pixels.at(offset + 3)};
+}
+
+// The bytes of the pixel at a position given in window size units, from the window's top left.
+glm::ivec4 pixelAtWindowPosition(const real::render::FrameCapture& capture,
+                                 const real::platform::Window& window, glm::vec2 position) {
+    const glm::vec2 pixelsPerUnit = glm::vec2{capture.pixelSize} / glm::vec2{window.windowSize()};
+    const glm::ivec2 pixel{position * pixelsPerUnit};
     const std::size_t offset =
         ((static_cast<std::size_t>(pixel.y) * static_cast<std::size_t>(capture.pixelSize.x)) +
          static_cast<std::size_t>(pixel.x)) *
@@ -312,4 +328,46 @@ TEST_CASE("Geometry behind the camera is not drawn", "[render][gpu]") {
 
     REQUIRE(capture.has_value());
     CHECK(everyPixelIs(*capture, expectedBytes(clearColor)));
+}
+
+TEST_CASE("The tool UI is drawn over the scene with its sRGB colours as they are",
+          "[render][gpu][tool_ui]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "tool UI test"});
+    REQUIRE(window.has_value());
+    auto ui = real::tool_ui::Context::create(*platform, *window);
+    REQUIRE(ui.has_value());
+    auto renderer = real::render::Renderer::create(*window, {.toolUi = true});
+    REQUIRE(renderer.has_value());
+
+    // A borderless ImGui window, 100 window size units square at the window's top left, filled
+    // with one colour.
+    const auto describeUi = [&ui] {
+        ui->beginFrame();
+        ImGui::SetNextWindowPos({0.0F, 0.0F});
+        ImGui::SetNextWindowSize({100.0F, 100.0F});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0F);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0F);
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4{0.2F, 0.4F, 0.6F, 1.0F});
+        ImGui::Begin("filled", nullptr, ImGuiWindowFlags_NoDecoration);
+        ImGui::End();
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar(2);
+        return ui->endFrame();
+    };
+    // ImGui may hold a new window back for its first frame while it lays it out.
+    REQUIRE(renderer->renderFrame({.ui = describeUi()}).has_value());
+
+    const glm::vec4 clearColor{0.0F, 0.0F, 1.0F, 1.0F};
+    const auto withUi = renderer->captureFrame({.clearColor = clearColor, .ui = describeUi()});
+    const auto withoutUi = renderer->captureFrame({.clearColor = clearColor});
+
+    REQUIRE(withUi.has_value());
+    REQUIRE(withoutUi.has_value());
+    const glm::vec2 inside{50.0F, 50.0F};
+    // ImGui turns 0.2, 0.4 and 0.6 into bytes itself, as 51, 102 and 153. Encoding them to sRGB
+    // a second time would make them brighter.
+    CHECK(closeTo(pixelAtWindowPosition(*withUi, *window, inside), {51, 102, 153, 255}));
+    CHECK(closeTo(pixelAtWindowPosition(*withoutUi, *window, inside), expectedBytes(clearColor)));
 }

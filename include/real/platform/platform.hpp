@@ -7,7 +7,11 @@
 #include "real/platform/window.hpp"
 
 #include <expected>
+#include <functional>
 #include <vector>
+
+// Declared, not included, for the same reason as SDL_Window in window.hpp.
+union SDL_Event;
 
 namespace real::platform {
 
@@ -45,9 +49,13 @@ class Platform {
     }
 
   private:
+    friend struct detail::SdlAccess;
+
     Platform() noexcept;
 
     InputState m_input;
+    // Sees every event pollEvents() collects; set through detail::SdlAccess.
+    std::function<void(const SDL_Event&)> m_eventObserver;
     bool m_ownsSdl = false;
 };
 

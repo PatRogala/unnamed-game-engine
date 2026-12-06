@@ -157,7 +157,9 @@ shows one part of the engine's API. It opens a window, starts the renderer, and 
 loop until the window is closed or Escape is pressed, then shuts down, logging each step under the
 `application` log category. Each frame it clears the window to dark blue, draws a cube with a
 different colour on each face, seen from slightly above and turning counterclockwise about its
-vertical axis, and presents it with vsync, so the loop runs at the display's refresh rate. The
+vertical axis, and presents it with vsync, so the loop runs at the display's refresh rate. Over
+the scene it shows the tool UI: Dear ImGui's demo window, which can be moved, resized and docked
+to the window's edges ([ADR-0015](docs/adr/0015-dear-imgui-for-the-tool-ui.md)). The
 renderer logs the adapter it chose, the swap chain, the Direct3D 12 runtime it loaded, and which
 validation is on under the `render` category. The last line before shutdown gives the number of frames, the run time, and the average
 frame time:
