@@ -197,6 +197,29 @@ A frame the CPU has finished recording that the GPU may still be executing. The 
 in flight limits how far the CPU can run ahead of the GPU.
 _Avoid_: Buffered frame, queued frame
 
+### Tools
+
+**Tool UI**:
+The windows and controls the engine shows to the people building with it, to inspect and change
+what is running. It is never part of what a player of the game sees.
+_Avoid_: Debug UI, editor UI, GUI, HUD (which is in-game UI)
+
+**Panel**:
+One window of the tool UI, with its own title, showing one area of the engine, such as the camera
+or frame statistics.
+_Avoid_: Window (kept for the operating-system window), widget, view
+
+**Fly camera**:
+A way of steering the camera through world space while the right mouse button is held: the mouse
+turns it, keys move it along its own axes. The camera never rolls, and it cannot look past
+straight up or straight down.
+_Avoid_: Free camera, noclip, FPS camera
+
+**Mouse capture**:
+While it lasts, the cursor is hidden and held still, and the mouse reports only how far it moved.
+When it ends, the cursor reappears where it was when capture began.
+_Avoid_: Mouse lock, relative mode, grab
+
 ### Logging
 
 **Log category**:

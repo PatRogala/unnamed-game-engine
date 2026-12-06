@@ -13,7 +13,6 @@ Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all o
 
 Infer the repo from `git remote -v`; `gh` does this automatically when run inside a clone.
 
-> **Setup status:** this repo has no git remote yet. Until a GitHub remote is added, `gh` cannot infer the repo, so skills must stop and ask the developer rather than create issues anywhere else.
 
 ## Pull requests as a triage surface
 
