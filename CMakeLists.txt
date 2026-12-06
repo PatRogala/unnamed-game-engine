@@ -33,6 +33,7 @@ list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 include(CompilerSetup)
 include(CompilerWarnings)
 include(CodeQuality)
+include(AgilitySdk)
 
 add_subdirectory(src)
 

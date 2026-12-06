@@ -41,6 +41,13 @@ Engine dependencies:
   [ADR-0008](docs/adr/0008-sdl3-for-windowing-and-input.md) and
   [ADR-0009](docs/adr/0009-platform-api-shape.md)). It is linked as `SDL3.dll`, which vcpkg copies
   next to each executable after it is built.
+- [DirectX-Headers](https://github.com/microsoft/DirectX-Headers) and the
+  [DirectX 12 Agility SDK](https://devblogs.microsoft.com/directx/directx12agility/): the current
+  Direct3D 12 headers and runtime, used only inside the `render` subsystem (see
+  [ADR-0007](docs/adr/0007-direct3d-12-on-windows.md) and
+  [ADR-0010](docs/adr/0010-graphics-device-initialization.md)). An executable that creates a
+  renderer calls `real_use_agility_sdk(<target>)` in CMake, which copies the runtime's DLLs into a
+  `D3D12/` folder next to it.
 
 Test-only dependencies (Catch2) live in the manifest's `tests` feature, which is installed only
 when `REAL_BUILD_TESTS` is `ON`.
@@ -141,9 +148,10 @@ CI.
 ## Running the sandbox
 
 `apps/sandbox` is the application the engine is developed against; each example, by contrast,
-shows one part of the engine's API. It opens a window and runs the main loop until the window is
-closed or Escape is pressed, then shuts down, logging each step under the `application` log
-category. The last line before shutdown gives the number of frames, the run time, and the average
+shows one part of the engine's API. It opens a window, starts the renderer, and runs the main
+loop until the window is closed or Escape is pressed, then shuts down, logging each step under the
+`application` log category. The renderer logs the adapter it chose, the Direct3D 12 runtime it
+loaded, and which validation is on under the `render` category. The last line before shutdown gives the number of frames, the run time, and the average
 frame time:
 
 ```powershell
@@ -152,6 +160,12 @@ frame time:
 
 `--max-frames <count>` stops it after that many frames, as if it had been closed. The
 `sandbox.lifecycle` test uses it to run the whole lifecycle on SDL's offscreen video driver.
+Because the sandbox creates a renderer, that test needs a DirectX 12 Ultimate GPU; it has the
+CTest label `gpu`, so `ctest --label-exclude gpu` runs everything else on a machine without one.
+
+`--gpu-validation` turns on Direct3D 12's GPU-based validation, which also checks what shaders
+access, at a large cost in speed. It has an effect only in builds with assertions enabled, where
+the debug layer is on; there, any validation error is logged and then fails an assertion.
 
 ## Layout
 
@@ -160,7 +174,7 @@ frame time:
 | `include/`  | Public engine headers, under `include/real/`.         |
 | `src/`      | Engine implementation (`real_engine` static library). |
 | `tests/`    | Catch2 unit tests.                                    |
-| `cmake/`    | CMake helper modules (e.g. warning policy).           |
+| `cmake/`    | CMake helper modules (e.g. warnings, Agility SDK).    |
 | `assets/`   | Runtime assets.                                       |
 | `examples/` | Sample applications using the engine.                 |
 | `apps/`     | The application the engine is developed against.      |
@@ -222,3 +236,6 @@ Both jobs run on the `windows-2025-vs2026` runner (Visual Studio 18, MSVC 19.52)
 LLVM is older than 22, so the jobs install the tools themselves: clang-format from PyPI, and the
 full LLVM 22 toolchain from Chocolatey for the clang-tidy job, which compiles with that
 standalone clang-cl. When the runner image ships LLVM 22, these installs can go.
+
+The clang-tidy job also runs the tests, except those labelled `gpu`: the runner has no GPU, only
+Microsoft's software adapter, which does not meet the renderer's baseline.

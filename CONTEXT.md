@@ -116,6 +116,12 @@ The owner of all GPU work for one window: it turns each frame the engine describ
 image on that window. There is one per window.
 _Avoid_: Graphics device, RHI, backend, render system
 
+**Adapter**:
+A GPU the renderer can run on, as the operating system lists it. The renderer uses the first
+high-performance hardware adapter that supports everything the engine requires, and fails if
+none does.
+_Avoid_: GPU (when the listed device is meant), video card, physical device
+
 **Window size**:
 A window's size as the operating system lays it out, in logical units that DPI scaling
 enlarges. Used for layout and mouse coordinates, never for rendering.
