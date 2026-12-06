@@ -80,11 +80,13 @@ endforeach()
 # which needs no display. A failed startup or a failed assertion during shutdown, such as a window
 # outliving the platform or a Direct3D 12 validation error, gives a non-zero exit code. The
 # sandbox creates a renderer, so this test needs a DirectX 12 Ultimate GPU
-# (docs/adr/0010-graphics-device-initialization.md).
+# (docs/adr/0010-graphics-device-initialization.md). The gpu label lets CI, whose runners have
+# none, leave it out; locally it still fails when no suitable GPU is found.
 if(TARGET real_sandbox)
     add_test(NAME sandbox.lifecycle
         COMMAND real_sandbox --max-frames 3)
     set_tests_properties(sandbox.lifecycle
         PROPERTIES
-            ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen")
+            ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen"
+            LABELS gpu)
 endif()

@@ -160,7 +160,8 @@ frame time:
 
 `--max-frames <count>` stops it after that many frames, as if it had been closed. The
 `sandbox.lifecycle` test uses it to run the whole lifecycle on SDL's offscreen video driver.
-Because the sandbox creates a renderer, that test needs a DirectX 12 Ultimate GPU.
+Because the sandbox creates a renderer, that test needs a DirectX 12 Ultimate GPU; it has the
+CTest label `gpu`, so `ctest --label-exclude gpu` runs everything else on a machine without one.
 
 `--gpu-validation` turns on Direct3D 12's GPU-based validation, which also checks what shaders
 access, at a large cost in speed. It has an effect only in builds with assertions enabled, where
@@ -235,3 +236,6 @@ Both jobs run on the `windows-2025-vs2026` runner (Visual Studio 18, MSVC 19.52)
 LLVM is older than 22, so the jobs install the tools themselves: clang-format from PyPI, and the
 full LLVM 22 toolchain from Chocolatey for the clang-tidy job, which compiles with that
 standalone clang-cl. When the runner image ships LLVM 22, these installs can go.
+
+The clang-tidy job also runs the tests, except those labelled `gpu`: the runner has no GPU, only
+Microsoft's software adapter, which does not meet the renderer's baseline.

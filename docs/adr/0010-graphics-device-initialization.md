@@ -52,6 +52,7 @@ is awkward to change once applications depend on it.
 ## Consequences
 
 - Running anything that creates a renderer, including the `sandbox.lifecycle` test, needs a
-  DirectX 12 Ultimate GPU. Nothing runs the tests on a machine without one yet.
+  DirectX 12 Ultimate GPU. Such tests carry the CTest label `gpu`, which CI's GPU-less runners
+  exclude; locally they still fail when no suitable GPU is found.
 - DRED is enabled before device creation, but reading its report on device removal is added by
   the change that first records commands, when there is something to report.

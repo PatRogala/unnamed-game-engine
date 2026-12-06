@@ -92,7 +92,9 @@ jobs:
           . .github/scripts/Enter-VsDevShell.ps1
           cmake --build --preset clang-cl-tidy
 
+      # The runner has no GPU, so tests labelled gpu, which need a DirectX 12 Ultimate GPU,
+      # are left out.
       - name: Test
         run: |
           . .github/scripts/Enter-VsDevShell.ps1
-          ctest --preset clang-cl-tidy
+          ctest --preset clang-cl-tidy --label-exclude gpu
