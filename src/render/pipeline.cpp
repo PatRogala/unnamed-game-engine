@@ -9,8 +9,8 @@
 #include <span>
 #include <string_view>
 
-#include "shaders/kTrianglePixelShader.h"
-#include "shaders/kTriangleVertexShader.h"
+#include "shaders/kMeshPixelShader.h"
+#include "shaders/kMeshVertexShader.h"
 
 namespace real::render::detail {
 
@@ -70,8 +70,8 @@ std::expected<ComPtr<ID3D12RootSignature>, Error> createRootSignature(ID3D12Devi
 }
 
 std::expected<ComPtr<ID3D12PipelineState>, Error>
-createTrianglePipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
-                       DXGI_FORMAT renderTargetFormat, DXGI_FORMAT depthFormat) {
+createMeshPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
+                   DXGI_FORMAT renderTargetFormat, DXGI_FORMAT depthFormat) {
     // Direct3D's default treats clockwise corners as the front face; the engine's convention is
     // counterclockwise, like glTF (docs/math-conventions.md).
     CD3DX12_RASTERIZER_DESC rasterizer{D3D12_DEFAULT};
@@ -85,8 +85,8 @@ createTrianglePipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
 
     const D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{
         .pRootSignature = &rootSignature,
-        .VS = bytecode(kTriangleVertexShader),
-        .PS = bytecode(kTrianglePixelShader),
+        .VS = bytecode(kMeshVertexShader),
+        .PS = bytecode(kMeshPixelShader),
         .DS = {.pShaderBytecode = nullptr, .BytecodeLength = 0},
         .HS = {.pShaderBytecode = nullptr, .BytecodeLength = 0},
         .GS = {.pShaderBytecode = nullptr, .BytecodeLength = 0},
@@ -119,7 +119,7 @@ createTrianglePipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
         REAL_LOG_ERROR(Render, "CreateGraphicsPipelineState failed: {}", describe(result));
         return std::unexpected(Error::PipelineCreationFailed);
     }
-    pipeline->SetName(L"triangle pipeline");
+    pipeline->SetName(L"mesh pipeline");
     return pipeline;
 }
 

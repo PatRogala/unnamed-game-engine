@@ -96,15 +96,15 @@ target_compile_definitions(real_engine
         REAL_VERSION_STRING="${PROJECT_VERSION}")
 
 real_compile_shader(real_engine
-    SOURCE render/shaders/triangle.hlsl
+    SOURCE render/shaders/mesh.hlsl
     ENTRY vertexMain
     PROFILE vs_6_6
-    NAME kTriangleVertexShader)
+    NAME kMeshVertexShader)
 
 real_compile_shader(real_engine
-    SOURCE render/shaders/triangle.hlsl
+    SOURCE render/shaders/mesh.hlsl
     ENTRY pixelMain
     PROFILE ps_6_6
-    NAME kTrianglePixelShader)
+    NAME kMeshPixelShader)
 
 real_set_warnings(real_engine)

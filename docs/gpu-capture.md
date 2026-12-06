@@ -56,22 +56,25 @@ The sandbox's frame, with the actions in bold:
 | 3    | **`Reset`**                                | Starts recording into the command list with this frame slot's allocator.                      |
 | 4    | `Barrier`                                  | Moves the back buffer from `LAYOUT_COMMON` (as presenting left it) to `LAYOUT_RENDER_TARGET`. |
 | 5    | **`ClearRenderTargetView`**                | Fills the back buffer with the clear colour, (0.01, 0.02, 0.08, 1) in linear colour.          |
-| 6–13 | `SetDescriptorHeaps`                       | Makes the `shader descriptors` heap the one `ResourceDescriptorHeap[]` reads in shaders.      |
+| 6    | **`ClearDepthStencilView`**                | Fills the `depth buffer` with 0, the depth of points infinitely far away (reversed-Z).        |
+|      | `SetDescriptorHeaps`                       | Makes the `shader descriptors` heap the one `ResourceDescriptorHeap[]` reads in shaders.      |
 |      | `SetGraphicsRootSignature`                 | Binds the `bindless root signature`.                                                          |
-|      | `SetPipelineState`                         | Binds the `triangle pipeline`.                                                                |
-|      | `SetGraphicsRoot32BitConstant`             | Writes the index of this frame slot's vertex buffer descriptor into the root constants.       |
+|      | `SetPipelineState`                         | Binds the `mesh pipeline`.                                                                    |
 |      | `RSSetViewports`, `RSSetScissorRects`      | Map clip space to the whole back buffer, here 1280×720 pixels.                                |
-|      | `OMSetRenderTargets`                       | Draws into the current back buffer.                                                           |
-|      | `IASetPrimitiveTopology`                   | Every three vertices form one triangle (`TRIANGLELIST`).                                      |
-| 14   | **`DrawInstanced(3, 1)`**                  | **The draw call**: three vertices, one instance.                                              |
-| 15   | `Barrier`                                  | Moves the back buffer back to `LAYOUT_COMMON` so it can be presented.                         |
-| 16   | **`Close`**                                | Ends recording; the list is submitted to the `direct queue` with `ExecuteCommandLists`.       |
-| 17   | **`Present`**                              | Hands the back buffer to the operating system to show.                                        |
+|      | `OMSetRenderTargets`                       | Draws into the current back buffer, with the depth buffer.                                    |
+|      | `IASetPrimitiveTopology`                   | Every three indices form one triangle (`TRIANGLELIST`).                                       |
+|      | `SetGraphicsRoot32BitConstants`            | Writes the drawable's `clipFromLocal`, its base colour, and its mesh's descriptor index.      |
+|      | `IASetIndexBuffer`                         | Binds the mesh's indices, which follow its vertices in the mesh's buffer.                     |
+|      | **`DrawIndexedInstanced(n, 1, 0, 0, 0)`**  | **A draw call**: the mesh's n indices, one instance. One per drawable, each after its own `SetGraphicsRoot32BitConstants` and `IASetIndexBuffer`. |
+|      | `Barrier`                                  | Moves the back buffer back to `LAYOUT_COMMON` so it can be presented.                         |
+|      | **`Close`**                                | Ends recording; the list is submitted to the `direct queue` with `ExecuteCommandLists`.       |
+|      | **`Present`**                              | Hands the back buffer to the operating system to show.                                        |
 
-The exact EIDs depend on the capture; the order does not.
+The exact EIDs depend on the capture and the number of drawables; the order does not. The tool UI
+is drawn after the drawables, through ImGui's own root signature and pipeline.
 
 The **Timeline** at the top marks, for the resource selected (the back buffer, by default), each
-event that uses it: the barriers, the clear and the draw that writes to it.
+event that uses it: the barriers, the clear and the draws that write to it.
 
 The barriers are Enhanced Barriers ([ADR-0007](adr/0007-direct3d-12-on-windows.md)): select one
 and the **API Inspector** shows its sync, access and layout before and after.
@@ -81,22 +84,27 @@ buffers) is not in this list; RenderDoc records it separately so it can recreate
 
 ## Pipeline State: how the draw is set up
 
-Select `DrawInstanced` in the Event Browser and open **Pipeline State**. It shows the state the
+Select a `DrawIndexedInstanced` in the Event Browser and open **Pipeline State**. It shows the state the
 draw ran with, stage by stage:
 
 - **IA (input assembler)**: no input layout and no vertex buffers. That is intended: vertices are
-  *pulled* by the vertex shader rather than fed to it (ADR-0013). Only the topology is set.
-- **VS (vertex shader)**: `vertexMain` from `src/render/shaders/triangle.hlsl`. The root signature
-  has one parameter, a block of 32-bit root constants, whose first value is the descriptor index
-  the shader reads its vertex buffer through. The root signature has the flag
+  *pulled* by the vertex shader rather than fed to it (ADR-0013). The topology and the index
+  buffer are set: the mesh's buffer, from where its vertices end, in `R32_UINT`. The input
+  assembler reads the indices and hands each one to the vertex shader as `SV_VertexID`
+  ([ADR-0022](adr/0022-meshes-materials-and-textures-on-the-gpu.md)).
+- **VS (vertex shader)**: `vertexMain` from `src/render/shaders/mesh.hlsl`. The root signature
+  has one parameter, a block of 32-bit root constants: the drawable's `clipFromLocal` matrix, its
+  material's base colour, and the descriptor index the shader reads its mesh's vertices through. The root signature has the flag
   `CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED` and no descriptor tables, which is what makes
   `ResourceDescriptorHeap[index]` legal. Because no buffer is bound through a table, RenderDoc
   lists none under the stage's resources; the buffer is found through the heap instead.
 - **RS (rasterizer)**: `FillMode SOLID`, `CullMode BACK`, `FrontCounterClockwise TRUE`. This is
   the engine's front-face convention (see *Front face* in `CONTEXT.md`): a triangle whose corners
   appear clockwise on screen is culled.
-- **PS (pixel shader)**: `pixelMain`, which returns the interpolated colour unchanged.
-- **OM (output merger)**: one render target, blending off, no depth buffer. The back buffer itself
+- **PS (pixel shader)**: `pixelMain`, which returns the material's base colour from the root
+  constants.
+- **OM (output merger)**: one render target, blending off, and the `depth buffer` (`D32_FLOAT`),
+  tested with `GREATER` for reversed-Z ([ADR-0017](adr/0017-depth-buffer-with-reversed-z.md)). The back buffer itself
   is `R8G8B8A8_UNORM`, because a flip-model swap chain cannot be created with an sRGB format, but
   its render target view is `R8G8B8A8_UNORM_SRGB`. The view is what encodes the shader's linear
   colour as sRGB when it is written.
@@ -109,28 +117,30 @@ Empty Items** list what is hidden.
 The **Resource Inspector** lists the objects the frame uses, under the names the renderer gives
 them with `SetName`: `direct queue`, `frame fence`, `frame command list`, the frame slot's command
 allocator, the back buffer the frame drew into (for example `back buffer 2`), `back buffer views`,
-`shader descriptors`, `bindless root signature`, `triangle pipeline`, and `frame 0 vertices` and
-`frame 1 vertices`, one upload buffer per frame slot. Objects the frame does not touch, such as
-the other back buffers, are left out of the capture.
+`depth buffer`, `shader descriptors`, `bindless root signature`, `mesh pipeline`, and the buffers
+of the meshes the frame draws, `mesh 0`, `mesh 1` and so on, in the order they were created. Each
+mesh's `mesh N upload` buffer is gone by the time a frame is drawn: it was released once
+`createMesh` had copied it. Objects the frame does not touch, such as the other back buffers, are
+left out of the capture.
 
 Some objects belong to RenderDoc itself, such as `FontTex`, `m_MeshletBuf` and
 `m_ReadbackBuffer`. They are part of its overlay and replay and not the engine's.
 
-To see the vertices, open `frame 0 vertices` (or `frame 1`, depending on the slot the captured
-frame used) as a buffer and give it the format `float3 position; float4 color;`. Each vertex is 28
-bytes, packed tightly, matching `real::render::Vertex` and the HLSL `Vertex`; the first three are
-the triangle's red, green and blue corners. The buffer holds room for more vertices than are drawn;
-only the first three are read.
+To see a mesh's vertices, open its buffer, such as `mesh 2`, and give it the format
+`float3 position; float3 normal; float2 uv;`. Each vertex is 32 bytes, packed tightly, matching
+`real::render::Vertex` and the HLSL `Vertex`. The indices follow the last vertex, four bytes each;
+the draw's `IASetIndexBuffer` says where they start.
 
 ## Mesh Viewer and Texture Viewer: checking the result
 
-- **Mesh Viewer**, with the draw selected, shows **VS Output**: the three clip-space positions
-  `SV_Position` (−0.5, −0.5), (0.5, −0.5) and (0, 0.5), and their colours, as the vertex shader
-  produced them. The **VS Out** preview tab draws them. **VS Input** has only the vertex number and
-  index and no columns, and its preview is empty: with no input layout, the vertex shader receives
-  no attributes, only `SV_VertexID`, and reads everything else from the buffer itself.
+- **Mesh Viewer**, with a draw selected, shows **VS Output**: each index's clip-space position
+  `SV_Position`, as the vertex shader produced it. The **VS Out** preview tab draws them. **VS
+  Input** has only the vertex number and index and no columns, and its preview is empty: with no
+  input layout, the vertex shader receives no attributes, only `SV_VertexID`, and reads everything
+  else from the mesh's buffer itself.
 - **Texture Viewer** shows the back buffer after the selected event. Selecting
-  `ClearRenderTargetView` then `DrawInstanced` shows the frame before and after the triangle. Its
+  `ClearRenderTargetView` then a `DrawIndexedInstanced` shows the frame before and after that
+  drawable. Its
   status line reads `R8G8B8A8_UNORM Viewed as sRGB`: RenderDoc decodes the stored bytes as sRGB, so
   the values it shows are linear, like the shader's output. Right-click a pixel to pick it, and
   **Debug** in the Pixel Context panel steps through `pixelMain` for that pixel, in HLSL.

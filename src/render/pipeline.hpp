@@ -8,7 +8,8 @@
 #include "d3d12.hpp"
 
 // The root signature and pipeline states the renderer draws with. See
-// docs/adr/0013-drawing-the-first-triangle.md.
+// docs/adr/0013-drawing-the-first-triangle.md and
+// docs/adr/0022-meshes-materials-and-textures-on-the-gpu.md.
 
 namespace real::render::detail {
 
@@ -16,9 +17,9 @@ namespace real::render::detail {
 // ConstantBuffer<DrawConstants> at register b0. It is the root signature's only parameter.
 inline constexpr UINT kDrawConstantsParameter = 0;
 
-// How many 32-bit values the draw constants hold: the drawable's clipFromLocal matrix (16), the
-// vertex buffer's index in the descriptor heap, and the drawable's first vertex in it.
-inline constexpr UINT kDrawConstantCount = 18;
+// How many 32-bit values the draw constants hold: the drawable's clipFromLocal matrix (16), its
+// material's base colour (4), and the index of its mesh's vertex buffer in the descriptor heap.
+inline constexpr UINT kDrawConstantCount = 21;
 // Direct3D 12 allows a root signature 64 32-bit values in all.
 static_assert(kDrawConstantCount <= 64);
 
@@ -33,8 +34,8 @@ createRootSignature(ID3D12Device& device);
 // reversed-Z depth test that keeps the nearer, greater depth (docs/math-conventions.md). Fails
 // with PipelineCreationFailed.
 [[nodiscard]] std::expected<ComPtr<ID3D12PipelineState>, Error>
-createTrianglePipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
-                       DXGI_FORMAT renderTargetFormat, DXGI_FORMAT depthFormat);
+createMeshPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
+                   DXGI_FORMAT renderTargetFormat, DXGI_FORMAT depthFormat);
 
 } // namespace real::render::detail
 

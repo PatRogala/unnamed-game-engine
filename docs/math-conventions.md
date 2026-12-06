@@ -142,9 +142,10 @@ The graphics API is Direct3D 12 with HLSL shaders
   `tests/render_gpu_tests.cpp`, where a clockwise triangle draws nothing
   ([ADR-0013](adr/0013-drawing-the-first-triangle.md)).
 - **Vertex layout.** `real::render::Vertex` reaches the vertex shader as a structured buffer,
-  which packs it tightly: 28 bytes, a `float3` position in the drawable's local space and a
-  `float4` colour, with no padding. `static_assert`s in `src/render/renderer.cpp` pin the C++
-  side to the HLSL struct in `src/render/shaders/triangle.hlsl`.
+  which packs it tightly: 32 bytes, a `float3` position and a `float3` normal in the mesh's local
+  space, then a `float2` texture coordinate, with no padding. `static_assert`s in
+  `src/render/renderer.cpp` pin the C++ side to the HLSL struct in `src/render/shaders/mesh.hlsl`
+  ([ADR-0022](adr/0022-meshes-materials-and-textures-on-the-gpu.md)).
 - **Matrices in shader constants.** The vertex shader gets each drawable's `clipFromLocal`
   matrix, computed on the CPU as `clipFromView * viewFromWorld * transform`, in root constants
   that HLSL reads as a `ConstantBuffer<DrawConstants>` and so packs by constant-buffer rules, in
@@ -153,7 +154,8 @@ The graphics API is Direct3D 12 with HLSL shaders
   column vectors on the right, as in C++: `mul(clipFromLocal, float4(position, 1))`. The
   `column_major` keyword is DXC's default, written out because the renderer relies on it.
   Constant-buffer packing never lets a value straddle a 16-byte row, so `DrawConstants` keeps its
-  matrix first and its two integers after it, at bytes 64 and 68, with no padding;
+  matrix first, the base colour's `float4` in the next row at byte 64, and the integer after it
+  at byte 80, with no padding;
   `static_assert`s in `src/render/renderer.cpp` pin that. The GPU test "A drawable
   appears where its transform and the camera put it" fails if the matrix arrives transposed. See
   [ADR-0014](adr/0014-camera-and-transforms-on-the-gpu.md).

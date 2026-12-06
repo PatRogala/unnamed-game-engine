@@ -238,7 +238,7 @@ assertion. The `sandbox.gpu_validation` test runs the sandbox with it on.
 it.
 
 The `real_render_gpu_tests` executable holds the tests that create a renderer, such as checking a
-frame capture's pixels against the clear colour or a triangle's colour. Like the sandbox tests, they need a real window
+frame capture's pixels against the clear colour or a mesh's base colour. Like the sandbox tests, they need a real window
 and a suitable GPU and have the `gpu` label.
 
 ## Inspecting the GPU
