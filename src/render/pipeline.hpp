@@ -14,17 +14,24 @@
 namespace real::render::detail {
 
 // The root parameter holding the draw constants: 32-bit values the shaders read as
-// ConstantBuffer<DrawConstants> at register b0. It is the root signature's only parameter.
+// ConstantBuffer<DrawConstants> at register b0, set for each draw.
 inline constexpr UINT kDrawConstantsParameter = 0;
+// The root parameter holding the frame constants: 32-bit values the pixel shader reads as
+// ConstantBuffer<FrameConstants> at register b1, set once per frame.
+inline constexpr UINT kFrameConstantsParameter = 1;
 
-// How many 32-bit values the draw constants hold: the drawable's clipFromLocal matrix (16), its
-// material's base colour (4), and the index of its mesh's vertex buffer in the descriptor heap.
-inline constexpr UINT kDrawConstantCount = 21;
+// How many 32-bit values the draw constants hold: the drawable's clipFromLocal matrix (16), the
+// matrix that turns its normals to world space (16), its material's base colour (4), and the index
+// of its mesh's vertex buffer in the descriptor heap.
+inline constexpr UINT kDrawConstantCount = 37;
+// How many 32-bit values the frame constants hold: the way towards the light, the light's colour
+// and the ambient colour, each padded to four.
+inline constexpr UINT kFrameConstantCount = 12;
 // Direct3D 12 allows a root signature 64 32-bit values in all.
-static_assert(kDrawConstantCount <= 64);
+static_assert(kDrawConstantCount + kFrameConstantCount <= 64);
 
 // The one root signature every pipeline uses. It lets shaders index the CBV/SRV/UAV descriptor
-// heap directly (ResourceDescriptorHeap[]) and passes them the draw constants. Fails with
+// heap directly (ResourceDescriptorHeap[]) and passes them the draw and frame constants. Fails with
 // PipelineCreationFailed.
 [[nodiscard]] std::expected<ComPtr<ID3D12RootSignature>, Error>
 createRootSignature(ID3D12Device& device);

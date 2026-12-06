@@ -7,8 +7,13 @@
 #include "real/render/camera.hpp"
 
 #include <glm/common.hpp>
+#include <glm/geometric.hpp>
+#include <glm/mat3x3.hpp>
 #include <glm/mat4x4.hpp>
+#include <glm/matrix.hpp>
 #include <glm/vec2.hpp>
+#include <glm/vec3.hpp>
+#include <glm/vec4.hpp>
 
 #include <algorithm>
 #include <array>
@@ -64,20 +69,37 @@ static_assert(offsetof(Vertex, normal) == 3 * sizeof(float));
 static_assert(offsetof(Vertex, uv) == 6 * sizeof(float));
 
 // The root constants of one draw, which the shaders read as their own DrawConstants
-// (src/render/shaders/mesh.hlsl). HLSL packs the column-major matrix as four 16-byte columns, as
+// (src/render/shaders/mesh.hlsl). HLSL packs each column-major matrix as four 16-byte columns, as
 // glm::mat4 is stored, then the base colour in the next 16-byte row and the integer after it.
 // See docs/adr/0014-camera-and-transforms-on-the-gpu.md.
 struct DrawConstants {
     glm::mat4 clipFromLocal{1.0F};
+    // Only its upper 3x3 is used (docs/adr/0025-one-directional-light-with-lambert-shading.md).
+    glm::mat4 worldNormalFromLocal{1.0F};
     glm::vec4 baseColor{1.0F, 1.0F, 1.0F, 1.0F};
     std::uint32_t vertexBufferIndex = 0;
 };
 static_assert(std::is_trivially_copyable_v<DrawConstants>);
-static_assert(sizeof(DrawConstants) == 21 * sizeof(std::uint32_t));
+static_assert(sizeof(DrawConstants) == 37 * sizeof(std::uint32_t));
 static_assert(offsetof(DrawConstants, clipFromLocal) == 0);
-static_assert(offsetof(DrawConstants, baseColor) == 16 * sizeof(float));
-static_assert(offsetof(DrawConstants, vertexBufferIndex) == 20 * sizeof(float));
+static_assert(offsetof(DrawConstants, worldNormalFromLocal) == 16 * sizeof(float));
+static_assert(offsetof(DrawConstants, baseColor) == 32 * sizeof(float));
+static_assert(offsetof(DrawConstants, vertexBufferIndex) == 36 * sizeof(float));
 static_assert(sizeof(DrawConstants) / sizeof(std::uint32_t) == detail::kDrawConstantCount);
+
+// The root constants of one frame, which the pixel shader reads as its own FrameConstants
+// (src/render/shaders/mesh.hlsl): three 16-byte rows, each a direction or a colour whose w is
+// unused.
+struct FrameConstants {
+    glm::vec4 towardsLight{0.0F, 1.0F, 0.0F, 0.0F};
+    glm::vec4 lightColor{0.0F, 0.0F, 0.0F, 0.0F};
+    glm::vec4 ambientColor{0.0F, 0.0F, 0.0F, 0.0F};
+};
+static_assert(std::is_trivially_copyable_v<FrameConstants>);
+static_assert(offsetof(FrameConstants, towardsLight) == 0);
+static_assert(offsetof(FrameConstants, lightColor) == 4 * sizeof(float));
+static_assert(offsetof(FrameConstants, ambientColor) == 8 * sizeof(float));
+static_assert(sizeof(FrameConstants) / sizeof(std::uint32_t) == detail::kFrameConstantCount);
 
 // How many descriptors of the shader heap are kept for meshes, after the tool UI's. Each mesh
 // holds one from its creation until the GPU is done with it.
@@ -1105,6 +1127,16 @@ void recordDrawables(detail::RendererState& state, const FrameDesc& frame,
         static_cast<float>(state.swapChainSize.x) / static_cast<float>(state.swapChainSize.y);
     const glm::mat4 clipFromWorld =
         clipFromView(frame.camera, aspectRatio) * viewFromWorld(frame.camera);
+
+    REAL_ASSERT(glm::dot(frame.light.direction, frame.light.direction) > 0.0F,
+                "the light's direction must not be zero");
+    const FrameConstants frameConstants{.towardsLight =
+                                            glm::vec4{-glm::normalize(frame.light.direction), 0.0F},
+                                        .lightColor = glm::vec4{frame.light.color, 0.0F},
+                                        .ambientColor = glm::vec4{frame.ambientColor, 0.0F}};
+    list.SetGraphicsRoot32BitConstants(detail::kFrameConstantsParameter,
+                                       detail::kFrameConstantCount, &frameConstants, 0);
+
     for (const Drawable& drawable : frame.drawables) {
         if (drawable.mesh == nullptr) {
             continue;
@@ -1112,7 +1144,12 @@ void recordDrawables(detail::RendererState& state, const FrameDesc& frame,
         const detail::MeshState& mesh = detail::meshState(*drawable.mesh);
         REAL_ASSERT(mesh.owner == &state,
                     "a drawable's mesh must be made by the renderer that draws it");
+        // The inverse transpose turns normals so that they stay perpendicular to their surfaces
+        // when the transform scales unevenly; for a rotation it is the rotation itself.
+        const glm::mat3 worldNormalFromLocal =
+            glm::transpose(glm::inverse(glm::mat3{drawable.transform}));
         const DrawConstants constants{.clipFromLocal = clipFromWorld * drawable.transform,
+                                      .worldNormalFromLocal = glm::mat4{worldNormalFromLocal},
                                       .baseColor = drawable.material.baseColor,
                                       .vertexBufferIndex = mesh.vertexDescriptor};
         list.SetGraphicsRoot32BitConstants(detail::kDrawConstantsParameter,

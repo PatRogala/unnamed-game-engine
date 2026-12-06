@@ -206,7 +206,7 @@ panel; over a panel the wheel scrolls the panel instead of dollying. While the c
 cursor is hovered or clicked and WASD never reaches a text field. Escape is ignored while the
 camera is being steered and while a text field has the keyboard; there it only leaves the field. The frame is presented with vsync, so the loop runs at the display's refresh
 rate, unless vsync is turned off. Over
-the scene it shows the tool UI: the Camera and Rendering panels, which can be moved, resized and
+the scene it shows the tool UI: the Camera, Rendering and Lighting panels, which can be moved, resized and
 docked to the window's edges ([ADR-0015](docs/adr/0015-dear-imgui-for-the-tool-ui.md)).
 The Camera panel shows the camera's position in metres, its yaw, pitch and vertical field of view
 in degrees, the fly speed and mouse sensitivity, and the pivot distance, all following the camera
@@ -219,7 +219,10 @@ time and GPU time, each averaged over the last half second with the longest fram
 `--` until they have been measured, and "vsync off" while vsync is off. Clicks pass through it to
 the scene. The Rendering panel's *Vsync* checkbox turns vsync on or off while the sandbox runs;
 without it, frames run as fast as they can and the stats overlay shows how fast that is. The image
-does not tear ([ADR-0020](docs/adr/0020-turning-vsync-off.md)). The
+does not tear ([ADR-0020](docs/adr/0020-turning-vsync-off.md)). The Lighting panel sets the
+scene's directional light, as the yaw and pitch in degrees of the way it travels, its colour and
+its strength, and the ambient colour that lights the sides it does not reach; *Reset lighting*
+goes back to the defaults ([ADR-0025](docs/adr/0025-one-directional-light-with-lambert-shading.md)). The
 renderer logs the adapter it chose, the swap chain, the Direct3D 12 runtime it loaded, and which
 validation is on under the `render` category. The last line before shutdown gives the number of frames, the run time, and the average
 frame time:

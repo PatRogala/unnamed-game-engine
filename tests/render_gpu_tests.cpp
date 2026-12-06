@@ -6,6 +6,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <glm/common.hpp>
 #include <glm/ext/matrix_transform.hpp>
+#include <glm/geometric.hpp>
 #include <glm/gtc/color_space.hpp>
 #include <glm/mat4x4.hpp>
 #include <glm/vec2.hpp>
@@ -14,6 +15,7 @@
 
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -151,6 +153,26 @@ real::render::Drawable drawableOf(const real::render::Mesh& mesh, glm::vec4 base
     return {.mesh = &mesh, .material = {.baseColor = baseColor}, .transform = transform};
 }
 
+// A frame seen by rightAngleCamera() in which the light adds nothing and the ambient colour is
+// white, so that every surface shows exactly its base colour, for the tests that are not about
+// lighting.
+real::render::FrameDesc unlitFrame(std::span<const real::render::Drawable> drawables,
+                                   glm::vec4 clearColor = {0.0F, 0.0F, 0.0F, 1.0F}) {
+    return {.clearColor = clearColor,
+            .camera = rightAngleCamera(),
+            .drawables = drawables,
+            .light = {.direction = {0.0F, -1.0F, 0.0F}, .color = {0.0F, 0.0F, 0.0F}},
+            .ambientColor = {1.0F, 1.0F, 1.0F}};
+}
+
+// The colour Lambert shading gives a surface (docs/adr/0025-one-directional-light-with-lambert-
+// shading.md), where cosine is the cosine of the angle between its normal and the way towards the
+// light.
+glm::vec4 lambert(glm::vec4 baseColor, glm::vec3 ambientColor, glm::vec3 lightColor, float cosine) {
+    return {glm::vec3{baseColor} * (ambientColor + (lightColor * glm::max(cosine, 0.0F))),
+            baseColor.w};
+}
+
 } // namespace
 
 TEST_CASE("A frame capture holds the clear colour, encoded to sRGB", "[render][gpu]") {
@@ -262,8 +284,7 @@ TEST_CASE("A mesh covers its pixels with its base colour and leaves the rest cle
     const glm::vec4 baseColor{0.214F, 0.5F, 0.0F, 1.0F};
     const real::render::Mesh triangle = counterclockwiseTriangle(*renderer);
     const std::array drawables{drawableOf(triangle, baseColor, translation(kTriangleOffset))};
-    const auto capture = renderer->captureFrame(
-        {.clearColor = clearColor, .camera = rightAngleCamera(), .drawables = drawables});
+    const auto capture = renderer->captureFrame(unlitFrame(drawables, clearColor));
 
     REQUIRE(capture.has_value());
     REQUIRE(capture->pixelSize == window->pixelSize());
@@ -308,8 +329,7 @@ TEST_CASE("A drawable appears where its transform and the camera put it", "[rend
     const glm::vec4 squareColor{1.0F, 0.0F, 0.0F, 1.0F};
     const real::render::Mesh square = smallSquare(*renderer);
     const std::array drawables{drawableOf(square, squareColor, translation(centre))};
-    const auto capture = renderer->captureFrame(
-        {.clearColor = clearColor, .camera = rightAngleCamera(), .drawables = drawables});
+    const auto capture = renderer->captureFrame(unlitFrame(drawables, clearColor));
 
     REQUIRE(capture.has_value());
     // A point inside each of the square's two triangles, away from the diagonal they share, so
@@ -343,8 +363,7 @@ TEST_CASE("Drawables sharing one mesh each draw it with their own transform and 
                                real::render::Drawable{.mesh = nullptr},
                                drawableOf(square, green, translation(right))};
     const glm::vec4 clearColor{0.0F, 0.0F, 1.0F, 1.0F};
-    const auto capture = renderer->captureFrame(
-        {.clearColor = clearColor, .camera = rightAngleCamera(), .drawables = drawables});
+    const auto capture = renderer->captureFrame(unlitFrame(drawables, clearColor));
 
     REQUIRE(capture.has_value());
     CHECK(closeTo(pixelAt(*capture, ndcOf(left, *capture)), expectedBytes(red)));
@@ -364,9 +383,6 @@ TEST_CASE("A mesh destroyed right after a frame that drew it does not disturb la
 
     const glm::vec4 red{1.0F, 0.0F, 0.0F, 1.0F};
     const glm::vec4 green{0.0F, 1.0F, 0.0F, 1.0F};
-    const auto frameOf = [](std::span<const real::render::Drawable> drawables) {
-        return real::render::FrameDesc{.camera = rightAngleCamera(), .drawables = drawables};
-    };
 
     // The triangle is destroyed while the GPU is most likely still drawing it: thousands of times
     // over, covering the window, which takes the GPU far longer than the CPU takes to get to the
@@ -377,17 +393,17 @@ TEST_CASE("A mesh destroyed right after a frame that drew it does not disturb la
         const std::vector drawables(4000, drawableOf(triangle, red,
                                                      glm::scale(translation(kTriangleOffset),
                                                                 glm::vec3{4.0F, 4.0F, 1.0F})));
-        REQUIRE(renderer->renderFrame(frameOf(drawables)).has_value());
+        REQUIRE(renderer->renderFrame(unlitFrame(drawables)).has_value());
     }
     for (int frame = 0; frame < 5; ++frame) {
-        REQUIRE(renderer->renderFrame(frameOf({})).has_value());
+        REQUIRE(renderer->renderFrame(unlitFrame({})).has_value());
     }
 
     // By now the first mesh's memory and descriptor have been handed back, and a new mesh may
     // reuse them: it must draw its own triangle.
     const real::render::Mesh square = smallSquare(*renderer);
     const std::array drawables{drawableOf(square, green, translation(kTriangleOffset))};
-    const auto capture = renderer->captureFrame(frameOf(drawables));
+    const auto capture = renderer->captureFrame(unlitFrame(drawables));
 
     REQUIRE(capture.has_value());
     CHECK(closeTo(pixelAt(*capture, ndcOf(kTriangleOffset, *capture)), expectedBytes(green)));
@@ -412,8 +428,7 @@ TEST_CASE("A mesh still draws after it and its renderer have been moved", "[rend
 
     const glm::vec4 baseColor{1.0F, 0.0F, 0.0F, 1.0F};
     const std::array drawables{drawableOf(triangle, baseColor, translation(kTriangleOffset))};
-    const auto capture =
-        renderer->captureFrame({.camera = rightAngleCamera(), .drawables = drawables});
+    const auto capture = renderer->captureFrame(unlitFrame(drawables));
 
     REQUIRE(capture.has_value());
     CHECK(closeTo(pixelAt(*capture, ndcOf(kTriangleCentroid, *capture)), expectedBytes(baseColor)));
@@ -447,8 +462,7 @@ TEST_CASE("The nearer of two overlapping drawables covers the overlap, whatever 
         CAPTURE(nearFirst);
         const std::array drawables = nearFirst ? std::array{nearDrawable, farDrawable}
                                                : std::array{farDrawable, nearDrawable};
-        const auto capture =
-            renderer->captureFrame({.camera = rightAngleCamera(), .drawables = drawables});
+        const auto capture = renderer->captureFrame(unlitFrame(drawables));
 
         REQUIRE(capture.has_value());
         CHECK(closeTo(pixelAt(*capture, ndcOf(nearCentre, *capture)), expectedBytes(nearColor)));
@@ -519,4 +533,105 @@ TEST_CASE("The tool UI is drawn over the scene with its sRGB colours as they are
     // a second time would make them brighter.
     CHECK(closeTo(pixelAtWindowPosition(*withUi, *window, inside), {51, 102, 153, 255}));
     CHECK(closeTo(pixelAtWindowPosition(*withoutUi, *window, inside), expectedBytes(clearColor)));
+}
+
+namespace {
+
+// The lighting tests draw one small square, which faces +Z in its local space, in front of
+// rightAngleCamera() and read the pixel at its centre. Their colours keep every result below 1,
+// where the back buffer would clip it.
+const glm::vec4 kLitBaseColor{0.5F, 0.4F, 0.3F, 1.0F};
+const glm::vec3 kLitAmbient{0.2F, 0.15F, 0.1F};
+const glm::vec3 kLitLightColor{0.6F, 0.7F, 0.8F};
+
+// The pixel at the centre of the small square, placed by transform and lit by light.
+glm::ivec4 litSquareCentre(real::render::Renderer& renderer, glm::mat4 transform,
+                           const real::render::DirectionalLight& light) {
+    const real::render::Mesh square = smallSquare(renderer);
+    const std::array drawables{drawableOf(square, kLitBaseColor, transform)};
+    const auto capture = renderer.captureFrame({.camera = rightAngleCamera(),
+                                                .drawables = drawables,
+                                                .light = light,
+                                                .ambientColor = kLitAmbient});
+    REQUIRE(capture.has_value());
+    return pixelAt(*capture, ndcOf(glm::vec3{transform[3]}, *capture));
+}
+
+} // namespace
+
+TEST_CASE("A surface facing the light gets the ambient colour and all of the light",
+          "[render][gpu][lighting]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "lighting test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    // Travelling along -Z, straight into the square's face; its length does not matter.
+    const real::render::DirectionalLight light{.direction = {0.0F, 0.0F, -3.0F},
+                                               .color = kLitLightColor};
+
+    CHECK(closeTo(litSquareCentre(*renderer, translation({0.0F, 0.0F, -1.0F}), light),
+                  expectedBytes(lambert(kLitBaseColor, kLitAmbient, kLitLightColor, 1.0F))));
+}
+
+TEST_CASE("A surface facing away from the light gets only the ambient colour",
+          "[render][gpu][lighting]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "lighting test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    // Travelling along +Z, so it reaches the square from behind.
+    const real::render::DirectionalLight light{.direction = {0.0F, 0.0F, 1.0F},
+                                               .color = kLitLightColor};
+
+    CHECK(closeTo(litSquareCentre(*renderer, translation({0.0F, 0.0F, -1.0F}), light),
+                  expectedBytes(glm::vec4{glm::vec3{kLitBaseColor} * kLitAmbient, 1.0F})));
+}
+
+TEST_CASE("A surface at 60 degrees to the light gets half of it", "[render][gpu][lighting]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "lighting test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    // 60 degrees from -Z, towards +X and down; cos 60 degrees is one half.
+    const float angle = std::numbers::pi_v<float> / 3.0F;
+    const real::render::DirectionalLight light{
+        .direction = {std::sin(angle) * 0.6F, -std::sin(angle) * 0.8F, -std::cos(angle)},
+        .color = kLitLightColor};
+
+    CHECK(closeTo(litSquareCentre(*renderer, translation({0.0F, 0.0F, -1.0F}), light),
+                  expectedBytes(lambert(kLitBaseColor, kLitAmbient, kLitLightColor, 0.5F))));
+}
+
+TEST_CASE("A turned and unevenly stretched surface is lit by the way it truly faces",
+          "[render][gpu][lighting]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "lighting test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    // Turned 45 degrees about Y, then stretched twice as wide along world X. Transforming the
+    // normal by this matrix itself would tilt it towards X, away from the square's true facing.
+    const glm::mat4 transform =
+        glm::scale(translation({0.0F, 0.0F, -1.5F}), glm::vec3{2.0F, 1.0F, 1.0F}) *
+        glm::rotate(glm::mat4{1.0F}, std::numbers::pi_v<float> / 4.0F, glm::vec3{0.0F, 1.0F, 0.0F});
+    // The square's true facing, worked out from its edges as the transform places them rather than
+    // from the normal.
+    const glm::vec3 across{transform * glm::vec4{1.0F, 0.0F, 0.0F, 0.0F}};
+    const glm::vec3 up{transform * glm::vec4{0.0F, 1.0F, 0.0F, 0.0F}};
+    const glm::vec3 facing = glm::normalize(glm::cross(across, up));
+    const real::render::DirectionalLight light{.direction = -facing, .color = kLitLightColor};
+
+    CHECK(closeTo(litSquareCentre(*renderer, transform, light),
+                  expectedBytes(lambert(kLitBaseColor, kLitAmbient, kLitLightColor, 1.0F))));
 }

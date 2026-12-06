@@ -105,6 +105,17 @@ struct Drawable {
     glm::mat4 transform{1.0F};
 };
 
+// The frame's one directional light (see CONTEXT.md and
+// docs/adr/0025-one-directional-light-with-lambert-shading.md). The default comes from above and
+// slightly in front of a camera looking along -Z.
+struct DirectionalLight {
+    // The way the light travels, in world space. Any length but zero, which is a programmer error.
+    glm::vec3 direction{0.0F, -1.0F, -0.5F};
+    // Linear, not sRGB-encoded, with the light's strength multiplied in: a surface facing the
+    // light gets its base colour times this, on top of the ambient colour.
+    glm::vec3 color{1.0F, 1.0F, 1.0F};
+};
+
 // What the application wants in one frame.
 struct FrameDesc {
     // Linear, not sRGB-encoded: the back buffer's view encodes it for the display
@@ -119,6 +130,12 @@ struct FrameDesc {
     // The initializer lets a frame be described as {.clearColor = ...} without clang warning that
     // drawables is missing; clang-tidy calls it redundant.
     std::span<const Drawable> drawables{}; // NOLINT(readability-redundant-member-init)
+    // Each pixel of a drawable is its base colour times (ambientColor + light.color × max(0, N·L)),
+    // with N the way its surface faces and L the way towards the light, both in world space. A
+    // brighter result than 1 is clipped.
+    DirectionalLight light{};
+    // Linear, not sRGB-encoded: what lights the surfaces the light does not reach.
+    glm::vec3 ambientColor{0.1F, 0.1F, 0.1F};
     // The tool UI, from tool_ui::Context::endFrame(), drawn over the drawables; nothing if null.
     // Needs a renderer created with RendererDesc::toolUi. Unlike every other colour here, its
     // colours are sRGB-encoded, as ImGui makes them. Not const, because drawing it updates the

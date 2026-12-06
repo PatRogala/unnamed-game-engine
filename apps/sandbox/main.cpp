@@ -357,6 +357,89 @@ void showRenderingPanel(bool& vsync) {
     ImGui::End();
 }
 
+// What the Lighting panel edits: the frame's directional light as angles, a colour and a strength,
+// and the ambient colour. Colours are linear, not sRGB-encoded.
+struct Lighting {
+    // The way the light travels, in radians, as EditorCamera measures where it looks: a yaw of 0
+    // travels along -Z and a positive one turns left seen from above; a negative pitch travels
+    // down.
+    float yaw = 0.0F;
+    float pitch = 0.0F;
+    glm::vec3 color{1.0F, 1.0F, 1.0F};
+    float strength = 1.0F;
+    glm::vec3 ambientColor{0.0F, 0.0F, 0.0F};
+};
+
+// The renderer's default light and ambient colour, as the Lighting panel shows them.
+Lighting defaultLighting() {
+    const real::render::FrameDesc defaults;
+    const glm::vec3 direction = glm::normalize(defaults.light.direction);
+    return {.yaw = std::atan2(-direction.x, -direction.z),
+            .pitch = std::asin(direction.y),
+            .color = defaults.light.color,
+            .strength = 1.0F,
+            .ambientColor = defaults.ambientColor};
+}
+
+real::render::DirectionalLight directionalLight(const Lighting& lighting) {
+    const float horizontal = std::cos(lighting.pitch);
+    return {.direction = {-std::sin(lighting.yaw) * horizontal, std::sin(lighting.pitch),
+                          -std::cos(lighting.yaw) * horizontal},
+            .color = lighting.color * lighting.strength};
+}
+
+// The Lighting panel: the light's direction in degrees, its colour and strength, and the ambient
+// colour, applied from this frame on, so that normals can be checked by turning the light
+// (docs/adr/0025-one-directional-light-with-lambert-shading.md). Reset goes back to the renderer's
+// defaults. Call it between the tool UI's beginFrame() and endFrame().
+void showLightingPanel(Lighting& lighting) {
+    const ImGuiViewport& viewport = *ImGui::GetMainViewport();
+    const float margin = ImGui::GetFontSize() / 2.0F;
+    // In the bottom-right corner, out of the way of the other panels and the stats overlay.
+    ImGui::SetNextWindowPos({viewport.WorkPos.x + viewport.WorkSize.x - margin,
+                             viewport.WorkPos.y + viewport.WorkSize.y - margin},
+                            ImGuiCond_FirstUseEver, {1.0F, 1.0F});
+    if (!ImGui::Begin("Lighting", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::End();
+        return;
+    }
+
+    // As in the camera panel, an edit typed as "inf" or "nan" is dropped.
+    const auto finite = [](auto... values) { return (std::isfinite(values) && ...); };
+    constexpr ImGuiSliderFlags kClamp = ImGuiSliderFlags_AlwaysClamp;
+    // The values are linear, so ImGui's colour swatches show them darker than they are drawn.
+    constexpr ImGuiColorEditFlags kLinear = ImGuiColorEditFlags_Float;
+
+    float yaw = lighting.yaw;
+    if (ImGui::SliderAngle("Yaw", &yaw, -180.0F, 180.0F, "%.1f deg", kClamp) && finite(yaw)) {
+        lighting.yaw = yaw;
+    }
+    float pitch = lighting.pitch;
+    if (ImGui::SliderAngle("Pitch", &pitch, -90.0F, 90.0F, "%.1f deg", kClamp) && finite(pitch)) {
+        lighting.pitch = pitch;
+    }
+    glm::vec3 color = lighting.color;
+    if (ImGui::ColorEdit3("Colour", &color.x, kLinear) && finite(color.x, color.y, color.z)) {
+        lighting.color = color;
+    }
+    constexpr float kMaxStrength = 4.0F;
+    float strength = lighting.strength;
+    if (ImGui::SliderFloat("Strength", &strength, 0.0F, kMaxStrength, "%.2f", kClamp) &&
+        finite(strength)) {
+        lighting.strength = strength;
+    }
+    glm::vec3 ambient = lighting.ambientColor;
+    if (ImGui::ColorEdit3("Ambient", &ambient.x, kLinear) &&
+        finite(ambient.x, ambient.y, ambient.z)) {
+        lighting.ambientColor = ambient;
+    }
+
+    if (ImGui::Button("Reset lighting")) {
+        lighting = defaultLighting();
+    }
+    ImGui::End();
+}
+
 // The ranges the camera panel offers, chosen only to keep its controls usable. EditorCamera itself
 // accepts any field of view between 0 and pi and any sensitivity greater than 0.
 constexpr float kMinFieldOfViewDegrees = 20.0F;
@@ -556,6 +639,7 @@ bool run(const Options& options) {
     const float startingPivotDistance = glm::distance(cameraPosition, cameraTarget);
     real::editor::EditorCamera editorCamera{startingView, startingPivotDistance};
     real::editor::CameraDrag cameraDrag = real::editor::CameraDrag::None;
+    Lighting lighting = defaultLighting();
     bool vsync = options.vsync;
     if (!vsync) {
         REAL_LOG_INFO(Application, "vsync off");
@@ -598,6 +682,7 @@ bool run(const Options& options) {
         ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
         showCameraPanel(editorCamera, startingView, startingPivotDistance);
         showRenderingPanel(vsync);
+        showLightingPanel(lighting);
         showStatsOverlay(stats.latest(), vsync);
 
         const float seconds = std::chrono::duration<float>(runTime).count();
@@ -607,6 +692,8 @@ bool run(const Options& options) {
         const real::render::FrameDesc frame{.clearColor = {0.01F, 0.02F, 0.08F, 1.0F},
                                             .camera = editorCamera.camera(),
                                             .drawables = scene->drawables,
+                                            .light = directionalLight(lighting),
+                                            .ambientColor = lighting.ambientColor,
                                             .ui = ui->endFrame(),
                                             .vsync = vsync};
         const auto report = renderer->renderFrame(frame);

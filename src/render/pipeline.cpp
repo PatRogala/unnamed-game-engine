@@ -5,6 +5,7 @@
 
 #include <directx/d3dx12_core.h>
 
+#include <array>
 #include <limits>
 #include <span>
 #include <string_view>
@@ -23,24 +24,34 @@ D3D12_SHADER_BYTECODE bytecode(std::span<const unsigned char> shader) {
 } // namespace
 
 std::expected<ComPtr<ID3D12RootSignature>, Error> createRootSignature(ID3D12Device& device) {
-    const D3D12_ROOT_PARAMETER1 drawConstants{
-        .ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
-        .Constants = {.ShaderRegister = 0,
-                      .RegisterSpace = 0,
-                      .Num32BitValues = kDrawConstantCount},
-        .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL,
-    };
+    const std::array<D3D12_ROOT_PARAMETER1, 2> parameters{{
+        {
+            .ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+            .Constants = {.ShaderRegister = 0,
+                          .RegisterSpace = 0,
+                          .Num32BitValues = kDrawConstantCount},
+            .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL,
+        },
+        {
+            .ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+            .Constants = {.ShaderRegister = 1,
+                          .RegisterSpace = 0,
+                          .Num32BitValues = kFrameConstantCount},
+            .ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL,
+        },
+    }};
     // Bindless (docs/adr/0007-direct3d-12-on-windows.md): shaders find their resources in the
     // descriptor heap by index, so the root signature declares no descriptor tables.
     const D3D12_VERSIONED_ROOT_SIGNATURE_DESC desc{
         .Version = D3D_ROOT_SIGNATURE_VERSION_1_1,
-        .Desc_1_1 = {.NumParameters = 1,
-                     .pParameters = &drawConstants,
+        .Desc_1_1 = {.NumParameters = static_cast<UINT>(parameters.size()),
+                     .pParameters = parameters.data(),
                      .NumStaticSamplers = 0,
                      .pStaticSamplers = nullptr,
                      .Flags = D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED},
     };
     static_assert(kDrawConstantsParameter == 0, "the draw constants are the first parameter");
+    static_assert(kFrameConstantsParameter == 1, "the frame constants are the second parameter");
 
     ComPtr<ID3DBlob> serialized;
     ComPtr<ID3DBlob> errors;
