@@ -1,6 +1,7 @@
 # ADR-0011: Presenting to the window
 
-- Status: Accepted
+- Status: Accepted; "vsync always on" is superseded by
+  [ADR-0020](0020-turning-vsync-off.md)
 - Date: 2026-12-06
 
 ## Context
@@ -20,8 +21,9 @@ the engine passes to the renderer depend on them.
   pointer, so SDL stays inside `platform` ([ADR-0009](0009-platform-api-shape.md)). There is no
   public swap-chain type, for the same one-window reason ADR-0010 gives for the device.
 - **Swap chain**: flip model with discard (`DXGI_SWAP_EFFECT_FLIP_DISCARD`), three back buffers,
-  vsync always on (`Present(1, 0)`), no tearing support, and DXGI's Alt+Enter fullscreen toggle
-  turned off so that it cannot fight SDL's window handling.
+  vsync always on (`Present(1, 0)`; superseded: it can be turned off since
+  [ADR-0020](0020-turning-vsync-off.md)), no tearing support, and DXGI's Alt+Enter fullscreen
+  toggle turned off so that it cannot fight SDL's window handling.
 - **Back buffers are `R8G8B8A8_UNORM` and are drawn through `R8G8B8A8_UNORM_SRGB` views.** Flip
   model does not accept sRGB swap-chain formats; an sRGB view of a UNORM buffer makes the hardware
   encode for the display. **Every colour the engine hands the renderer, including clear colours, is
