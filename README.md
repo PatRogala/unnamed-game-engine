@@ -57,6 +57,11 @@ Engine dependencies:
   `stb_image_resize2` generates their mip levels, inside the `asset` subsystem only (see
   [ADR-0024](docs/adr/0024-stb-image-for-decoding-images.md)). The image tests also use
   `stb_image_write` to encode their inputs.
+- [fastgltf](https://github.com/spnda/fastgltf): reads glTF 2.0 models (`.gltf` and `.glb`),
+  inside the `asset` subsystem only (see
+  [ADR-0023](docs/adr/0023-fastgltf-and-the-asset-subsystem.md)). It brings
+  [simdjson](https://github.com/simdjson/simdjson) and [simdutf](https://github.com/simdutf/simdutf)
+  with it, and is linked as `fastgltf.dll`, which vcpkg copies next to each executable.
 
 Test-only dependencies (Catch2) live in the manifest's `tests` feature, which is installed only
 when `REAL_BUILD_TESTS` is `ON`.
@@ -264,7 +269,7 @@ sandbox's frame.
 | `src/`      | Engine implementation (`real_engine` static library).       |
 | `tests/`    | Catch2 unit tests.                                          |
 | `cmake/`    | CMake helper modules (e.g. warnings, Agility SDK, shaders). |
-| `assets/`   | Runtime assets.                                             |
+| `assets/`   | Runtime assets; `assets/README.md` gives their licences.    |
 | `examples/` | Sample applications using the engine.                       |
 | `apps/`     | The application the engine is developed against.            |
 

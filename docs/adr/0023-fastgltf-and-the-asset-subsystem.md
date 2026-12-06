@@ -68,7 +68,7 @@ only be tested with a GPU.
 
 ## Consequences
 
-- vcpkg gains `fastgltf` and, through it, `simdjson`.
+- vcpkg gains `fastgltf` and, through it, `simdjson` and `simdutf`.
 - The importer is unit-tested with Catch2 against small sample files, without a GPU.
 - `asset::Vertex` and `render::Vertex` must stay in step; a test or `static_assert` in the code
   that copies between them says so.

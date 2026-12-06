@@ -12,6 +12,9 @@ enum class Error : std::uint8_t {
     SourceMissing,
     SourceUnreadable,
     InvalidImage,
+    InvalidModel,
+    InvalidGeometry,
+    ResourceUnreadable,
 };
 
 // A short lowercase description, such as "source missing", for log messages.
