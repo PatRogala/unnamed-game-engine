@@ -442,7 +442,6 @@ bool run(const Options& options) {
 
         // Panels dock to the window's edges; the scene stays visible in the middle.
         ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
-        ImGui::ShowDemoWindow();
         showCameraPanel(flyCamera, startingView);
         showStatsOverlay(stats.latest());
 
