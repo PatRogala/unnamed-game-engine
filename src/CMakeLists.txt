@@ -18,6 +18,7 @@ add_library(real_engine STATIC
     render/d3d12.cpp
     render/debug_layer.cpp
     render/error.cpp
+    render/pipeline.cpp
     render/renderer.cpp
     version.cpp)
 
@@ -77,5 +78,17 @@ target_compile_definitions(real_engine
         REAL_ENABLE_ASSERTS=$<BOOL:${REAL_ENABLE_ASSERTS}>
     PRIVATE
         REAL_VERSION_STRING="${PROJECT_VERSION}")
+
+real_compile_shader(real_engine
+    SOURCE render/shaders/triangle.hlsl
+    ENTRY vertexMain
+    PROFILE vs_6_6
+    NAME kTriangleVertexShader)
+
+real_compile_shader(real_engine
+    SOURCE render/shaders/triangle.hlsl
+    ENTRY pixelMain
+    PROFILE ps_6_6
+    NAME kTrianglePixelShader)
 
 real_set_warnings(real_engine)

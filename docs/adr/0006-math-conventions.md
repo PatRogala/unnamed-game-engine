@@ -1,6 +1,8 @@
 # ADR-0006: Right-handed, +Y up, metres, radians, and a [0, 1] depth range
 
-- Status: Accepted; clip-space Y and reversed-Z settled by [ADR-0007](0007-direct3d-12-on-windows.md)
+- Status: Accepted; clip-space Y and reversed-Z settled by
+  [ADR-0007](0007-direct3d-12-on-windows.md), the front face by
+  [ADR-0013](0013-drawing-the-first-triangle.md)
 - Date: 2026-12-05
 
 ## Context

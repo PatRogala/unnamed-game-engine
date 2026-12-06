@@ -48,6 +48,11 @@ Engine dependencies:
   [ADR-0010](docs/adr/0010-graphics-device-initialization.md)). An executable that creates a
   renderer calls `real_use_agility_sdk(<target>)` in CMake, which copies the runtime's DLLs into a
   `D3D12/` folder next to it.
+- [DirectX Shader Compiler (DXC)](https://github.com/microsoft/DirectXShaderCompiler): compiles
+  the engine's HLSL shaders in `src/render/shaders/` at build time, so a shader that does not
+  compile, or compiles with a warning, fails the build. The compiled shaders are built into the
+  engine library (see [ADR-0013](docs/adr/0013-drawing-the-first-triangle.md)); only the build
+  uses DXC, not the running program.
 
 Test-only dependencies (Catch2) live in the manifest's `tests` feature, which is installed only
 when `REAL_BUILD_TESTS` is `ON`.
@@ -150,8 +155,8 @@ CI.
 `apps/sandbox` is the application the engine is developed against; each example, by contrast,
 shows one part of the engine's API. It opens a window, starts the renderer, and runs the main
 loop until the window is closed or Escape is pressed, then shuts down, logging each step under the
-`application` log category. Each frame it clears the window to dark blue and presents it with
-vsync, so the loop runs at the display's refresh rate. The renderer logs the adapter it chose, the
+`application` log category. Each frame it clears the window to dark blue, draws a triangle
+with a red, a green and a blue corner, and presents it with vsync, so the loop runs at the display's refresh rate. The renderer logs the adapter it chose, the
 swap chain, the Direct3D 12 runtime it loaded, and which validation is on under the `render`
 category. The last line before shutdown gives the number of frames, the run time, and the average
 frame time:
@@ -171,20 +176,20 @@ the debug layer is on; there, any validation warning or error is logged and then
 assertion. The `sandbox.gpu_validation` test runs the sandbox with it on.
 
 The `real_render_gpu_tests` executable holds the tests that create a renderer, such as checking a
-frame capture's pixels against the clear colour. Like the sandbox tests, they need a real window
+frame capture's pixels against the clear colour or a triangle's colour. Like the sandbox tests, they need a real window
 and a suitable GPU and have the `gpu` label.
 
 ## Layout
 
-| Path        | Contents                                              |
-|-------------|-------------------------------------------------------|
-| `include/`  | Public engine headers, under `include/real/`.         |
-| `src/`      | Engine implementation (`real_engine` static library). |
-| `tests/`    | Catch2 unit tests.                                    |
-| `cmake/`    | CMake helper modules (e.g. warnings, Agility SDK).    |
-| `assets/`   | Runtime assets.                                       |
-| `examples/` | Sample applications using the engine.                 |
-| `apps/`     | The application the engine is developed against.      |
+| Path        | Contents                                                    |
+|-------------|-------------------------------------------------------------|
+| `include/`  | Public engine headers, under `include/real/`.               |
+| `src/`      | Engine implementation (`real_engine` static library).       |
+| `tests/`    | Catch2 unit tests.                                          |
+| `cmake/`    | CMake helper modules (e.g. warnings, Agility SDK, shaders). |
+| `assets/`   | Runtime assets.                                             |
+| `examples/` | Sample applications using the engine.                       |
+| `apps/`     | The application the engine is developed against.            |
 
 ## Code style
 

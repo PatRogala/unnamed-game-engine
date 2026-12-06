@@ -24,6 +24,7 @@ ADR-0006 deliberately, or undo the change.
 | Transform order       | `T * R * S`: scale, then rotate, then translate                |
 | Quaternion            | Constructed `(w, x, y, z)`, stored `x, y, z, w`                |
 | NDC depth             | [0, 1], near plane at 0                                        |
+| Front face            | Corners counterclockwise on screen; back faces are culled      |
 
 ## Axes and units
 
@@ -105,9 +106,22 @@ The graphics API is Direct3D 12 with HLSL shaders
   depth test (`GREATER`), and the depth clear value (0). It is implemented, documented in the
   summary above, and tested together with the first depth buffer; until then the summary
   describes GLM's unreversed projection.
+- **Front face.** A triangle's front face is the side from which its corners appear
+  counterclockwise (see *Front face* in [`CONTEXT.md`](../CONTEXT.md)), and only front faces are
+  drawn. This is the opposite of Direct3D's default, so every pipeline sets
+  `FrontCounterClockwise = TRUE` with `D3D12_CULL_MODE_BACK`. It matches glTF, whose meshes
+  therefore need no flipping, and the right-handed coordinates above: a triangle whose corners
+  run counterclockwise when seen from its front has its normal, by the right-hand rule, pointing
+  toward the viewer. Set in `src/render/pipeline.cpp` and tested on the GPU in
+  `tests/render_gpu_tests.cpp`, where a clockwise triangle draws nothing
+  ([ADR-0013](adr/0013-drawing-the-first-triangle.md)).
+- **Vertex layout.** `real::render::Vertex` reaches the vertex shader as a structured buffer,
+  which packs it tightly: 28 bytes, a `float3` position and a `float4` colour, with no padding.
+  `static_assert`s in `src/render/renderer.cpp` pin the C++ side to the HLSL struct in
+  `src/render/shaders/triangle.hlsl`.
 
-Still to be decided, documented here, and tested with the first rendering code:
+Still to be decided, documented here, and tested with the first rendering code that needs it:
 
-- **CPU-to-GPU data layout.** HLSL constant-buffer packing (16-byte rows), `vec3` padding, and
+- **Constant-buffer data layout.** HLSL constant-buffer packing (16-byte rows), `vec3` padding, and
   matrix packing: whether shaders rely on DXC's default column-major packing, which matches
   GLM's memory layout, and multiply as `mul(M, v)`.

@@ -12,6 +12,8 @@ std::string_view toString(Error error) noexcept {
         return "device creation failed";
     case Error::SwapChainCreationFailed:
         return "swap chain creation failed";
+    case Error::PipelineCreationFailed:
+        return "pipeline creation failed";
     case Error::DeviceLost:
         return "device lost";
     case Error::FrameFailed:

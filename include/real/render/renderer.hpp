@@ -4,11 +4,14 @@
 #include "real/render/error.hpp"
 
 #include <glm/vec2.hpp>
+#include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
 
+#include <array>
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <span>
 #include <vector>
 
 namespace real::platform {
@@ -29,11 +32,32 @@ struct RendererDesc {
     bool gpuBasedValidation = false;
 };
 
+// One corner of a triangle. The renderer copies it to the GPU byte for byte, so its layout is
+// fixed (docs/adr/0013-drawing-the-first-triangle.md).
+struct Vertex {
+    // In clip space with w = 1, since there is no camera yet: x from -1 at the window's left edge
+    // to 1 at its right, y from -1 at the bottom to 1 at the top, and z from 0 to 1.
+    glm::vec3 position{0.0F, 0.0F, 0.0F};
+    // Linear, not sRGB-encoded. Between the corners the colour is blended across the triangle.
+    glm::vec4 color{0.0F, 0.0F, 0.0F, 1.0F};
+};
+
+// Only drawn if its corners appear counterclockwise on the window: see "front face" in
+// CONTEXT.md.
+struct Triangle {
+    std::array<Vertex, 3> corners{};
+};
+
 // What the application wants in one frame.
 struct FrameDesc {
     // Linear, not sRGB-encoded: the back buffer's view encodes it for the display
     // (docs/adr/0011-presenting-to-the-window.md).
     glm::vec4 clearColor{0.0F, 0.0F, 0.0F, 1.0F};
+    // Drawn over the clear colour in order, later ones over earlier ones. Borrowed only until
+    // renderFrame() or captureFrame() returns: the renderer copies them.
+    // The initializer lets a frame be described as {.clearColor = ...} without clang warning that
+    // triangles is missing; clang-tidy calls it redundant.
+    std::span<const Triangle> triangles{}; // NOLINT(readability-redundant-member-init)
 };
 
 // A frame capture (see CONTEXT.md): a back buffer's pixels as the display gets them.
@@ -63,6 +87,7 @@ class Renderer {
     //   DeviceCreationFailed     Direct3D 12 could not be started on the chosen adapter
     //   SwapChainCreationFailed  the window cannot be presented to, for example because it has
     //                            no operating-system window
+    //   PipelineCreationFailed   the device could not create what drawing needs
     [[nodiscard]] static std::expected<Renderer, Error> create(const platform::Window& window,
                                                                const RendererDesc& desc = {});
 
@@ -80,7 +105,8 @@ class Renderer {
     //   DeviceLost               the GPU stopped accepting work; the reason and DRED's report
     //                            are logged, and the renderer cannot be used any further
     //   SwapChainCreationFailed  the swap chain could not be resized to the window
-    //   FrameFailed              a Direct3D call failed for another reason; it is logged
+    //   FrameFailed              a Direct3D call failed for another reason, such as running out
+    //                            of memory for the frame's triangles; it is logged
     [[nodiscard]] std::expected<void, Error> renderFrame(const FrameDesc& frame);
 
     // Like renderFrame(), and also returns a frame capture of what was presented. It waits until
