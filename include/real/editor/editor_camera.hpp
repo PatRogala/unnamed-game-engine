@@ -29,8 +29,9 @@ struct FlyCameraInput {
 };
 
 // Steers a render::Camera through world space in the ways an editor's viewport does: flying with
-// update() and orbiting the pivot with orbit() (see CONTEXT.md). Both turn the same yaw and pitch,
-// so switching between them never makes the camera jump. It keeps yaw and pitch rather than
+// update(), orbiting the pivot with orbit(), panning with pan() and dollying with dolly() (see
+// CONTEXT.md). Flying and orbiting turn the same yaw and pitch, so switching between them never
+// makes the camera jump. It keeps yaw and pitch rather than
 // accumulating rotations into a quaternion, so the camera never rolls, and it never looks past
 // straight up or straight down.
 //
@@ -38,6 +39,8 @@ struct FlyCameraInput {
 //   ...
 //   editorCamera.update(input, frameTime);   // while flying
 //   editorCamera.orbit(mouseDelta);          // while orbiting
+//   editorCamera.pan(mouseDelta, windowHeight); // while panning
+//   editorCamera.dolly(wheelDelta);          // when the wheel dollies
 //   frame.camera = editorCamera.camera();
 class EditorCamera {
   public:
@@ -55,6 +58,8 @@ class EditorCamera {
     static constexpr float kDefaultPivotDistance = 10.0F; // metres
     static constexpr float kMinPivotDistance = 0.1F;      // metres
     static constexpr float kMaxPivotDistance = 1000.0F;   // metres
+    // A dolly step divides or multiplies the pivot distance by it, as a speed step does the speed.
+    static constexpr float kDollyStepFactor = kSpeedStepFactor;
 
     // At the origin, looking down -Z, with a default render::Camera's field of view and near
     // plane, and the pivot kDefaultPivotDistance ahead.
@@ -76,6 +81,19 @@ class EditorCamera {
     // limit, then places the camera pivotDistance() behind the pivot, so the pivot stays where it
     // was and the camera keeps looking at it.
     void orbit(const glm::vec2& look);
+
+    // Pans by delta, how far the mouse moved in window size units as FlyCameraInput::look has it,
+    // in a window windowHeight window size units tall, which must be greater than 0. The camera
+    // slides along its own right and up axes, opposite to the mouse, so a point pivotDistance()
+    // in front of it stays under the cursor. It keeps where it looks and the pivot distance, so
+    // the pivot slides with it. The sensitivity plays no part.
+    void pan(const glm::vec2& delta, float windowHeight);
+
+    // Dollies by steps, wheel notches as FlyCameraInput::speedSteps has them: each positive step
+    // divides the pivot distance by kDollyStepFactor, and each negative one multiplies it, within
+    // kMinPivotDistance to kMaxPivotDistance. The camera moves along where it looks so the pivot
+    // stays where it was; at kMinPivotDistance it stops rather than passing the pivot.
+    void dolly(float steps);
 
     [[nodiscard]] const render::Camera& camera() const noexcept {
         return m_camera;

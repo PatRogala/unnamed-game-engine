@@ -127,8 +127,8 @@ constexpr std::array kCubes{
 };
 
 // The fly camera's controls (README.md#running-the-sandbox). They steer only while flying;
-// otherwise the keys, the mouse and the wheel are left to the tool UI or to the orbit. Keys are
-// physical keys, so WASD stays in place on any keyboard layout.
+// otherwise the keys, the mouse and the wheel are left to the tool UI or to the other drags. Keys
+// are physical keys, so WASD stays in place on any keyboard layout.
 real::editor::FlyCameraInput flyCameraInput(const real::platform::InputState& input,
                                             real::editor::CameraDrag drag) {
     using real::platform::Key;
@@ -146,13 +146,15 @@ real::editor::FlyCameraInput flyCameraInput(const real::platform::InputState& in
 
 // Decides whether a camera drag or the tool UI gets this frame's input
 // (real/editor/input_ownership.hpp), updates drag to the camera drag that runs this frame, and
-// returns whether the application's shortcuts apply. The right button flies and Alt with the left
-// button orbits. Every drag is mouse capture, so the mouse can turn the camera past the window's
-// edges; since capture alone does not tell which drag runs, drag remembers it. If capture fails,
-// or the window loses focus and the platform ends it, the drag ends and its button has to be
+// returns what else the arbitration decided: whether the application's shortcuts apply and
+// whether the wheel dollies. The right button flies, Alt with the left button orbits and the
+// middle button pans. Every drag is mouse capture, so the mouse can turn the camera past the
+// window's edges; since capture alone does not tell which drag runs, drag remembers it. If capture
+// fails, or the window loses focus and the platform ends it, the drag ends and its button has to be
 // pressed again. Call it after the tool UI's beginFrame(), which decides what the tool UI wants
 // this frame.
-bool arbitrateInput(real::platform::Platform& platform, real::editor::CameraDrag& drag) {
+real::editor::InputOwnership arbitrateInput(real::platform::Platform& platform,
+                                            real::editor::CameraDrag& drag) {
     using real::editor::CameraDrag;
     using real::platform::Key;
     using real::platform::MouseButton;
@@ -165,6 +167,8 @@ bool arbitrateInput(real::platform::Platform& platform, real::editor::CameraDrag
          .orbitButtonPressed = input.wasPressed(MouseButton::Left),
          .orbitButtonHeld = input.isHeld(MouseButton::Left),
          .orbitModifierHeld = input.isHeld(Key::LeftAlt) || input.isHeld(Key::RightAlt),
+         .panButtonPressed = input.wasPressed(MouseButton::Middle),
+         .panButtonHeld = input.isHeld(MouseButton::Middle),
          .toolUiWantsMouse = io.WantCaptureMouse,
          .toolUiWantsKeyboard = io.WantCaptureKeyboard});
 
@@ -188,7 +192,26 @@ bool arbitrateInput(real::platform::Platform& platform, real::editor::CameraDrag
     } else {
         io.ConfigFlags &= ~kNoInput;
     }
-    return ownership.shortcuts;
+    return ownership;
+}
+
+// Steers editorCamera with this frame's input: by the camera drag that runs, if any, and by the
+// wheel when it dollies. windowHeight is the window size's height.
+void steerCamera(real::editor::EditorCamera& editorCamera, const real::platform::InputState& input,
+                 real::editor::CameraDrag drag, bool wheelDollies, int windowHeight,
+                 std::chrono::nanoseconds frameTime) {
+    using real::editor::CameraDrag;
+    editorCamera.update(flyCameraInput(input, drag), frameTime);
+    if (drag == CameraDrag::Orbit) {
+        editorCamera.orbit(input.mouseDelta());
+    }
+    // A minimized window has no height, and nothing to pan in.
+    if (drag == CameraDrag::Pan && windowHeight > 0) {
+        editorCamera.pan(input.mouseDelta(), static_cast<float>(windowHeight));
+    }
+    if (wheelDollies) {
+        editorCamera.dolly(input.wheelDelta());
+    }
 }
 
 // A time in milliseconds, right-aligned to the same width as a missing one ("--"), so that the
@@ -488,19 +511,17 @@ bool run(const Options& options) {
         }
 
         ui->beginFrame();
-        const bool shortcuts = arbitrateInput(*platform, cameraDrag);
+        const real::editor::InputOwnership ownership = arbitrateInput(*platform, cameraDrag);
 
-        if (shortcuts && platform->input().wasPressed(real::platform::Key::Escape)) {
+        if (ownership.shortcuts && platform->input().wasPressed(real::platform::Key::Escape)) {
             REAL_LOG_INFO(Application, "Escape pressed");
             running = false;
         }
 
-        // Steering first, so the camera panel shows where flying or orbiting took the camera this
-        // frame and an edit in it is what gets rendered.
-        editorCamera.update(flyCameraInput(platform->input(), cameraDrag), frameTime);
-        if (cameraDrag == real::editor::CameraDrag::Orbit) {
-            editorCamera.orbit(platform->input().mouseDelta());
-        }
+        // Steering first, so the camera panel shows where the camera was steered this frame and
+        // an edit in it is what gets rendered.
+        steerCamera(editorCamera, platform->input(), cameraDrag, ownership.wheelDollies,
+                    window->windowSize().y, frameTime);
 
         // Panels dock to the window's edges; the scene stays visible in the middle.
         ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);

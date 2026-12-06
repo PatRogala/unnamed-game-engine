@@ -207,3 +207,148 @@ TEST_CASE("Input ownership: nothing starts a drag while the drag buttons are up"
         }
     }
 }
+
+TEST_CASE("Input ownership: panning starts on a press of the pan button over the scene",
+          "[editor][input_ownership]") {
+    SECTION("without the orbit modifier") {
+        const auto ownership = arbitrateInput({.panButtonPressed = true, .panButtonHeld = true});
+
+        CHECK(ownership.drag == CameraDrag::Pan);
+        CHECK_FALSE(ownership.shortcuts);
+        CHECK_FALSE(ownership.wheelDollies);
+    }
+    SECTION("with the orbit modifier") {
+        const auto ownership = arbitrateInput(
+            {.orbitModifierHeld = true, .panButtonPressed = true, .panButtonHeld = true});
+
+        CHECK(ownership.drag == CameraDrag::Pan);
+    }
+    SECTION("but not over a panel") {
+        const auto ownership = arbitrateInput(
+            {.panButtonPressed = true, .panButtonHeld = true, .toolUiWantsMouse = true});
+
+        CHECK(ownership.drag == CameraDrag::None);
+        CHECK(ownership.shortcuts);
+    }
+    SECTION("nor by holding it without a press") {
+        CHECK(arbitrateInput({.panButtonHeld = true}).drag == CameraDrag::None);
+    }
+    SECTION("nor by a tap between two frames") {
+        CHECK(arbitrateInput({.panButtonPressed = true}).drag == CameraDrag::None);
+    }
+}
+
+TEST_CASE("Input ownership: flying wins over orbiting, and orbiting over panning",
+          "[editor][input_ownership]") {
+    SECTION("all three pressed in one frame") {
+        const auto ownership = arbitrateInput({.flyButtonPressed = true,
+                                               .flyButtonHeld = true,
+                                               .orbitButtonPressed = true,
+                                               .orbitButtonHeld = true,
+                                               .orbitModifierHeld = true,
+                                               .panButtonPressed = true,
+                                               .panButtonHeld = true});
+
+        CHECK(ownership.drag == CameraDrag::Fly);
+    }
+    SECTION("flying and panning") {
+        const auto ownership = arbitrateInput({.flyButtonPressed = true,
+                                               .flyButtonHeld = true,
+                                               .panButtonPressed = true,
+                                               .panButtonHeld = true});
+
+        CHECK(ownership.drag == CameraDrag::Fly);
+    }
+    SECTION("orbiting and panning") {
+        const auto ownership = arbitrateInput({.orbitButtonPressed = true,
+                                               .orbitButtonHeld = true,
+                                               .orbitModifierHeld = true,
+                                               .panButtonPressed = true,
+                                               .panButtonHeld = true});
+
+        CHECK(ownership.drag == CameraDrag::Orbit);
+    }
+}
+
+TEST_CASE("Input ownership: panning goes on while the pan button is held",
+          "[editor][input_ownership]") {
+    SECTION("whatever the tool UI wants") {
+        const auto ownership = arbitrateInput({.drag = CameraDrag::Pan,
+                                               .panButtonHeld = true,
+                                               .toolUiWantsMouse = true,
+                                               .toolUiWantsKeyboard = true});
+
+        CHECK(ownership.drag == CameraDrag::Pan);
+        CHECK_FALSE(ownership.shortcuts);
+        CHECK_FALSE(ownership.wheelDollies);
+    }
+    SECTION("ignoring the other drag buttons") {
+        const auto ownership = arbitrateInput({.drag = CameraDrag::Pan,
+                                               .flyButtonPressed = true,
+                                               .flyButtonHeld = true,
+                                               .orbitButtonPressed = true,
+                                               .orbitButtonHeld = true,
+                                               .orbitModifierHeld = true,
+                                               .panButtonHeld = true});
+
+        CHECK(ownership.drag == CameraDrag::Pan);
+    }
+    SECTION("and the other drags ignore it") {
+        CHECK(arbitrateInput({.drag = CameraDrag::Fly,
+                              .flyButtonHeld = true,
+                              .panButtonPressed = true,
+                              .panButtonHeld = true})
+                  .drag == CameraDrag::Fly);
+        CHECK(arbitrateInput({.drag = CameraDrag::Orbit,
+                              .orbitButtonHeld = true,
+                              .panButtonPressed = true,
+                              .panButtonHeld = true})
+                  .drag == CameraDrag::Orbit);
+    }
+}
+
+TEST_CASE("Input ownership: panning ends when the pan button is no longer held",
+          "[editor][input_ownership]") {
+    SECTION("released") {
+        const auto ownership = arbitrateInput({.drag = CameraDrag::Pan});
+
+        CHECK(ownership.drag == CameraDrag::None);
+        CHECK_FALSE(ownership.shortcuts);
+        CHECK_FALSE(ownership.wheelDollies);
+    }
+    SECTION("released with the fly button held") {
+        const auto ownership = arbitrateInput(
+            {.drag = CameraDrag::Pan, .flyButtonPressed = true, .flyButtonHeld = true});
+
+        CHECK(ownership.drag == CameraDrag::None);
+    }
+}
+
+TEST_CASE("Input ownership: the wheel dollies only over the scene while no drag runs",
+          "[editor][input_ownership]") {
+    SECTION("over the scene") {
+        CHECK(arbitrateInput({}).wheelDollies);
+        CHECK(arbitrateInput({.orbitModifierHeld = true}).wheelDollies);
+        CHECK(arbitrateInput({.toolUiWantsKeyboard = true}).wheelDollies);
+    }
+    SECTION("not over a panel, which scrolls") {
+        CHECK_FALSE(arbitrateInput({.toolUiWantsMouse = true}).wheelDollies);
+    }
+    SECTION("not while flying, which changes the speed instead") {
+        CHECK_FALSE(arbitrateInput({.flyButtonPressed = true, .flyButtonHeld = true}).wheelDollies);
+        CHECK_FALSE(arbitrateInput({.drag = CameraDrag::Fly, .flyButtonHeld = true}).wheelDollies);
+    }
+    SECTION("not while orbiting or panning") {
+        CHECK_FALSE(
+            arbitrateInput(
+                {.orbitButtonPressed = true, .orbitButtonHeld = true, .orbitModifierHeld = true})
+                .wheelDollies);
+        CHECK_FALSE(
+            arbitrateInput({.drag = CameraDrag::Orbit, .orbitButtonHeld = true}).wheelDollies);
+        CHECK_FALSE(arbitrateInput({.panButtonPressed = true, .panButtonHeld = true}).wheelDollies);
+    }
+    SECTION("not in the frame a drag ends, whose wheel turned while the drag ran") {
+        CHECK_FALSE(arbitrateInput({.drag = CameraDrag::Fly}).wheelDollies);
+        CHECK_FALSE(arbitrateInput({.drag = CameraDrag::Orbit}).wheelDollies);
+    }
+}

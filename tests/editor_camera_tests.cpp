@@ -7,8 +7,10 @@
 #include <glm/ext/quaternion_trigonometric.hpp>
 #include <glm/geometric.hpp>
 #include <glm/gtc/quaternion.hpp>
+#include <glm/mat4x4.hpp>
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
+#include <glm/vec4.hpp>
 
 #include <array>
 #include <chrono>
@@ -59,6 +61,17 @@ glm::vec3 upOf(const real::render::Camera& camera) {
 real::render::Camera cameraLooking(float yaw, float pitch) {
     return {.orientation =
                 glm::angleAxis(yaw, kWorldUp) * glm::angleAxis(pitch, glm::vec3{1.0F, 0.0F, 0.0F})};
+}
+
+// Where point appears in a window windowSize big, in window size units from its top-left corner,
+// as the renderer would draw it from camera.
+glm::vec2 windowPositionOf(const real::render::Camera& camera, const glm::vec3& point,
+                           const glm::vec2& windowSize) {
+    const glm::vec4 clip = real::render::clipFromView(camera, windowSize.x / windowSize.y) *
+                           real::render::viewFromWorld(camera) * glm::vec4{point, 1.0F};
+    const glm::vec2 ndc = glm::vec2{clip} / clip.w;
+    // NDC +y is up the view, while the window's +y is down.
+    return {(ndc.x + 1.0F) * 0.5F * windowSize.x, (1.0F - ndc.y) * 0.5F * windowSize.y};
 }
 
 glm::vec3 positionAfterMoving(EditorCamera editorCamera, const glm::vec3& move) {
@@ -438,4 +451,116 @@ TEST_CASE("Switching between flying and orbiting never makes the camera jump",
     editorCamera.update({}, kFrame);
     requireNear(editorCamera.camera().position, before.position);
     requireNear(forwardOf(editorCamera.camera()), forwardOf(before));
+}
+
+TEST_CASE("Panning moves a point at the pivot's distance exactly with the mouse",
+          "[editor][editor_camera]") {
+    const glm::vec2 windowSize{1280.0F, 720.0F};
+    real::render::Camera camera = cameraLooking(0.7F, -0.4F);
+    camera.position = {3.0F, 5.0F, 9.0F};
+    camera.verticalFieldOfView = kPi / 4.0F;
+
+    for (const float pivotDistance : {0.5F, 8.0F, 300.0F}) {
+        EditorCamera editorCamera{camera, pivotDistance};
+        // The pivot, and a point beside it at the same distance in front of the camera.
+        const glm::vec3 offset = (0.1F * pivotDistance * rightOf(editorCamera.camera())) -
+                                 (0.05F * pivotDistance * upOf(editorCamera.camera()));
+        for (const glm::vec3 point : {editorCamera.pivot(), editorCamera.pivot() + offset}) {
+            EditorCamera panned = editorCamera;
+            const glm::vec2 before = windowPositionOf(panned.camera(), point, windowSize);
+            const glm::vec2 delta{37.0F, -21.0F};
+            panned.pan(delta, windowSize.y);
+            const glm::vec2 after = windowPositionOf(panned.camera(), point, windowSize);
+            // Window positions of hundreds of units keep less float precision than kTolerance.
+            constexpr double kWindowTolerance = 1e-3;
+            CHECK_THAT(static_cast<double>(after.x - before.x),
+                       Catch::Matchers::WithinAbs(static_cast<double>(delta.x), kWindowTolerance));
+            CHECK_THAT(static_cast<double>(after.y - before.y),
+                       Catch::Matchers::WithinAbs(static_cast<double>(delta.y), kWindowTolerance));
+        }
+    }
+}
+
+TEST_CASE("Panning slides the camera without turning it or changing the pivot distance",
+          "[editor][editor_camera]") {
+    EditorCamera editorCamera{cameraLooking(-1.2F, 0.6F), 15.0F};
+    const real::render::Camera before = editorCamera.camera();
+    editorCamera.pan({-250.0F, 90.0F}, 600.0F);
+
+    CHECK(editorCamera.pivotDistance() == 15.0F);
+    requireNear(editorCamera.yaw(), -1.2F);
+    requireNear(editorCamera.pitch(), 0.6F);
+    // Only along the camera's right and up axes, never towards where it looks.
+    requireNear(glm::dot(editorCamera.camera().position - before.position, forwardOf(before)),
+                0.0F);
+    requireNear(editorCamera.pivot(),
+                editorCamera.camera().position + (15.0F * forwardOf(editorCamera.camera())));
+}
+
+TEST_CASE("Panning right moves the camera left, and panning down moves it up",
+          "[editor][editor_camera]") {
+    EditorCamera editorCamera;
+    editorCamera.pan({10.0F, 0.0F}, 720.0F);
+    CHECK(editorCamera.camera().position.x < 0.0F);
+    requireNear(editorCamera.camera().position.y, 0.0F);
+
+    editorCamera = EditorCamera{};
+    editorCamera.pan({0.0F, 10.0F}, 720.0F);
+    CHECK(editorCamera.camera().position.y > 0.0F);
+    requireNear(editorCamera.camera().position.x, 0.0F);
+}
+
+TEST_CASE("Panning does not depend on the sensitivity", "[editor][editor_camera]") {
+    EditorCamera slow;
+    EditorCamera fast;
+    fast.setSensitivity(EditorCamera::kDefaultSensitivity * 4.0F);
+    slow.pan({50.0F, 20.0F}, 720.0F);
+    fast.pan({50.0F, 20.0F}, 720.0F);
+    requireNear(fast.camera().position, slow.camera().position);
+}
+
+TEST_CASE("Dollying moves the camera towards and away from a fixed pivot",
+          "[editor][editor_camera]") {
+    real::render::Camera camera = cameraLooking(0.4F, -0.3F);
+    camera.position = {-2.0F, 6.0F, 11.0F};
+    EditorCamera editorCamera{camera, 10.0F};
+    const glm::vec3 pivot = editorCamera.pivot();
+
+    SECTION("each step away from the user divides the distance by the step factor") {
+        editorCamera.dolly(1.0F);
+        requireNear(editorCamera.pivotDistance(), 10.0F / EditorCamera::kDollyStepFactor);
+        editorCamera.dolly(2.0F);
+        requireNear(editorCamera.pivotDistance(),
+                    10.0F / std::pow(EditorCamera::kDollyStepFactor, 3.0F));
+    }
+    SECTION("each step towards the user multiplies it") {
+        editorCamera.dolly(-2.0F);
+        requireNear(editorCamera.pivotDistance(),
+                    10.0F * EditorCamera::kDollyStepFactor * EditorCamera::kDollyStepFactor);
+    }
+    SECTION("the pivot and the view stay put") {
+        for (const float steps : {3.0F, -1.0F, -7.5F, 0.5F}) {
+            editorCamera.dolly(steps);
+            requireNear(editorCamera.pivot(), pivot);
+            requireNear(glm::length(editorCamera.camera().position - pivot),
+                        editorCamera.pivotDistance());
+            requireNear(editorCamera.yaw(), 0.4F);
+            requireNear(editorCamera.pitch(), -0.3F);
+        }
+    }
+}
+
+TEST_CASE("Dollying stops at the pivot distance's limits", "[editor][editor_camera]") {
+    EditorCamera editorCamera{cameraLooking(0.0F, 0.0F), 1.0F};
+    const glm::vec3 pivot = editorCamera.pivot();
+
+    editorCamera.dolly(100.0F);
+    CHECK(editorCamera.pivotDistance() == EditorCamera::kMinPivotDistance);
+    requireNear(editorCamera.pivot(), pivot);
+    // Still in front of the pivot, never past it.
+    CHECK(editorCamera.camera().position.z > pivot.z);
+
+    editorCamera.dolly(-1000.0F);
+    CHECK(editorCamera.pivotDistance() == EditorCamera::kMaxPivotDistance);
+    requireNear(editorCamera.pivot(), pivot);
 }
