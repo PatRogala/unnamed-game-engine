@@ -3,10 +3,20 @@
 Files the engine's tests and the sandbox load. Each is listed with where it came from and its
 licence. The build copies this folder next to the sandbox's executable.
 
+## AlphaBlendModeTest.glb
+
+From the Khronos [glTF Sample Assets](https://github.com/KhronosGroup/glTF-Sample-Assets)
+(`Models/AlphaBlendModeTest/glTF-Binary/AlphaBlendModeTest.glb`). © 2018 Analytical Graphics,
+Inc., by Ed Mackey, licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/legalcode) (SPDX: `CC-BY-4.0`).
+Unchanged. Double-sided panels on a bed: one blended, three cut out at cutoffs of 0.25, 0.75 and
+the default 0.5, and one opaque; the asset tests check that each one's alpha mode and cutoff are
+imported.
+
 ## Avocado.glb
 
 From the Khronos [glTF Sample Assets](https://github.com/KhronosGroup/glTF-Sample-Assets)
-(`Models/Avocado/glTF-Binary/Avocado.glb`). � 2017 Microsoft, dedicated to the public domain under
+(`Models/Avocado/glTF-Binary/Avocado.glb`). © 2017 Microsoft, dedicated to the public domain under
 [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/legalcode) (SPDX: `CC0-1.0`).
 Unchanged. The sandbox shows it by default.
 
@@ -36,6 +46,18 @@ Unchanged.
 Its texture shows the Cesium logo, a mark owned by Cesium and used by permission under Cesium's
 Legal Mark Usage Guidelines. The model's licence grants no rights to the mark: it may not be used
 in any other context.
+
+## CompareAlphaCoverage.glb
+
+From the Khronos [glTF Sample Assets](https://github.com/KhronosGroup/glTF-Sample-Assets)
+(`Models/CompareAlphaCoverage/glTF-Binary/CompareAlphaCoverage.glb`). © 2024 Eric Chadwick and DGG,
+dedicated to the public domain under
+[CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/legalcode) (SPDX:
+`CC0-1.0`). Unchanged. The same fur, its coverage in its base colour texture's alpha, drawn
+opaque, cut out at 0.2 and blended side by side; the asset tests check that each keeps its alpha
+mode and its texture.
+
+It shows the glTF logo, a trademark of the Khronos Group, which the model's licence does not cover.
 
 ## MetalRoughSpheres.glb
 

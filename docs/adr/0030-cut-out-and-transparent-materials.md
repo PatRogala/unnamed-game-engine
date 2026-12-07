@@ -44,8 +44,10 @@ defined in `CONTEXT.md`.
   environment background → transparent drawables, farthest first → tone mapping → tool UI.
 - **Transparent surfaces cast no shadows,** and every alpha mode receives them.
 - **The sandbox** gains alpha mode, cutoff and double-sided controls on the cube material panel,
-  and two Khronos sample assets, `AlphaBlendModeTest.glb` and `TextureTransparencyTest.glb`,
-  loaded from the command line. No model picker.
+  and two Khronos sample assets, `AlphaBlendModeTest.glb` and `CompareAlphaCoverage.glb`,
+  loaded from the command line. No model picker. (`TextureTransparencyTest.glb`, first named here,
+  is in neither of Khronos's sample repositories; `CompareAlphaCoverage.glb` shows coverage from a
+  texture's alpha in all three modes instead.)
 - **Built in steps:** import the new material properties, then double-sided, then cut-out, then
   transparent, so each can be checked on its own.
 
