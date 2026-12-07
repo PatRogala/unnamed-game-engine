@@ -44,6 +44,18 @@ struct Mesh {
     std::size_t material = 0;
 };
 
+// How a material's coverage, its base colour's alpha times its base colour image's alpha, decides
+// what of it is drawn (docs/adr/0030-cut-out-and-transparent-materials.md). glTF calls these
+// OPAQUE, MASK and BLEND.
+enum class AlphaMode : std::uint8_t {
+    // Drawn whole; coverage is ignored.
+    Opaque,
+    // Drawn only where coverage is at least the material's alpha cutoff.
+    Cutout,
+    // Blended over what is behind it by coverage.
+    Transparent,
+};
+
 // How a surface looks (see "material" in CONTEXT.md), in glTF's metallic-roughness terms, with
 // glTF's defaults.
 struct Material {
@@ -79,6 +91,12 @@ struct Material {
     // Multiplies the normal image's x and y, tilting its normals further from the vertex normal,
     // or less far.
     float normalScale = 1.0F;
+    AlphaMode alphaMode = AlphaMode::Opaque;
+    // The coverage below which a cut-out material is not drawn, from 0 to 1. Used only by
+    // AlphaMode::Cutout.
+    float alphaCutoff = 0.5F;
+    // Whether the surface is seen from behind as well as from its front.
+    bool doubleSided = false;
 };
 
 // The luminance in nits that an emissive factor of 1 stands for. glTF gives the factor no unit,

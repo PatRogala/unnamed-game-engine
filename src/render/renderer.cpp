@@ -2663,6 +2663,8 @@ void recordDrawables(detail::RendererState& state, const FrameDesc& frame) {
                     "a material's metallic and roughness must each be from 0 to 1");
         REAL_ASSERT(material.occlusionStrength >= 0.0F && material.occlusionStrength <= 1.0F,
                     "a material's occlusion strength must be from 0 to 1");
+        REAL_ASSERT(material.alphaCutoff >= 0.0F && material.alphaCutoff <= 1.0F,
+                    "a material's alpha cutoff must be from 0 to 1");
         REAL_ASSERT(glm::all(glm::greaterThanEqual(material.emissive, glm::vec3{0.0F})),
                     "a material's emissive luminance must not be negative");
         REAL_ASSERT(std::isfinite(material.normalScale),

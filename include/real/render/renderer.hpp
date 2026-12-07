@@ -241,11 +241,23 @@ class Environment {
     std::unique_ptr<detail::EnvironmentState> m_state;
 };
 
+// How a material's coverage decides what of it is drawn (see "coverage", "cut-out" and
+// "transparent" in CONTEXT.md, and docs/adr/0030-cut-out-and-transparent-materials.md). For now
+// every surface is still drawn opaque, whatever its mode.
+enum class AlphaMode : std::uint8_t {
+    // Drawn whole; coverage is ignored.
+    Opaque,
+    // Drawn only where coverage is at least the material's alpha cutoff.
+    Cutout,
+    // Blended over what is behind it by coverage.
+    Transparent,
+};
+
 // How a drawable's surface looks (see "material" in CONTEXT.md), in glTF's metallic-roughness
 // terms, which FrameDesc's lighting formula uses. Its defaults are glTF's.
 struct Material {
-    // Linear, not sRGB-encoded. A dielectric's diffuse colour, a metal's specular colour. Alpha is
-    // kept for later: every surface is drawn opaque.
+    // Linear, not sRGB-encoded. A dielectric's diffuse colour, a metal's specular colour. Alpha,
+    // times the base colour texture's alpha, is the surface's coverage, which alphaMode uses.
     glm::vec4 baseColor{1.0F, 1.0F, 1.0F, 1.0F};
     // Multiplies the base colour where the mesh's texture coordinates sample it, filtered between
     // texels and mip levels, repeating outside 0 to 1. Without one, the base colour is used as it
@@ -289,6 +301,13 @@ struct Material {
     // Multiplies the normal texture's x and y before the normal is made one unit long again:
     // above 1 its bumps stand out more, below 1 less, and 0 flattens them.
     float normalScale = 1.0F;
+    AlphaMode alphaMode = AlphaMode::Opaque;
+    // The coverage below which a cut-out surface is not drawn, from 0 to 1; a value outside that
+    // is a programmer error. Used only by AlphaMode::Cutout.
+    float alphaCutoff = 0.5F;
+    // Whether the surface is seen from behind as well as from its front. For now every surface
+    // is still drawn from the front only.
+    bool doubleSided = false;
 };
 
 // A mesh drawn with a material where a transform places it, for one frame (see "drawable" in

@@ -1,3 +1,4 @@
+#include "real/assert.hpp"
 #include "real/asset/error.hpp"
 #include "real/asset/hdr_image.hpp"
 #include "real/asset/image.hpp"
@@ -330,6 +331,20 @@ std::optional<real::editor::Bounds> modelBounds(const real::asset::Model& model)
     return real::editor::boundsOf(boxes);
 }
 
+// The two subsystems name the same alpha modes, each with its own enum, as neither depends on the
+// other.
+real::render::AlphaMode alphaModeOf(real::asset::AlphaMode mode) {
+    switch (mode) {
+    case real::asset::AlphaMode::Opaque:
+        return real::render::AlphaMode::Opaque;
+    case real::asset::AlphaMode::Cutout:
+        return real::render::AlphaMode::Cutout;
+    case real::asset::AlphaMode::Transparent:
+        return real::render::AlphaMode::Transparent;
+    }
+    REAL_UNREACHABLE();
+}
+
 // One drawable for each of the model's placements, drawing its mesh with its material where
 // worldFromModel and the placement put it. The material's values mean the same in both, so they are
 // used as given.
@@ -357,7 +372,10 @@ std::vector<real::render::Drawable> modelDrawables(const real::asset::Model& mod
                           .occlusionTexture = texture(material.occlusionImage),
                           .occlusionStrength = material.occlusionStrength,
                           .normalTexture = texture(material.normalImage),
-                          .normalScale = material.normalScale},
+                          .normalScale = material.normalScale,
+                          .alphaMode = alphaModeOf(material.alphaMode),
+                          .alphaCutoff = material.alphaCutoff,
+                          .doubleSided = material.doubleSided},
              .transform = worldFromModel * placement.transform});
     }
     return drawables;

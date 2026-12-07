@@ -603,6 +603,99 @@ TEST_CASE("loadModel reads BoomBox.glb's emission and its occlusion packed with 
     REQUIRE(model->images.size() == 4);
 }
 
+TEST_CASE("loadModel reads AlphaBlendModeTest.glb's alpha modes and cutoffs", "[asset][model]") {
+    const real::tests::CapturedLog log(real::log::Category::Asset);
+    const auto model = real::asset::loadModel(kAssets / "AlphaBlendModeTest.glb");
+    REQUIRE(model.has_value());
+    CHECK_THAT(log.text(), !ContainsSubstring("alpha"));
+    CHECK_THAT(log.text(), !ContainsSubstring("double-sided"));
+
+    using real::asset::AlphaMode;
+    // In the file's order: the bed, then blended, cut at 0.25, at 0.75, at the default, opaque.
+    REQUIRE(model->materials.size() == 6);
+    const auto& materials = model->materials;
+    CHECK(materials.at(0).alphaMode == AlphaMode::Opaque);
+    CHECK(materials.at(1).alphaMode == AlphaMode::Transparent);
+    CHECK(materials.at(2).alphaMode == AlphaMode::Cutout);
+    CHECK(materials.at(2).alphaCutoff == 0.25F);
+    CHECK(materials.at(3).alphaMode == AlphaMode::Cutout);
+    CHECK(materials.at(3).alphaCutoff == 0.75F);
+    CHECK(materials.at(4).alphaMode == AlphaMode::Cutout);
+    CHECK(materials.at(4).alphaCutoff == 0.5F);
+    CHECK(materials.at(5).alphaMode == AlphaMode::Opaque);
+}
+
+TEST_CASE("loadModel reads CompareAlphaCoverage.glb's cut-out and blended fur with its texture",
+          "[asset][model]") {
+    const auto model = real::asset::loadModel(kAssets / "CompareAlphaCoverage.glb");
+    REQUIRE(model.has_value());
+
+    using real::asset::AlphaMode;
+    // In the file's order: opaque fur, the floor, cut-out fur and blended fur, whose coverage is
+    // in their base colour texture's alpha.
+    REQUIRE(model->materials.size() == 4);
+    const real::asset::Material& cutout = model->materials.at(2);
+    CHECK(cutout.alphaMode == AlphaMode::Cutout);
+    CHECK(cutout.alphaCutoff == 0.2F);
+    CHECK(cutout.baseColorImage.has_value());
+    const real::asset::Material& blended = model->materials.at(3);
+    CHECK(blended.alphaMode == AlphaMode::Transparent);
+    CHECK(blended.baseColorImage.has_value());
+}
+
+TEST_CASE("loadModel reads double-sided materials, and defaults to opaque and single-sided",
+          "[asset][model]") {
+    const TemporaryDirectory directory;
+    const auto path = writeModel(directory, R"({
+        "asset": {"version": "2.0"},
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [
+            {"attributes": {"POSITION": 0}, "material": 0},
+            {"attributes": {"POSITION": 0}, "material": 1}
+        ]}],
+        "materials": [{"doubleSided": true}, {}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                       "min": [0, 0, 0], "max": [1, 1, 0]}],
+        "bufferViews": [{"buffer": 0, "byteLength": 36}],
+        "buffers": [{"uri": "model.bin", "byteLength": 36}]
+    })",
+                                 triangle());
+
+    const real::tests::CapturedLog log(real::log::Category::Asset);
+    const auto model = real::asset::loadModel(path);
+    REQUIRE(model.has_value());
+    CHECK(log.text().empty());
+
+    REQUIRE(model->materials.size() == 2);
+    CHECK(model->materials.at(0).doubleSided);
+    const real::asset::Material& plain = model->materials.at(1);
+    CHECK(plain.alphaMode == real::asset::AlphaMode::Opaque);
+    CHECK(plain.alphaCutoff == 0.5F);
+    CHECK_FALSE(plain.doubleSided);
+}
+
+TEST_CASE("loadModel holds an alpha cutoff above 1 to 1", "[asset][model]") {
+    const TemporaryDirectory directory;
+    const auto path = writeModel(directory, R"({
+        "asset": {"version": "2.0"},
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 0}]}],
+        "materials": [{"alphaMode": "MASK", "alphaCutoff": 1.5}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                       "min": [0, 0, 0], "max": [1, 1, 0]}],
+        "bufferViews": [{"buffer": 0, "byteLength": 36}],
+        "buffers": [{"uri": "model.bin", "byteLength": 36}]
+    })",
+                                 triangle());
+
+    const auto model = real::asset::loadModel(path);
+    REQUIRE(model.has_value());
+    REQUIRE(model->materials.size() == 1);
+    CHECK(model->materials.front().alphaCutoff == 1.0F);
+}
+
 namespace {
 
 // A mesh facing +Z to write as a test model: its corners' positions and texture coordinates, and,

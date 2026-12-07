@@ -501,13 +501,16 @@ std::expected<Image, Error> decodeGltfImage(const fastgltf::Asset& asset,
     return std::unexpected(Error::InvalidModel);
 }
 
-void noteIgnoredMaterialProperties(const fastgltf::Material& material, Omissions& omissions) {
-    if (material.alphaMode != fastgltf::AlphaMode::Opaque) {
-        omissions.add("alpha modes other than opaque");
+AlphaMode alphaModeOf(fastgltf::AlphaMode mode) {
+    switch (mode) {
+    case fastgltf::AlphaMode::Opaque:
+        return AlphaMode::Opaque;
+    case fastgltf::AlphaMode::Mask:
+        return AlphaMode::Cutout;
+    case fastgltf::AlphaMode::Blend:
+        return AlphaMode::Transparent;
     }
-    if (material.doubleSided) {
-        omissions.add("double-sided materials");
-    }
+    REAL_UNREACHABLE();
 }
 
 // Decodes the model's images as materials use them, each once for each encoding it is used with.
@@ -576,7 +579,6 @@ std::expected<void, Error> convertMaterials(const fastgltf::Asset& asset,
                                             Omissions& omissions) {
     ImageDecoder decoder{asset, directory};
     for (const fastgltf::Material& gltfMaterial : asset.materials) {
-        noteIgnoredMaterialProperties(gltfMaterial, omissions);
         const fastgltf::PBRData& pbr = gltfMaterial.pbrData;
         const fastgltf::math::nvec4& factor = pbr.baseColorFactor;
         // glTF's emissive factor is a unitless colour: kEmissiveLuminance turns it into nits, and
@@ -594,7 +596,12 @@ std::expected<void, Error> convertMaterials(const fastgltf::Asset& asset,
                      .occlusionImage = {},
                      .occlusionStrength = 1.0F,
                      .normalImage = {},
-                     .normalScale = 1.0F});
+                     .normalScale = 1.0F,
+                     .alphaMode = alphaModeOf(gltfMaterial.alphaMode),
+                     // glTF allows any cutoff from 0 up; above 1 is held to 1, as the engine's
+                     // materials take only 0 to 1.
+                     .alphaCutoff = std::clamp(gltfMaterial.alphaCutoff, 0.0F, 1.0F),
+                     .doubleSided = gltfMaterial.doubleSided});
 
         auto decoded =
             decoder
