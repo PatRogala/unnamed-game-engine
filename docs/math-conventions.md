@@ -185,4 +185,8 @@ The graphics API is Direct3D 12 with HLSL shaders
   sets out; sampling one with a direction in world space finds what the environment shows in that
   direction. `real::render::upwardIlluminance` weights each row by its angles, and the GPU test "A
   panorama lit only towards +X lights only the source cubemap's +X face, where Direct3D puts it"
-  checks the mapping and the faces together.
+  checks the mapping and the faces together. A frame's `environmentYaw` turns the environment
+  about +Y by the rotation rule above, so that at +π/2 what it showed towards +X it shows towards
+  −Z; the GPU test "An environment bright only towards +X shows on the right of a camera looking
+  along -Z, and a positive quarter turn of yaw brings it in front" checks the background and the
+  sign together.

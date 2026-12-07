@@ -208,6 +208,18 @@ real_compile_shader(real_engine
     DEPENDS render/shaders/brdf.hlsl render/shaders/importance_sampling.hlsl)
 
 real_compile_shader(real_engine
+    SOURCE render/shaders/background.hlsl
+    ENTRY vertexMain
+    PROFILE vs_6_6
+    NAME kBackgroundVertexShader)
+
+real_compile_shader(real_engine
+    SOURCE render/shaders/background.hlsl
+    ENTRY pixelMain
+    PROFILE ps_6_6
+    NAME kBackgroundPixelShader)
+
+real_compile_shader(real_engine
     SOURCE render/shaders/tone_map.hlsl
     ENTRY vertexMain
     PROFILE vs_6_6

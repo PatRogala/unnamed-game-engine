@@ -10,6 +10,8 @@
 #include <span>
 #include <string_view>
 
+#include "shaders/kBackgroundPixelShader.h"
+#include "shaders/kBackgroundVertexShader.h"
 #include "shaders/kBrdfLookupTableShader.h"
 #include "shaders/kConvolveIrradianceShader.h"
 #include "shaders/kCopyCubeShader.h"
@@ -32,9 +34,10 @@ D3D12_SHADER_BYTECODE bytecode(std::span<const unsigned char> shader) {
 
 constexpr D3D12_SHADER_BYTECODE kNoShader{.pShaderBytecode = nullptr, .BytecodeLength = 0};
 
-// What the mesh and shadow pipelines share: the root signature, no input layout, counterclockwise
-// front faces with back faces culled, and a reversed-Z depth test into a depth buffer of the given
-// format. Neither shader nor render target is set.
+// What the mesh and shadow pipelines share, and the background pipeline starts from: the root
+// signature, no input layout, counterclockwise front faces with back faces culled, and a
+// reversed-Z depth test into a depth buffer of the given format. Neither shader nor render target
+// is set.
 D3D12_GRAPHICS_PIPELINE_STATE_DESC meshPipelineDesc(ID3D12RootSignature& rootSignature,
                                                     DXGI_FORMAT depthFormat) {
     // Direct3D's default treats clockwise corners as the front face; the engine's convention is
@@ -282,6 +285,24 @@ createShadowPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
     desc.RasterizerState.SlopeScaledDepthBias = -slopeScaledDepthBias;
     desc.RasterizerState.DepthBiasClamp = 0.0F;
     return createPipeline(device, desc, L"shadow pipeline");
+}
+
+std::expected<ComPtr<ID3D12PipelineState>, Error>
+createBackgroundPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
+                         DXGI_FORMAT renderTargetFormat, DXGI_FORMAT depthFormat) {
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = meshPipelineDesc(rootSignature, depthFormat);
+    desc.VS = bytecode(kBackgroundVertexShader);
+    desc.PS = bytecode(kBackgroundPixelShader);
+    desc.NumRenderTargets = 1;
+    desc.RTVFormats[0] = renderTargetFormat;
+    // The one triangle covers the target whichever way it winds.
+    desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    // Reversed-Z: a drawable is nearer, at a greater depth, so the triangle's depth of 0 passes
+    // only where the buffer still holds the 0 it was cleared to. Nothing is nearer than a drawable
+    // there afterwards, so the depth is left as it is.
+    desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
+    desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    return createPipeline(device, desc, L"background pipeline");
 }
 
 std::expected<ComPtr<ID3D12PipelineState>, Error>

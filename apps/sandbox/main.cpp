@@ -1,4 +1,5 @@
 #include "real/asset/error.hpp"
+#include "real/asset/hdr_image.hpp"
 #include "real/asset/image.hpp"
 #include "real/asset/model.hpp"
 #include "real/editor/editor_camera.hpp"
@@ -41,6 +42,7 @@
 #include <memory>
 #include <numbers>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -779,13 +781,128 @@ Lighting defaultLighting() {
     return lightingOf(kLightingPresets.front());
 }
 
+// A panorama the Lighting panel offers as the environment, from the assets folder next to the
+// executable (assets/README.md).
+struct EnvironmentChoice {
+    const char* name = "";
+    std::string_view file;
+};
+
+constexpr std::array kEnvironmentChoices{
+    EnvironmentChoice{.name = "Sunny", .file = "qwantani_noon_puresky_2k.hdr"},
+    EnvironmentChoice{.name = "Studio", .file = "studio_small_09_2k.hdr"},
+};
+
+// One environment per choice, made at start-up with the renderer's default illuminance and
+// luminance ceiling; empty where the panorama could not be loaded or the environment made.
+using Environments =
+    std::array<std::optional<real::render::Environment>, kEnvironmentChoices.size()>;
+
+// Makes the environments, logging why any could not be made. The renderer must outlive them.
+Environments createEnvironments(real::render::Renderer& renderer) {
+    Environments environments;
+    const auto directory = real::platform::executableDirectory();
+    if (!directory) {
+        REAL_LOG_ERROR(Application, "could not find the panoramas: {}",
+                       real::platform::toString(directory.error()));
+        return environments;
+    }
+    for (auto&& [made, choice] : std::views::zip(environments, kEnvironmentChoices)) {
+        const std::filesystem::path path = *directory / "assets" / choice.file;
+        const auto panorama = real::asset::loadHdrImage(path);
+        if (!panorama) {
+            REAL_LOG_ERROR(Application, "could not load the panorama '{}': {}", path.string(),
+                           real::asset::toString(panorama.error()));
+            continue;
+        }
+        auto environment =
+            renderer.createEnvironment({.size = panorama->size, .pixels = panorama->pixels});
+        if (!environment) {
+            REAL_LOG_ERROR(Application, "could not make an environment of '{}': {}", path.string(),
+                           real::render::toString(environment.error()));
+            continue;
+        }
+        made = std::move(*environment);
+    }
+    return environments;
+}
+
+// What the Lighting panel edits about the environment, as FrameDesc takes it.
+struct EnvironmentSettings {
+    // An index into kEnvironmentChoices; none shows no environment.
+    std::optional<std::size_t> choice;
+    // In radians; positive turns the environment counterclockwise seen from above.
+    float yaw = 0.0F;
+    bool shown = true;
+};
+
+// The first environment that could be made, shown as the background.
+EnvironmentSettings defaultEnvironmentSettings(const Environments& environments) {
+    const auto made = std::ranges::find_if(
+        environments, [](const auto& environment) { return environment.has_value(); });
+    return {.choice = made != environments.end()
+                          ? std::optional{static_cast<std::size_t>(made - environments.begin())}
+                          : std::nullopt};
+}
+
+// The environment the settings pick, if it could be made.
+const real::render::Environment* chosenEnvironment(const Environments& environments,
+                                                   const EnvironmentSettings& settings) {
+    if (!settings.choice || !environments.at(*settings.choice)) {
+        return nullptr;
+    }
+    return &*environments.at(*settings.choice);
+}
+
+// The Lighting panel's environment controls: which environment, if any, its yaw in degrees, and
+// whether it is shown behind the scene. A choice whose environment could not be made is greyed
+// out.
+void showEnvironmentControls(EnvironmentSettings& settings, const Environments& environments) {
+    const char* const current =
+        settings.choice ? kEnvironmentChoices.at(*settings.choice).name : "None";
+    if (ImGui::BeginCombo("Environment", current)) {
+        if (ImGui::Selectable("None", !settings.choice) && settings.choice) {
+            settings.choice.reset();
+            REAL_LOG_INFO(Application, "no environment");
+        }
+        for (std::size_t index = 0; index < kEnvironmentChoices.size(); ++index) {
+            const bool selected = settings.choice == index;
+            ImGui::BeginDisabled(!environments.at(index).has_value());
+            if (ImGui::Selectable(kEnvironmentChoices.at(index).name, selected) && !selected) {
+                settings.choice = index;
+                REAL_LOG_INFO(Application, "environment {}", kEnvironmentChoices.at(index).name);
+            }
+            ImGui::EndDisabled();
+            if (selected) {
+                ImGui::SetItemDefaultFocus();
+            }
+        }
+        ImGui::EndCombo();
+    }
+    float yaw = settings.yaw;
+    if (ImGui::SliderAngle("Yaw", &yaw, -180.0F, 180.0F, "%.1f deg",
+                           ImGuiSliderFlags_AlwaysClamp) &&
+        std::isfinite(yaw)) {
+        settings.yaw = yaw;
+    }
+    if (ImGui::BeginItemTooltip()) {
+        ImGui::TextUnformatted("Turns the environment about +Y, counterclockwise seen from\n"
+                               "above: at 90 deg what was towards +X is towards -Z");
+        ImGui::EndTooltip();
+    }
+    ImGui::Checkbox("Show as background", &settings.shown);
+}
+
 // The Lighting panel: the light's elevation and azimuth in degrees, its colour and illuminance in
 // lux, and the ambient light's sky and ground, each a colour and a luminance in nits, applied from
 // this frame on, so that normals and shadows can be checked by moving the light
 // (docs/adr/0026-physically-based-shading-in-physical-light-units.md,
 // docs/adr/0028-directional-light-shadows.md). Each preset button sets all of them and
-// editorCamera's exposure. Call it between the tool UI's beginFrame() and endFrame().
-void showLightingPanel(Lighting& lighting, real::editor::EditorCamera& editorCamera) {
+// editorCamera's exposure. Below them, the environment's controls
+// (docs/adr/0029-image-based-lighting-from-an-hdr-environment.md), which the presets leave alone.
+// Call it between the tool UI's beginFrame() and endFrame().
+void showLightingPanel(Lighting& lighting, real::editor::EditorCamera& editorCamera,
+                       EnvironmentSettings& environment, const Environments& environments) {
     const ImGuiViewport& viewport = *ImGui::GetMainViewport();
     const float margin = ImGui::GetFontSize() / 2.0F;
     // In the bottom-right corner, out of the way of the other panels and the stats overlay.
@@ -863,6 +980,8 @@ void showLightingPanel(Lighting& lighting, real::editor::EditorCamera& editorCam
             editorCamera.setExposure(preset.ev100);
         }
     }
+    ImGui::SeparatorText("Environment");
+    showEnvironmentControls(environment, environments);
     ImGui::End();
 }
 
@@ -1130,8 +1249,8 @@ StartingCamera startingCamera(const std::optional<real::editor::Bounds>& modelBo
 }
 
 // Startup and the main loop. Returns false if startup failed. Everything created here is
-// destroyed in reverse order when it returns: the model, the scene, the renderer, the tool UI, the
-// window, then the platform.
+// destroyed in reverse order when it returns: the environments, the model, the scene, the
+// renderer, the tool UI, the window, then the platform.
 bool run(const Options& options) {
     auto platform = real::platform::Platform::create();
     if (!platform) {
@@ -1176,6 +1295,11 @@ bool run(const Options& options) {
     const std::optional<std::filesystem::path> path = modelPath(options);
     const std::optional<PlacedModel> model =
         path ? addModel(*renderer, *path, scene->drawables) : std::nullopt;
+
+    // Failing to make one leaves it out of the Lighting panel. Like the scene, created after the
+    // renderer, so that they are destroyed before it.
+    const Environments environments = createEnvironments(*renderer);
+    EnvironmentSettings environmentSettings = defaultEnvironmentSettings(environments);
 
     const auto [startingView, startingPivotDistance] =
         startingCamera(model ? std::optional{model->bounds} : std::nullopt, window->pixelSize());
@@ -1228,7 +1352,7 @@ bool run(const Options& options) {
         ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
         showCameraPanel(editorCamera, startingView, startingPivotDistance);
         showRenderingPanel(vsync, toneMapper, normalMapping, shadows);
-        showLightingPanel(lighting, editorCamera);
+        showLightingPanel(lighting, editorCamera, environmentSettings, environments);
         showMaterialPanel(cubeSurface);
         showStatsOverlay(stats.latest(), vsync);
 
@@ -1240,15 +1364,19 @@ bool run(const Options& options) {
         }
         // Over a dark blue, in linear colour, that is easy to tell apart from a window nothing
         // was presented to.
-        const real::render::FrameDesc frame{.clearColor = {0.01F, 0.02F, 0.08F, 1.0F},
-                                            .camera = editorCamera.camera(),
-                                            .drawables = scene->drawables,
-                                            .light = directionalLight(lighting),
-                                            .ambient = ambientLight(lighting),
-                                            .shadows = shadows,
-                                            .toneMapper = toneMapper,
-                                            .ui = ui->endFrame(),
-                                            .vsync = vsync};
+        const real::render::FrameDesc frame{
+            .clearColor = {0.01F, 0.02F, 0.08F, 1.0F},
+            .camera = editorCamera.camera(),
+            .drawables = scene->drawables,
+            .light = directionalLight(lighting),
+            .ambient = ambientLight(lighting),
+            .environment = chosenEnvironment(environments, environmentSettings),
+            .environmentYaw = environmentSettings.yaw,
+            .showEnvironment = environmentSettings.shown,
+            .shadows = shadows,
+            .toneMapper = toneMapper,
+            .ui = ui->endFrame(),
+            .vsync = vsync};
         const auto report = renderer->renderFrame(frame);
         if (!report) {
             REAL_LOG_CRITICAL(Application, "could not render a frame: {}",

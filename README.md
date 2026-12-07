@@ -248,7 +248,13 @@ luminance in nits for surfaces facing up, and a ground colour and luminance for 
 down. Its *Noon*, *Overcast* and *Sunset* buttons set the light, the ambient light and the
 camera's exposure together; *Noon* is the default, with the light 45° up, to the right of and
 behind the starting camera, so that shadows fall to the side of what casts them
-([ADR-0026](docs/adr/0026-physically-based-shading-in-physical-light-units.md)). Halfway down
+([ADR-0026](docs/adr/0026-physically-based-shading-in-physical-light-units.md)). Its Environment
+section picks the environment seen behind the scene: none, *Sunny* (the default) or *Studio*,
+made at start-up from the two panoramas in `assets/` at a clear sky's 16 000 lux; its *Yaw* turns
+the environment about +Y, counterclockwise seen from above, so that at 90° what was towards +X is
+towards −Z; and *Show as background* hides it to show the clear colour instead. The environment
+does not light the scene yet: the ambient light still does
+([ADR-0029](docs/adr/0029-image-based-lighting-from-an-hdr-environment.md)). Halfway down
 the right edge, the Cube material panel sets every cube's metallic and roughness, from 0 to 1, to
 see the whole range of the shading on one scene. The
 renderer logs the adapter it chose, the swap chain, the Direct3D 12 runtime it loaded, and which
