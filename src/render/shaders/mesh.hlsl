@@ -6,9 +6,9 @@
 // (docs/adr/0026-physically-based-shading-in-physical-light-units.md), with each pixel facing the
 // way the material's normal texture says (docs/adr/0027-mikktspace-for-tangents.md), in the
 // directional light's shadow (docs/adr/0028-directional-light-shadows.md); and the same meshes into
-// the shadow map. There is no input layout: the vertex shader reads its vertex from the mesh's
-// structured buffer, which it finds in the descriptor heap at the index the renderer passes as a
-// root constant, and the pixel shader finds its textures the same way.
+// each cascade's shadow map. There is no input layout: the vertex shader reads its vertex from the
+// mesh's structured buffer, which it finds in the descriptor heap at the index the renderer passes
+// as a root constant, and the pixel shader finds its textures the same way.
 
 // Must match real::render::Vertex byte for byte; a structured buffer packs it tightly, 48 bytes.
 struct Vertex {
@@ -58,14 +58,24 @@ struct DrawConstants {
     uint normalTextureIndex;
 };
 
+// How many cascades the view is split into. Must match real::render::kCascadeCount.
+static const uint kCascadeCount = 4;
+
 // The frame's constant buffer, set once per frame. Must match FrameConstants in renderer.cpp byte
-// for byte. Constant-buffer packing starts the matrix on a 16-byte row and gives each column one;
-// each float3 after it shares its row with the scalar that follows it, and each colour fills a row
-// whose w is unused.
+// for byte. Constant-buffer packing starts each matrix of the array on a 16-byte row and gives each
+// column one; each float4 fills a row, each float3 shares its row with the scalar that follows it,
+// and each colour fills a row whose w is unused.
 struct FrameConstants {
-    // Maps world space to the shadow map's clip space: orthographic, so w is 1, and reversed-Z,
-    // so a depth nearer the light is greater (docs/adr/0028-directional-light-shadows.md).
-    column_major float4x4 shadowClipFromWorld;
+    // Map world space to each cascade's shadow map's clip space, nearest cascade first:
+    // orthographic, so w is 1, and reversed-Z, so a depth nearer the light is greater
+    // (docs/adr/0028-directional-light-shadows.md).
+    column_major float4x4 shadowClipFromWorld[kCascadeCount];
+    // How far in front of the camera, in metres, each cascade reaches, nearest first; the last is
+    // the shadow distance.
+    float4 cascadeEnds;
+    // How far, in metres, the point looked up in each cascade's shadow map is moved along the
+    // mesh's normal: its normal offset in texels times the size of its texels.
+    float4 cascadeNormalOffsets;
     // World space, one unit long: the opposite of the way the light travels.
     float3 towardsLight;
     // The camera's exposure as a multiplier, 1 / (1.2 × 2^EV100).
@@ -78,16 +88,14 @@ struct FrameConstants {
     float4 groundLuminance;
     // World space, in metres.
     float3 cameraPosition;
-    // How far in front of the camera, in metres, the shadow map reaches.
-    float shadowDistance;
+    // Whether each pixel a cascade covers is tinted with that cascade's colour: 1 if so, 0 if not.
+    uint tintCascades;
     // World space, one unit long: the way the camera looks.
     float3 cameraForward;
-    // Whether the shadow map was drawn this frame: 1 if it was, 0 if not.
+    // Whether the cascades' shadow maps were drawn this frame: 1 if they were, 0 if not.
     uint shadowsEnabled;
-    // Where the shadow map's view is in the descriptor heap.
+    // Where the view of the shadow maps' array, one layer per cascade, is in the descriptor heap.
     uint shadowMapIndex;
-    // How far, in metres, the point looked up in the shadow map is moved along the mesh's normal.
-    float shadowNormalOffset;
     // The spacing of the 3 × 3 grid of shadow map comparisons, in texture coordinates.
     float shadowFilterSpacing;
 };
@@ -153,9 +161,9 @@ Interpolated vertexMain(uint vertexId : SV_VertexID) {
     return output;
 }
 
-// Draws a mesh into the shadow map, depth only, with no pixel shader. The renderer passes the
-// drawable's shadowClipFromWorld × transform as its clipFromLocal; the draw constants' other values
-// are not set.
+// Draws a mesh into a cascade's shadow map, depth only, with no pixel shader. The renderer passes
+// the cascade's shadowClipFromWorld × the drawable's transform as its clipFromLocal; the draw
+// constants' other values are not set.
 float4 shadowVertexMain(uint vertexId : SV_VertexID) : SV_Position {
     const StructuredBuffer<Vertex> vertices = ResourceDescriptorHeap[draw.vertexBufferIndex];
     return mul(draw.clipFromLocal, float4(vertices[vertexId].position, 1.0));
@@ -246,37 +254,63 @@ float3 hemisphereLuminance(float3 direction) {
     return lerp(frame.groundLuminance.rgb, frame.skyLuminance.rgb, direction.y * 0.5 + 0.5);
 }
 
-// How much of the directional light reaches a point: 1 where nothing blocks it, 0 where the shadow
-// map records something nearer the light, and in between across a shadow's edge. Beyond the shadow
-// distance, measured along the camera's line of sight, the map does not reach and every point is
-// lit; outside the map's sides the comparison sampler's border leaves it lit too.
+// Means that no cascade covers a point.
+static const uint kNoCascade = kCascadeCount;
+
+// Which cascade covers a point: the nearest whose slice of the view holds the point's distance in
+// front of the camera, measured along its line of sight. kNoCascade with shadows off and beyond the
+// shadow distance. Each cascade's far end is the next one's near end, so the cascade is the number
+// of far ends the point lies beyond.
+uint cascadeAt(float3 worldPosition) {
+    const float depth = dot(worldPosition - frame.cameraPosition, frame.cameraForward);
+    if (frame.shadowsEnabled == 0 || depth > frame.cascadeEnds.w) {
+        return kNoCascade;
+    }
+    return (uint)dot(float3(depth > frame.cascadeEnds.xyz), float3(1.0, 1.0, 1.0));
+}
+
+// How much of the directional light reaches a point in the given cascade: 1 where nothing blocks
+// it, 0 where the cascade's shadow map records something nearer the light, and in between across a
+// shadow's edge. With no cascade every point is lit; outside the map's sides the comparison
+// sampler's border leaves it lit too. Cascades are not blended across their edges.
 //
 // The point looked up is first moved off its surface along the mesh's normal, which is the
-// surface's true facing rather than the normal texture's bumps (shadow acne, CONTEXT.md). Where the
-// light grazes the surface, depth in the shadow map changes fastest across it, and a move off it
-// takes the point the furthest towards the light, so the offset helps most where acne is worst.
-// The result is the average of a 3 × 3 grid of comparisons around the point (percentage-closer
-// filtering), each already the bilinear blend of four (docs/adr/0028-directional-light-shadows.md).
-float shadow(float3 worldPosition, float3 vertexNormal) {
-    if (frame.shadowsEnabled == 0 ||
-        dot(worldPosition - frame.cameraPosition, frame.cameraForward) > frame.shadowDistance) {
+// surface's true facing rather than the normal texture's bumps (shadow acne, CONTEXT.md), by about
+// the size of one of the cascade's texels. Where the light grazes the surface, depth in the shadow
+// map changes fastest across it, and a move off it takes the point the furthest towards the light,
+// so the offset helps most where acne is worst. The result is the average of a 3 × 3 grid of
+// comparisons around the point (percentage-closer filtering), each already the bilinear blend of
+// four (docs/adr/0028-directional-light-shadows.md).
+float shadow(float3 worldPosition, float3 vertexNormal, uint cascade) {
+    if (cascade == kNoCascade) {
         return 1.0;
     }
-    const float3 lookedUp = worldPosition + vertexNormal * frame.shadowNormalOffset;
+    const float3 lookedUp = worldPosition + vertexNormal * frame.cascadeNormalOffsets[cascade];
     // Orthographic, so w is 1 and needs no division. Clip-space +y points up the map, but texture
     // coordinates run down it.
-    const float4 clip = mul(frame.shadowClipFromWorld, float4(lookedUp, 1.0));
+    const float4 clip = mul(frame.shadowClipFromWorld[cascade], float4(lookedUp, 1.0));
     const float2 uv = clip.xy * float2(0.5, -0.5) + 0.5;
-    const Texture2D<float> shadowMap = ResourceDescriptorHeap[frame.shadowMapIndex];
+    const Texture2DArray<float> shadowMaps = ResourceDescriptorHeap[frame.shadowMapIndex];
     float lit = 0.0;
     [unroll] for (int y = -1; y <= 1; ++y) {
         [unroll] for (int x = -1; x <= 1; ++x) {
             const float2 offset = float2(x, y) * frame.shadowFilterSpacing;
-            lit += shadowMap.SampleCmpLevelZero(shadowSampler, uv + offset, clip.z);
+            lit += shadowMaps.SampleCmpLevelZero(shadowSampler, float3(uv + offset, cascade),
+                                                 clip.z);
         }
     }
     return lit / 9.0;
 }
+
+// The colour each cascade tints the pixels it covers when FrameConstants::tintCascades is set,
+// nearest first: red, green, blue, yellow. Each keeps one or two channels whole and cuts the others
+// to a quarter, so that a pixel's colour tells its cascade apart even in shadow.
+static const float3 kCascadeTints[kCascadeCount] = {
+    float3(1.0, 0.25, 0.25),
+    float3(0.25, 1.0, 0.25),
+    float3(0.25, 0.25, 1.0),
+    float3(1.0, 1.0, 0.25),
+};
 
 // The directional light, in lux, and the hemisphere ambient light, in nits, shaded with the
 // metallic-roughness BRDF; FrameDesc's comment in renderer.hpp gives the whole formula. Light
@@ -315,6 +349,7 @@ float4 pixelMain(Interpolated input) : SV_Target {
     // still sees the triangle; a small floor keeps the visibility term finite there.
     const float nDotV = max(dot(normal, towardsView), 1e-4);
 
+    const uint cascade = cascadeAt(input.worldPosition);
     float3 direct = float3(0.0, 0.0, 0.0);
     const float nDotL = dot(normal, frame.towardsLight);
     if (nDotL > 0.0) {
@@ -326,7 +361,7 @@ float4 pixelMain(Interpolated input) : SV_Target {
         const float3 specular =
             fresnel * ggxDistribution(nDotH, alpha) * smithVisibility(nDotL, nDotV, alpha);
         direct = (diffuse + specular) * frame.lightIlluminance.rgb * nDotL *
-                 shadow(input.worldPosition, vertexNormal);
+                 shadow(input.worldPosition, vertexNormal, cascade);
     }
 
     const float3 reflected = reflect(-towardsView, normal);
@@ -340,5 +375,9 @@ float4 pixelMain(Interpolated input) : SV_Target {
     const Texture2D<float4> emissiveTexture = ResourceDescriptorHeap[draw.emissiveTextureIndex];
     const float3 emitted = draw.emissive * emissiveTexture.Sample(textureSampler, input.uv).rgb;
 
-    return float4((direct + ambient + emitted) * frame.exposure, 1.0);
+    float3 color = direct + ambient + emitted;
+    if (frame.tintCascades != 0 && cascade != kNoCascade) {
+        color *= kCascadeTints[cascade];
+    }
+    return float4(color * frame.exposure, 1.0);
 }

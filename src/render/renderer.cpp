@@ -76,10 +76,12 @@ constexpr std::array kHdrTargetClearColor{0.0F, 0.0F, 0.0F, 0.0F};
 constexpr DXGI_FORMAT kShadowMapFormat = DXGI_FORMAT_R32_TYPELESS;
 constexpr DXGI_FORMAT kShadowMapDepthFormat = DXGI_FORMAT_D32_FLOAT;
 constexpr DXGI_FORMAT kShadowMapShaderFormat = DXGI_FORMAT_R32_FLOAT;
-// The DSV heap holds the camera's depth buffer's view, then the shadow map's.
+// The DSV heap holds the camera's depth buffer's view, then one view of each cascade's layer of the
+// shadow map, nearest first.
 constexpr UINT kDepthBufferViewIndex = 0;
-constexpr UINT kShadowMapViewIndex = 1;
-constexpr UINT kDepthStencilViewCount = 2;
+constexpr UINT kFirstCascadeViewIndex = 1;
+constexpr auto kCascadeLayerCount = static_cast<UINT>(kCascadeCount);
+constexpr UINT kDepthStencilViewCount = kFirstCascadeViewIndex + kCascadeLayerCount;
 // The RTV heap holds one sRGB view per back buffer, then one tool UI view per back buffer, then
 // the high dynamic range target's view.
 constexpr UINT kHdrTargetViewIndex = 2 * kBackBufferCount;
@@ -140,42 +142,50 @@ static_assert(offsetof(DrawConstants, normalTextureIndex) == 44 * sizeof(float))
 static_assert(sizeof(DrawConstants) / sizeof(std::uint32_t) == detail::kDrawConstantCount);
 
 // The constants of one frame, which the pixel shader reads from a constant buffer as its own
-// FrameConstants (src/render/shaders/mesh.hlsl): HLSL packs the column-major matrix as four
-// 16-byte columns, as glm::mat4 is stored; then each glm::vec3 shares a 16-byte row with the float
-// or integer after it, and each colour fills a row whose w is unused.
+// FrameConstants (src/render/shaders/mesh.hlsl): HLSL packs each column-major matrix of the array
+// as four 16-byte columns, as glm::mat4 is stored, one after another; then each glm::vec4 fills a
+// 16-byte row, each glm::vec3 shares a row with the float or integer after it, and each colour
+// fills a row whose w is unused.
 struct FrameConstants {
-    glm::mat4 shadowClipFromWorld{1.0F};
+    // One per cascade, nearest first.
+    std::array<glm::mat4, kCascadeCount> shadowClipFromWorld{};
+    // Each cascade's far end and normal offset, in metres, in x, y, z and w, nearest first.
+    glm::vec4 cascadeEnds{0.0F, 0.0F, 0.0F, 0.0F};
+    glm::vec4 cascadeNormalOffsets{0.0F, 0.0F, 0.0F, 0.0F};
     glm::vec3 towardsLight{0.0F, 1.0F, 0.0F};
     float exposure = 1.0F;
     glm::vec4 lightIlluminance{0.0F, 0.0F, 0.0F, 0.0F};
     glm::vec4 skyLuminance{0.0F, 0.0F, 0.0F, 0.0F};
     glm::vec4 groundLuminance{0.0F, 0.0F, 0.0F, 0.0F};
     glm::vec3 cameraPosition{0.0F, 0.0F, 0.0F};
-    float shadowDistance = 0.0F;
+    std::uint32_t tintCascades = 0;
     glm::vec3 cameraForward{0.0F, 0.0F, -1.0F};
     std::uint32_t shadowsEnabled = 0;
     std::uint32_t shadowMapIndex = 0;
-    float shadowNormalOffset = 0.0F;
     float shadowFilterSpacing = 0.0F;
 };
+// The cascades' ends and normal offsets each fill one float4.
+static_assert(kCascadeCount == 4);
 static_assert(std::is_trivially_copyable_v<FrameConstants>);
 static_assert(offsetof(FrameConstants, shadowClipFromWorld) == 0);
-static_assert(offsetof(FrameConstants, towardsLight) == 16 * sizeof(float));
-static_assert(offsetof(FrameConstants, exposure) == 19 * sizeof(float));
-static_assert(offsetof(FrameConstants, lightIlluminance) == 20 * sizeof(float));
-static_assert(offsetof(FrameConstants, skyLuminance) == 24 * sizeof(float));
-static_assert(offsetof(FrameConstants, groundLuminance) == 28 * sizeof(float));
-static_assert(offsetof(FrameConstants, cameraPosition) == 32 * sizeof(float));
-static_assert(offsetof(FrameConstants, shadowDistance) == 35 * sizeof(float));
-static_assert(offsetof(FrameConstants, cameraForward) == 36 * sizeof(float));
-static_assert(offsetof(FrameConstants, shadowsEnabled) == 39 * sizeof(float));
-static_assert(offsetof(FrameConstants, shadowMapIndex) == 40 * sizeof(float));
-static_assert(offsetof(FrameConstants, shadowNormalOffset) == 41 * sizeof(float));
-static_assert(offsetof(FrameConstants, shadowFilterSpacing) == 42 * sizeof(float));
-static_assert(sizeof(FrameConstants) == 43 * sizeof(float));
+static_assert(offsetof(FrameConstants, cascadeEnds) == 64 * sizeof(float));
+static_assert(offsetof(FrameConstants, cascadeNormalOffsets) == 68 * sizeof(float));
+static_assert(offsetof(FrameConstants, towardsLight) == 72 * sizeof(float));
+static_assert(offsetof(FrameConstants, exposure) == 75 * sizeof(float));
+static_assert(offsetof(FrameConstants, lightIlluminance) == 76 * sizeof(float));
+static_assert(offsetof(FrameConstants, skyLuminance) == 80 * sizeof(float));
+static_assert(offsetof(FrameConstants, groundLuminance) == 84 * sizeof(float));
+static_assert(offsetof(FrameConstants, cameraPosition) == 88 * sizeof(float));
+static_assert(offsetof(FrameConstants, tintCascades) == 91 * sizeof(float));
+static_assert(offsetof(FrameConstants, cameraForward) == 92 * sizeof(float));
+static_assert(offsetof(FrameConstants, shadowsEnabled) == 95 * sizeof(float));
+static_assert(offsetof(FrameConstants, shadowMapIndex) == 96 * sizeof(float));
+static_assert(offsetof(FrameConstants, shadowFilterSpacing) == 97 * sizeof(float));
+static_assert(sizeof(FrameConstants) == 98 * sizeof(float));
 // Each frame slot's constants start at a multiple of 256 bytes, as a constant buffer view needs.
-constexpr UINT64 kFrameConstantsStride = D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT;
-static_assert(sizeof(FrameConstants) <= kFrameConstantsStride);
+constexpr UINT64 kFrameConstantsStride =
+    (sizeof(FrameConstants) + D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT - 1) /
+    D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT * D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT;
 
 // The root constants of the tone map pass, which its pixel shader reads as its own
 // ToneMapConstants (src/render/shaders/tone_map.hlsl): the clear colour in one 16-byte row, then
@@ -312,7 +322,7 @@ struct RendererState {
     // One depth buffer the size of the back buffers, shared by every frame: the queue runs frames
     // one after another, so no two use it at once. It stays in the depth-write layout.
     ComPtr<ID3D12Resource> depthBuffer;
-    // Holds the depth buffer's view, then the shadow map's.
+    // Holds the depth buffer's view, then one view of each cascade's layer of the shadow map.
     ComPtr<ID3D12DescriptorHeap> dsvHeap;
     UINT dsvDescriptorSize = 0;
     // The high dynamic range target the scene is drawn into, the size of the back buffers and,
@@ -322,12 +332,13 @@ struct RendererState {
     // The index in the shader heap of the view the tone map pass reads it through. Held for as
     // long as the renderer exists, and rewritten when the target is recreated.
     UINT hdrTargetDescriptor = 0;
-    // The directional light's shadow map, shadowMapSize texels square, kept for as long as the
-    // renderer exists. Between frames it is in the depth-write layout; a frame with shadows moves
-    // it to the shader-resource layout for the scene and back.
+    // The directional light's shadow maps, one layer of an array per cascade, each shadowMapSize
+    // texels square, kept for as long as the renderer exists. Between frames the array is in the
+    // depth-write layout; a frame with shadows moves it to the shader-resource layout for the scene
+    // and back.
     ComPtr<ID3D12Resource> shadowMap;
     int shadowMapSize = 0;
-    // The index in the shader heap of the view the mesh pipeline samples it through.
+    // The index in the shader heap of the view the mesh pipeline samples every layer through.
     UINT shadowMapDescriptor = 0;
     // One FrameConstants per frame slot, kFrameConstantsStride bytes apart, in memory the CPU
     // writes and the GPU reads. A slot's are rewritten only once the GPU has finished its previous
@@ -910,9 +921,10 @@ std::expected<void, HRESULT> createHdrTarget(detail::RendererState& state, glm::
     return {};
 }
 
-// Creates the directional light's shadow map, size texels square, with the view the shadow pass
-// draws into it through and the view the mesh pipeline samples it through. Fails with
-// PipelineCreationFailed, as it is part of what drawing needs.
+// Creates the directional light's shadow maps, one layer of an array per cascade, each size texels
+// square, with a view of each layer the shadow pass draws into it through and the view of the whole
+// array the mesh pipeline samples it through. Fails with PipelineCreationFailed, as it is part of
+// what drawing needs.
 std::expected<void, Error> createShadowMap(detail::RendererState& state, int size) {
     // Enhanced Barriers' creation call, which takes a layout rather than a legacy state
     // (docs/adr/0007-direct3d-12-on-windows.md).
@@ -933,7 +945,7 @@ std::expected<void, Error> createShadowMap(detail::RendererState& state, int siz
         .Alignment = 0,
         .Width = static_cast<UINT64>(size),
         .Height = static_cast<UINT>(size),
-        .DepthOrArraySize = 1,
+        .DepthOrArraySize = static_cast<UINT16>(kCascadeLayerCount),
         .MipLevels = 1,
         .Format = kShadowMapFormat,
         .SampleDesc = {.Count = 1, .Quality = 0},
@@ -956,22 +968,26 @@ std::expected<void, Error> createShadowMap(detail::RendererState& state, int siz
     }
     shadowMap->SetName(L"shadow map");
 
-    const D3D12_DEPTH_STENCIL_VIEW_DESC depthView{
-        .Format = kShadowMapDepthFormat,
-        .ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D,
-        .Flags = D3D12_DSV_FLAG_NONE,
-        .Texture2D = {.MipSlice = 0},
-    };
-    state.device->CreateDepthStencilView(shadowMap.Get(), &depthView,
-                                         dsvAt(state, kShadowMapViewIndex));
+    for (UINT cascade = 0; cascade < kCascadeLayerCount; ++cascade) {
+        const D3D12_DEPTH_STENCIL_VIEW_DESC depthView{
+            .Format = kShadowMapDepthFormat,
+            .ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY,
+            .Flags = D3D12_DSV_FLAG_NONE,
+            .Texture2DArray = {.MipSlice = 0, .FirstArraySlice = cascade, .ArraySize = 1},
+        };
+        state.device->CreateDepthStencilView(shadowMap.Get(), &depthView,
+                                             dsvAt(state, kFirstCascadeViewIndex + cascade));
+    }
     const D3D12_SHADER_RESOURCE_VIEW_DESC shaderView{
         .Format = kShadowMapShaderFormat,
-        .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+        .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
         .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-        .Texture2D = {.MostDetailedMip = 0,
-                      .MipLevels = 1,
-                      .PlaneSlice = 0,
-                      .ResourceMinLODClamp = 0.0F},
+        .Texture2DArray = {.MostDetailedMip = 0,
+                           .MipLevels = 1,
+                           .FirstArraySlice = 0,
+                           .ArraySize = kCascadeLayerCount,
+                           .PlaneSlice = 0,
+                           .ResourceMinLODClamp = 0.0F},
     };
     state.device->CreateShaderResourceView(shadowMap.Get(), &shaderView,
                                            shaderDescriptorAt(state, state.shadowMapDescriptor));
@@ -1749,26 +1765,34 @@ FrameConstants frameConstants(const detail::RendererState& state, const FrameDes
     REAL_ASSERT(std::isfinite(frame.shadows.normalOffset) && frame.shadows.normalOffset >= 0.0F &&
                     std::isfinite(frame.shadows.filterRadius) && frame.shadows.filterRadius >= 0.0F,
                 "the shadows' normal offset and filter radius must be finite and not negative");
+    REAL_ASSERT(frame.shadows.splitBlend >= 0.0F && frame.shadows.splitBlend <= 1.0F,
+                "the shadows' split blend must be from 0 to 1");
     FrameConstants constants{
-        .shadowClipFromWorld = glm::mat4{1.0F},
         .towardsLight = -glm::normalize(frame.light.direction),
         .exposure = exposureMultiplier(frame.camera),
         .lightIlluminance = glm::vec4{frame.light.color * frame.light.illuminance, 0.0F},
         .skyLuminance = glm::vec4{frame.ambient.sky, 0.0F},
         .groundLuminance = glm::vec4{frame.ambient.ground, 0.0F},
         .cameraPosition = frame.camera.position,
-        .shadowDistance = frame.shadows.distance,
+        .tintCascades = frame.shadows.tintCascades ? 1U : 0U,
         .cameraForward = frame.camera.orientation * glm::vec3{0.0F, 0.0F, -1.0F},
         .shadowsEnabled = drawsShadows ? 1U : 0U,
         .shadowMapIndex = state.shadowMapDescriptor};
     if (drawsShadows) {
-        constants.shadowClipFromWorld =
-            shadowClipFromWorld(frame.camera, aspectRatio(state), frame.light.direction,
-                                frame.shadows.distance, state.shadowMapSize);
-        constants.shadowNormalOffset = frame.shadows.normalOffset *
-                                       shadowTexelSize(frame.camera, aspectRatio(state),
-                                                       frame.shadows.distance, state.shadowMapSize);
-        // Texture coordinates run from 0 to 1 across the whole map.
+        const auto slices =
+            cascadeSlices(frame.camera.nearPlane, frame.shadows.distance, frame.shadows.splitBlend);
+        for (std::size_t cascade = 0; cascade < kCascadeCount; ++cascade) {
+            const ViewSlice slice = slices.at(cascade);
+            constants.shadowClipFromWorld.at(cascade) =
+                shadowClipFromWorld(frame.camera, aspectRatio(state), frame.light.direction, slice,
+                                    state.shadowMapSize);
+            const auto component = static_cast<glm::length_t>(cascade);
+            constants.cascadeEnds[component] = slice.farDistance;
+            constants.cascadeNormalOffsets[component] =
+                frame.shadows.normalOffset *
+                shadowTexelSize(frame.camera, aspectRatio(state), slice, state.shadowMapSize);
+        }
+        // Texture coordinates run from 0 to 1 across each layer.
         constants.shadowFilterSpacing =
             frame.shadows.filterRadius / static_cast<float>(state.shadowMapSize);
     }
@@ -1872,33 +1896,38 @@ std::expected<void, Error> updateShadowPipeline(detail::RendererState& state,
     return {};
 }
 
-// Records clearing the shadow map and drawing every drawable's mesh into it from the light, then
-// moving it to the layout the mesh pipeline samples it in. recordRootSetup() must have been
-// recorded; this sets its own viewport.
-void recordShadowMap(detail::RendererState& state, const FrameDesc& frame,
-                     const glm::mat4& shadowClipFromWorld) {
+// Records, for each cascade, clearing its layer of the shadow map and drawing every drawable's mesh
+// into it from the light, then moving the whole array to the layout the mesh pipeline samples it
+// in. recordRootSetup() must have been recorded; this sets its own viewport.
+void recordShadowMaps(detail::RendererState& state, const FrameDesc& frame,
+                      const std::array<glm::mat4, kCascadeCount>& shadowClipFromWorld) {
     ID3D12GraphicsCommandList7& list = *state.commandList.Get();
     // Every frame leaves the shadow map in the depth-write layout, and nothing earlier in this list
     // has used it, so it needs no barrier here.
-    const D3D12_CPU_DESCRIPTOR_HANDLE depth = dsvAt(state, kShadowMapViewIndex);
-    list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, kDepthClearValue, 0, 0, nullptr);
     list.SetPipelineState(state.shadowPipeline.Get());
-    list.OMSetRenderTargets(0, nullptr, FALSE, &depth);
     recordViewport(list, glm::ivec2{state.shadowMapSize});
     list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
-    for (const Drawable& drawable : frame.drawables) {
-        const detail::MeshState* const mesh = drawnMesh(state, drawable);
-        if (mesh == nullptr) {
-            continue;
+    for (std::size_t cascade = 0; cascade < kCascadeCount; ++cascade) {
+        const D3D12_CPU_DESCRIPTOR_HANDLE depth =
+            dsvAt(state, kFirstCascadeViewIndex + static_cast<UINT>(cascade));
+        list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, kDepthClearValue, 0, 0, nullptr);
+        list.OMSetRenderTargets(0, nullptr, FALSE, &depth);
+        // Every drawable, without culling: what lies outside a cascade is clipped away.
+        for (const Drawable& drawable : frame.drawables) {
+            const detail::MeshState* const mesh = drawnMesh(state, drawable);
+            if (mesh == nullptr) {
+                continue;
+            }
+            // The shadow vertex shader reads only these two.
+            const DrawConstants constants{.clipFromLocal =
+                                              shadowClipFromWorld.at(cascade) * drawable.transform,
+                                          .vertexBufferIndex = mesh->vertexDescriptor};
+            list.SetGraphicsRoot32BitConstants(detail::kDrawConstantsParameter,
+                                               detail::kDrawConstantCount, &constants, 0);
+            list.IASetIndexBuffer(&mesh->indexView);
+            list.DrawIndexedInstanced(mesh->indexCount, 1, 0, 0, 0);
         }
-        // The shadow vertex shader reads only these two.
-        const DrawConstants constants{.clipFromLocal = shadowClipFromWorld * drawable.transform,
-                                      .vertexBufferIndex = mesh->vertexDescriptor};
-        list.SetGraphicsRoot32BitConstants(detail::kDrawConstantsParameter,
-                                           detail::kDrawConstantCount, &constants, 0);
-        list.IASetIndexBuffer(&mesh->indexView);
-        list.DrawIndexedInstanced(mesh->indexCount, 1, 0, 0, 0);
     }
     recordBarrier(list, *state.shadowMap.Get(), kDrawingShadows, kSamplingShadows);
 }
@@ -1995,10 +2024,10 @@ void recordToolUi(detail::RendererState& state, ImDrawData& ui,
     state.toolUi->record(list, ui);
 }
 
-// Records writing the frame's constants, drawing the shadow map if the frame has shadows, clearing
-// the high dynamic range target and the depth buffer, drawing the frame's drawables into them,
-// tone mapping the result into the current back buffer over the clear
-// colour, drawing the tool UI over it and, if a readback is given, copying the back buffer there.
+// Records writing the frame's constants, drawing the cascades' shadow maps if the frame has
+// shadows, clearing the high dynamic range target and the depth buffer, drawing the frame's
+// drawables into them, tone mapping the result into the current back buffer over the clear colour,
+// drawing the tool UI over it and, if a readback is given, copying the back buffer there.
 std::expected<void, Error> recordFrame(detail::RendererState& state, detail::FrameSlot& slot,
                                        UINT slotIndex, const FrameDesc& frame,
                                        const Readback* readback) {
@@ -2034,7 +2063,7 @@ std::expected<void, Error> recordFrame(detail::RendererState& state, detail::Fra
     const FrameConstants constants = frameConstants(state, frame, drawsShadows);
     recordRootSetup(state, writeFrameConstants(state, slotIndex, constants));
     if (drawsShadows) {
-        recordShadowMap(state, frame, constants.shadowClipFromWorld);
+        recordShadowMaps(state, frame, constants.shadowClipFromWorld);
     }
     recordViewport(list, state.swapChainSize);
     if (!frame.drawables.empty()) {
