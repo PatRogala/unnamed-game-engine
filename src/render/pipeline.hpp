@@ -3,6 +3,7 @@
 
 #include "real/render/error.hpp"
 
+#include <cstdint>
 #include <expected>
 
 #include "d3d12.hpp"
@@ -44,8 +45,8 @@ static_assert(kDrawConstantCount + 2 <= 64);
 // ConstantBuffer at register b0, set for each dispatch.
 inline constexpr UINT kComputeConstantsParameter = 0;
 // How many 32-bit values the compute root constants hold: as many as the compute shader that needs
-// the most. The BRDF lookup table's needs only the index of its table's unordered-access view.
-inline constexpr UINT kComputeConstantCount = 1;
+// the most. The environment's need the indices of the views they read and write and a roughness.
+inline constexpr UINT kComputeConstantCount = 3;
 
 // The one root signature every graphics pipeline uses. It lets shaders index the CBV/SRV/UAV
 // descriptor heap directly (ResourceDescriptorHeap[]), passes them the draw and frame constants,
@@ -62,7 +63,10 @@ inline constexpr UINT kComputeConstantCount = 1;
 createRootSignature(ID3D12Device& device);
 
 // The one root signature every compute pipeline uses: like the graphics one, it lets shaders index
-// the descriptor heap directly, and it passes them kComputeConstantCount root constants. Fails with
+// the descriptor heap directly, and it passes them kComputeConstantCount root constants. Its one
+// static sampler, at register s0, filters linearly between texels and mip levels, repeats across a
+// texture's left and right edges and is clamped at its top and bottom ones, as an equirectangular
+// panorama needs (docs/adr/0029-image-based-lighting-from-an-hdr-environment.md). Fails with
 // PipelineCreationFailed.
 [[nodiscard]] std::expected<ComPtr<ID3D12RootSignature>, Error>
 createComputeRootSignature(ID3D12Device& device);
@@ -91,13 +95,26 @@ createShadowPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
 createToneMapPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
                       DXGI_FORMAT renderTargetFormat);
 
-// The side of the BRDF lookup table shader's square thread groups. Must match its numthreads.
-inline constexpr UINT kBrdfLookupTableGroupSize = 8;
+// The side of every compute shader's square thread groups. Must match their numthreads.
+inline constexpr UINT kComputeGroupSize = 8;
 
-// The pipeline that fills the BRDF lookup table, one thread per texel. Fails with
+// The renderer's compute shaders (docs/adr/0029-image-based-lighting-from-an-hdr-environment.md).
+enum class ComputeShader : std::uint8_t {
+    // Fills the BRDF lookup table (src/render/shaders/brdf_lookup_table.hlsl).
+    BrdfLookupTable,
+    // The passes that make an environment's cubemaps (src/render/shaders/environment.hlsl).
+    PanoramaToCube,
+    DownsampleCube,
+    CopyCube,
+    PrefilterSpecular,
+    ConvolveIrradiance,
+};
+
+// The pipeline that runs the compute shader, one thread per texel it writes. Fails with
 // PipelineCreationFailed.
 [[nodiscard]] std::expected<ComPtr<ID3D12PipelineState>, Error>
-createBrdfLookupTablePipeline(ID3D12Device& device, ID3D12RootSignature& computeRootSignature);
+createComputePipeline(ID3D12Device& device, ID3D12RootSignature& computeRootSignature,
+                      ComputeShader shader);
 
 } // namespace real::render::detail
 

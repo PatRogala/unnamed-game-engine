@@ -21,6 +21,7 @@ add_executable(real_engine_tests
     platform_tests.cpp
     render_adapter_tests.cpp
     render_camera_tests.cpp
+    render_panorama_tests.cpp
     render_shading_tests.cpp
     render_shadow_fitting_tests.cpp
     tool_ui_tests.cpp
@@ -59,6 +60,11 @@ target_link_libraries(real_render_gpu_tests
     PRIVATE
         real::engine
         Catch2::Catch2WithMain)
+
+# The environment tests make one from a panorama in assets/.
+target_compile_definitions(real_render_gpu_tests
+    PRIVATE
+        REAL_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets")
 
 real_use_agility_sdk(real_render_gpu_tests)
 

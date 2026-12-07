@@ -1,3 +1,4 @@
+#include "real/asset/hdr_image.hpp"
 #include "real/platform/platform.hpp"
 #include "real/platform/window.hpp"
 #include "real/render/renderer.hpp"
@@ -22,14 +23,18 @@
 #include <glm/vec4.hpp>
 #include <glm/vector_relational.hpp>
 
+#include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <numbers>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <utility>
 #include <vector>
@@ -2115,4 +2120,275 @@ TEST_CASE("The BRDF lookup table holds the integral's known values", "[render][g
             CHECK_THAT(texelAt(table, x, y).y, Catch::Matchers::WithinAbs(expected.y, 0.005));
         }
     }
+}
+
+namespace {
+
+namespace environment = real::render::detail;
+
+using environment::EnvironmentCube;
+
+// A panorama of the given size whose every pixel is the given colour.
+std::vector<float> uniformPanorama(glm::ivec2 size, glm::vec3 color) {
+    std::vector<float> pixels;
+    pixels.reserve(static_cast<std::size_t>(size.x) * static_cast<std::size_t>(size.y) * 3);
+    for (int pixel = 0; pixel < size.x * size.y; ++pixel) {
+        pixels.insert(pixels.end(), {color.x, color.y, color.z});
+    }
+    return pixels;
+}
+
+// The direction the pixel at (column, row) of a panorama of the given size sees, through its
+// centre, worked out from docs/math-conventions.md rather than with the renderer's own code.
+glm::vec3 panoramaDirection(glm::ivec2 size, int column, int row) {
+    const float u = (static_cast<float>(column) + 0.5F) / static_cast<float>(size.x);
+    const float v = (static_cast<float>(row) + 0.5F) / static_cast<float>(size.y);
+    const float theta = v * std::numbers::pi_v<float>;
+    const float phi = (u - 0.5F) * 2.0F * std::numbers::pi_v<float>;
+    return {std::sin(theta) * std::sin(phi), std::cos(theta), -std::sin(theta) * std::cos(phi)};
+}
+
+// One mip level of one of the environment's cubemaps, read back through REQUIRE.
+std::vector<glm::vec4> cubeLevel(real::render::Renderer& renderer,
+                                 const real::render::Environment& made, EnvironmentCube cube,
+                                 int level) {
+    auto texels = environment::readEnvironmentCube(renderer, made, cube, level);
+    REQUIRE(texels.has_value());
+    return std::move(*texels);
+}
+
+// The side of a cubemap's faces at a mip level.
+int levelSide(int side, int level) {
+    return std::max(side >> level, 1);
+}
+
+// The index of the first texel whose colour is not within the relative tolerance of the expected
+// one, or whose alpha is not 1; none if every texel is.
+std::optional<std::size_t> firstTexelNotNear(std::span<const glm::vec4> texels, glm::vec3 expected,
+                                             float tolerance) {
+    const auto notNear = [expected, tolerance](glm::vec4 texel) {
+        const glm::vec3 difference = glm::abs(glm::vec3{texel} - expected);
+        return glm::any(glm::greaterThan(difference, expected * tolerance)) || texel.w != 1.0F;
+    };
+    const auto found = std::ranges::find_if(texels, notNear);
+    if (found == texels.end()) {
+        return std::nullopt;
+    }
+    return static_cast<std::size_t>(found - texels.begin());
+}
+
+// The illuminance a uniform panorama is scaled to in the tests, and its colour, whose luminance
+// is about 0.97 nits before scaling.
+constexpr float kRequestedIlluminance = 1000.0F;
+const glm::vec3 kUniformColor{0.5F, 1.0F, 2.0F};
+
+// The colour kUniformColor becomes once scaled to kRequestedIlluminance: a uniform panorama of L
+// nits gives a surface facing up π L lux.
+glm::vec3 scaledUniformColor() {
+    const float luminance =
+        (0.2126F * kUniformColor.x) + (0.7152F * kUniformColor.y) + (0.0722F * kUniformColor.z);
+    return kUniformColor * (kRequestedIlluminance / (std::numbers::pi_v<float> * luminance));
+}
+
+// An environment made from a small uniform panorama of kUniformColor, through REQUIRE.
+real::render::Environment uniformEnvironment(real::render::Renderer& renderer) {
+    const glm::ivec2 size{64, 32};
+    const std::vector<float> pixels = uniformPanorama(size, kUniformColor);
+    auto made = renderer.createEnvironment(
+        {.size = size, .pixels = pixels, .illuminance = kRequestedIlluminance});
+    REQUIRE(made.has_value());
+    return std::move(*made);
+}
+
+} // namespace
+
+TEST_CASE("An environment made from a uniform panorama holds its scaled colour in every cubemap",
+          "[render][gpu][environment]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "environment test", .hidden = true});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+    const real::render::Environment made = uniformEnvironment(*renderer);
+    const glm::vec3 expected = scaledUniformColor();
+    // 16-bit floats keep about three decimal digits.
+    constexpr float kTolerance = 0.002F;
+
+    SECTION("the source, at every level") {
+        const int levels =
+            std::bit_width(static_cast<unsigned int>(environment::kEnvironmentSourceSize));
+        for (int level = 0; level < levels; ++level) {
+            CAPTURE(level);
+            const std::vector<glm::vec4> texels =
+                cubeLevel(*renderer, made, EnvironmentCube::Source, level);
+            const auto side =
+                static_cast<std::size_t>(levelSide(environment::kEnvironmentSourceSize, level));
+            REQUIRE(texels.size() == 6 * side * side);
+            CHECK_FALSE(firstTexelNotNear(texels, expected, kTolerance).has_value());
+        }
+    }
+
+    SECTION("the specular cubemap, at every roughness") {
+        for (int level = 0; level < environment::kEnvironmentSpecularMipCount; ++level) {
+            CAPTURE(level);
+            const std::vector<glm::vec4> texels =
+                cubeLevel(*renderer, made, EnvironmentCube::Specular, level);
+            const auto side =
+                static_cast<std::size_t>(levelSide(environment::kEnvironmentSpecularSize, level));
+            REQUIRE(texels.size() == 6 * side * side);
+            CHECK_FALSE(firstTexelNotNear(texels, expected, kTolerance).has_value());
+        }
+    }
+
+    SECTION("the irradiance cubemap, as the illuminance in lux: π times the luminance") {
+        const std::vector<glm::vec4> texels =
+            cubeLevel(*renderer, made, EnvironmentCube::Irradiance, 0);
+        constexpr auto kSide = static_cast<std::size_t>(environment::kEnvironmentIrradianceSize);
+        REQUIRE(texels.size() == 6 * kSide * kSide);
+        CHECK_FALSE(firstTexelNotNear(texels, std::numbers::pi_v<float> * expected, kTolerance)
+                        .has_value());
+    }
+}
+
+TEST_CASE("A panorama lit only towards +X lights only the source cubemap's +X face, where Direct3D "
+          "puts it",
+          "[render][gpu][environment]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "environment test", .hidden = true});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    // A spot 10 degrees across around a direction towards +X, a little up and a little towards
+    // −Z, so that it lands off the face's centre in a known corner, well inside the face: the face
+    // reaches 45 degrees from its centre and the spot about 27.
+    const glm::vec3 towardsSpot = glm::normalize(glm::vec3{1.0F, 0.3F, -0.3F});
+    const glm::ivec2 size{256, 128};
+    std::vector<float> pixels;
+    for (int row = 0; row < size.y; ++row) {
+        for (int column = 0; column < size.x; ++column) {
+            const bool lit = glm::dot(panoramaDirection(size, column, row), towardsSpot) >
+                             std::cos(glm::radians(10.0F));
+            const float value = lit ? 1.0F : 0.0F;
+            pixels.insert(pixels.end(), {value, value, value});
+        }
+    }
+    auto made = renderer->createEnvironment(
+        {.size = size, .pixels = pixels, .illuminance = 1000.0F, .luminanceCeiling = 1.0e9F});
+    REQUIRE(made.has_value());
+
+    const std::vector<glm::vec4> texels = cubeLevel(*renderer, *made, EnvironmentCube::Source, 0);
+    constexpr auto kSide = static_cast<std::size_t>(environment::kEnvironmentSourceSize);
+    REQUIRE(texels.size() == 6 * kSide * kSide);
+
+    // Faces in Direct3D's order: +X first.
+    const std::span all{texels};
+    const std::span positiveX = all.first(kSide * kSide);
+    const std::span otherFaces = all.subspan(kSide * kSide);
+    CHECK(std::ranges::all_of(otherFaces, [](glm::vec4 texel) {
+        return texel.x == 0.0F && texel.y == 0.0F && texel.z == 0.0F;
+    }));
+
+    // Direct3D's +X face sees (1, −t, −s) at (s, t), each from −1 at the face's left and top edges
+    // to 1 at its right and bottom ones: the spot's centre is at s = 0.3 and t = −0.3, to the right
+    // of the face's centre and above it.
+    double total = 0.0;
+    glm::dvec2 weighted{0.0, 0.0};
+    for (const auto [index, texel] : std::views::enumerate(positiveX)) {
+        const auto column = static_cast<std::size_t>(index) % kSide;
+        const auto row = static_cast<std::size_t>(index) / kSide;
+        const auto brightness = static_cast<double>(texel.x);
+        total += brightness;
+        weighted += brightness *
+                    glm::dvec2{static_cast<double>(column) + 0.5, static_cast<double>(row) + 0.5};
+    }
+    REQUIRE(total > 0.0);
+    const glm::dvec2 centre = weighted / total / static_cast<double>(kSide);
+    CHECK_THAT(centre.x, Catch::Matchers::WithinAbs(0.65, 0.02));
+    CHECK_THAT(centre.y, Catch::Matchers::WithinAbs(0.35, 0.02));
+}
+
+TEST_CASE("An environment still reads back after it and its renderer are moved, and may be "
+          "destroyed right after a frame",
+          "[render][gpu][environment]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "environment test", .hidden = true});
+    REQUIRE(window.has_value());
+    auto created = real::render::Renderer::create(*window);
+    REQUIRE(created.has_value());
+    real::render::Renderer renderer = std::move(*created);
+
+    {
+        real::render::Environment first = uniformEnvironment(renderer);
+        real::render::Environment moved = std::move(first);
+        REQUIRE(renderer.renderFrame({}).has_value());
+        const std::vector<glm::vec4> smallest = cubeLevel(
+            renderer, moved, EnvironmentCube::Source,
+            std::bit_width(static_cast<unsigned int>(environment::kEnvironmentSourceSize)) - 1);
+        REQUIRE(smallest.size() == 6);
+        CHECK_FALSE(firstTexelNotNear(smallest, scaledUniformColor(), 0.002F).has_value());
+        REQUIRE(renderer.renderFrame({}).has_value());
+    }
+    for (int frame = 0; frame < 5; ++frame) {
+        REQUIRE(renderer.renderFrame({}).has_value());
+    }
+    // The renderer is destroyed last; one that outlived an environment would fail an assertion.
+}
+
+TEST_CASE("Making an environment passes GPU-based validation", "[render][gpu][environment]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "environment test", .hidden = true});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window, {.gpuBasedValidation = true});
+    REQUIRE(renderer.has_value());
+
+    // Any message from the debug layer fails an assertion.
+    const real::render::Environment made = uniformEnvironment(*renderer);
+    REQUIRE(renderer->renderFrame({}).has_value());
+}
+
+TEST_CASE("An environment made from the sunny 2K panorama gives a surface facing up the "
+          "illuminance asked for",
+          "[render][gpu][environment]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "environment test", .hidden = true});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+    const auto panorama = real::asset::loadHdrImage(std::filesystem::path{REAL_ASSETS_DIR} /
+                                                    "qwantani_noon_puresky_2k.hdr");
+    REQUIRE(panorama.has_value());
+
+    // The defaults: the illuminance of a clear sky, and the ceiling chosen for this panorama.
+    const real::render::EnvironmentDesc desc{.size = panorama->size, .pixels = panorama->pixels};
+    auto made = renderer->createEnvironment(desc);
+    REQUIRE(made.has_value());
+
+    // The four texels around the centre of the irradiance cubemap's +Y face face within 3 degrees
+    // of straight up, which changes what they receive from this sky by well under a percent.
+    const std::vector<glm::vec4> irradiance =
+        cubeLevel(*renderer, *made, EnvironmentCube::Irradiance, 0);
+    constexpr auto kSide = static_cast<std::size_t>(environment::kEnvironmentIrradianceSize);
+    constexpr std::size_t kPositiveY = 2;
+    glm::vec3 upward{0.0F};
+    for (const std::size_t row : {(kSide / 2) - 1, kSide / 2}) {
+        for (const std::size_t column : {(kSide / 2) - 1, kSide / 2}) {
+            upward +=
+                glm::vec3{irradiance.at((kPositiveY * kSide * kSide) + (row * kSide) + column)} /
+                4.0F;
+        }
+    }
+    const float illuminance = (0.2126F * upward.x) + (0.7152F * upward.y) + (0.0722F * upward.z);
+    CHECK_THAT(illuminance, Catch::Matchers::WithinRel(desc.illuminance, 0.03F));
+
+    // The clamped sun fits the cubemaps' 16-bit floats: nothing became infinite.
+    const std::vector<glm::vec4> source = cubeLevel(*renderer, *made, EnvironmentCube::Source, 0);
+    CHECK(std::ranges::all_of(source, [](glm::vec4 texel) {
+        return glm::all(glm::lessThanEqual(glm::abs(texel), glm::vec4{65'504.0F}));
+    }));
 }

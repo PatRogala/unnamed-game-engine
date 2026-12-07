@@ -27,6 +27,7 @@ class Window;
 
 namespace real::render {
 
+class Environment;
 class Mesh;
 class Renderer;
 class Texture;
@@ -52,6 +53,25 @@ inline constexpr int kBrdfLookupTableSize = 128;
 // GPU has finished every frame submitted before. Fails with ResourceCreationFailed or DeviceLost,
 // as Renderer::createTexture() does.
 [[nodiscard]] std::expected<std::vector<glm::vec2>, Error> readBrdfLookupTable(Renderer& renderer);
+
+// An environment's cubemaps, also defined in renderer.cpp.
+struct EnvironmentState;
+// The sizes of an environment's cubemaps, in texels along each side of each face, and how many mip
+// levels the specular one has (docs/adr/0029-image-based-lighting-from-an-hdr-environment.md). The
+// source has a full mip chain, down to 1 × 1.
+inline constexpr int kEnvironmentSourceSize = 1024;
+inline constexpr int kEnvironmentSpecularSize = 256;
+inline constexpr int kEnvironmentSpecularMipCount = 6;
+inline constexpr int kEnvironmentIrradianceSize = 32;
+// One of an environment's cubemaps.
+enum class EnvironmentCube : std::uint8_t { Source, Specular, Irradiance };
+// For tests: one mip level of one of the environment's cubemaps, copied back from the GPU, its six
+// faces one after another in Direct3D's order, +X, −X, +Y, −Y, +Z, −Z, each row by row from the
+// top, with alpha in w. src/render/shaders/environment.hlsl says which direction each texel sees.
+// The level must exist. Returns and fails as readBrdfLookupTable() does.
+[[nodiscard]] std::expected<std::vector<glm::vec4>, Error>
+readEnvironmentCube(Renderer& renderer, const Environment& environment, EnvironmentCube cube,
+                    int mipLevel);
 } // namespace detail
 
 struct RendererDesc {
@@ -159,6 +179,62 @@ class Texture {
 
     // Empty once moved from.
     std::unique_ptr<detail::TextureState> m_state;
+};
+
+// The panorama an environment is made from, and how bright the environment is to be, as
+// Renderer::createEnvironment() takes them
+// (docs/adr/0029-image-based-lighting-from-an-hdr-environment.md).
+struct EnvironmentDesc {
+    // The panorama's width and height, in pixels, each from 1 to 16384.
+    glm::ivec2 size{0, 0};
+    // The panorama's pixels, as asset::HdrImage holds them: linear RGB, three floats per pixel,
+    // none negative, row by row from the top, with no padding between rows. Which direction each
+    // pixel sees is set out in docs/math-conventions.md. Their scale does not matter, since the
+    // environment is scaled to the illuminance below. Borrowed only for the call.
+    // The initializer lets an environment be described as {.size = ...} without clang warning that
+    // pixels is missing; clang-tidy calls it redundant.
+    std::span<const float> pixels{}; // NOLINT(readability-redundant-member-init)
+    // The illuminance in lux the environment gives a surface facing straight up, along world +Y,
+    // once the sun is clamped away. Positive. The default is AmbientLight's: a clear sky beside the
+    // sun.
+    float illuminance = 16'000.0F;
+    // Every pixel whose luminance is above this ceiling, in the panorama's own units before it is
+    // scaled, is dimmed to it, keeping its hue: otherwise a sun in the panorama would light the
+    // scene a second time, beside the directional light and never shadowed. Positive. The default
+    // clamps the sun's disc out of a sunny 2K Poly Haven sky, whose clear sky stays below about 1.1
+    // while the sun reaches 135 000, and keeps light up to about ten times the sky's average, as
+    // bright clouds are. It also keeps what is left of the sun within the 16-bit floats of the
+    // environment's cubemaps at the default illuminance.
+    float luminanceCeiling = 1.5F;
+};
+
+// An image of everything around the scene, prefiltered on the GPU for lighting (see "environment"
+// in CONTEXT.md), made by Renderer::createEnvironment(). It holds three cubemaps of 16-bit floats:
+// the scaled panorama itself with its mips, a specular one prefiltered for six roughnesses, and an
+// irradiance one, about 68 MiB in all. Its lifetime rules are a mesh's: the application owns it,
+// may destroy it right after a frame that used it, and must destroy it before the renderer that
+// made it. Moving an environment, or the renderer, keeps it usable; a moved-from environment can
+// only be destroyed or assigned to.
+class Environment {
+  public:
+    Environment(Environment&& other) noexcept;
+    Environment& operator=(Environment&& other) noexcept;
+    Environment(const Environment&) = delete;
+    Environment& operator=(const Environment&) = delete;
+    ~Environment();
+
+  private:
+    friend class Renderer;
+    friend std::expected<std::vector<glm::vec4>, Error>
+    detail::readEnvironmentCube(Renderer& renderer, const Environment& environment,
+                                detail::EnvironmentCube cube, int mipLevel);
+
+    explicit Environment(std::unique_ptr<detail::EnvironmentState> state) noexcept;
+    // Hands the GPU memory to the renderer that made it, to free when the GPU is done with it.
+    void release() noexcept;
+
+    // Empty once moved from.
+    std::unique_ptr<detail::EnvironmentState> m_state;
 };
 
 // How a drawable's surface looks (see "material" in CONTEXT.md), in glTF's metallic-roughness
@@ -398,8 +474,8 @@ struct FrameCapture {
 // renderFrame(). Destroying it waits until the GPU has finished its work.
 //
 // The renderer borrows the window it was created for: the window must be neither destroyed nor
-// moved while the renderer exists. See docs/adr/0011-presenting-to-the-window.md. Every mesh and
-// texture it made must be destroyed before it is.
+// moved while the renderer exists. See docs/adr/0011-presenting-to-the-window.md. Every mesh,
+// texture and environment it made must be destroyed before it is.
 //
 // In builds with assertions enabled, the Direct3D 12 debug layer is on and a validation warning or
 // error fails an assertion (docs/adr/0012-validation-warnings-fail.md). An executable that creates
@@ -464,9 +540,29 @@ class Renderer {
     //   DeviceLost              the GPU stopped accepting work, as for renderFrame()
     [[nodiscard]] std::expected<Texture, Error> createTexture(const TextureDesc& desc);
 
+    // Makes an environment of the panorama and returns once the GPU has finished, so, like
+    // createMesh(), it is meant for loading. On the CPU, it clamps a copy of the pixels with
+    // clampLuminance() at desc.luminanceCeiling, measures them with upwardIlluminance() and scales
+    // them by desc.illuminance over what it measured (real/render/panorama.hpp). A pixel brighter
+    // than a 16-bit float holds, 65 504 nits, after scaling is then dimmed to it, keeping its hue,
+    // and a warning is logged. On the GPU, it turns them into the environment's cubemaps, as
+    // src/render/shaders/environment.hlsl describes, and logs how long that took. A description
+    // that breaks a rule of EnvironmentDesc, or a panorama that once clamped gives a surface facing
+    // up no light, is a programmer error.
+    //
+    //   PipelineCreationFailed  the compute pipelines that make it could not be created; it is
+    //                           logged
+    //   ResourceCreationFailed  the GPU memory or descriptors for the environment, or for making
+    //                           it, could not be had; it is logged
+    //   DeviceLost              the GPU stopped accepting work, as for renderFrame()
+    [[nodiscard]] std::expected<Environment, Error> createEnvironment(const EnvironmentDesc& desc);
+
   private:
     friend std::expected<std::vector<glm::vec2>, Error>
     detail::readBrdfLookupTable(Renderer& renderer);
+    friend std::expected<std::vector<glm::vec4>, Error>
+    detail::readEnvironmentCube(Renderer& renderer, const Environment& environment,
+                                detail::EnvironmentCube cube, int mipLevel);
 
     explicit Renderer(std::unique_ptr<detail::RendererState> state) noexcept;
 

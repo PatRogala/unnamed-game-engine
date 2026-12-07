@@ -32,6 +32,7 @@ add_library(real_engine STATIC
     render/d3d12.cpp
     render/debug_layer.cpp
     render/error.cpp
+    render/panorama.cpp
     render/pipeline.cpp
     render/renderer.cpp
     render/shadow_fitting.cpp
@@ -169,7 +170,42 @@ real_compile_shader(real_engine
     ENTRY computeMain
     PROFILE cs_6_6
     NAME kBrdfLookupTableShader
-    DEPENDS render/shaders/brdf.hlsl)
+    DEPENDS render/shaders/brdf.hlsl render/shaders/importance_sampling.hlsl)
+
+real_compile_shader(real_engine
+    SOURCE render/shaders/environment.hlsl
+    ENTRY panoramaToCubeMain
+    PROFILE cs_6_6
+    NAME kPanoramaToCubeShader
+    DEPENDS render/shaders/brdf.hlsl render/shaders/importance_sampling.hlsl)
+
+real_compile_shader(real_engine
+    SOURCE render/shaders/environment.hlsl
+    ENTRY downsampleMain
+    PROFILE cs_6_6
+    NAME kDownsampleCubeShader
+    DEPENDS render/shaders/brdf.hlsl render/shaders/importance_sampling.hlsl)
+
+real_compile_shader(real_engine
+    SOURCE render/shaders/environment.hlsl
+    ENTRY copyMain
+    PROFILE cs_6_6
+    NAME kCopyCubeShader
+    DEPENDS render/shaders/brdf.hlsl render/shaders/importance_sampling.hlsl)
+
+real_compile_shader(real_engine
+    SOURCE render/shaders/environment.hlsl
+    ENTRY specularMain
+    PROFILE cs_6_6
+    NAME kPrefilterSpecularShader
+    DEPENDS render/shaders/brdf.hlsl render/shaders/importance_sampling.hlsl)
+
+real_compile_shader(real_engine
+    SOURCE render/shaders/environment.hlsl
+    ENTRY irradianceMain
+    PROFILE cs_6_6
+    NAME kConvolveIrradianceShader
+    DEPENDS render/shaders/brdf.hlsl render/shaders/importance_sampling.hlsl)
 
 real_compile_shader(real_engine
     SOURCE render/shaders/tone_map.hlsl
