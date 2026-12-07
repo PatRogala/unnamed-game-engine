@@ -62,7 +62,7 @@ The sandbox's frame, with the actions in bold:
 |      | `SetPipelineState`                         | Binds the `mesh pipeline`.                                                                    |
 |      | `OMSetRenderTargets`                       | Draws into the `hdr target`, with the depth buffer.                                           |
 |      | `IASetPrimitiveTopology`                   | Every three indices form one triangle (`TRIANGLELIST`).                                       |
-|      | `SetGraphicsRoot32BitConstants`            | Writes the frame constants once: the way towards the light, its illuminance in lux, the ambient luminance in nits and the camera's exposure. Then, before each draw, the drawable's `clipFromLocal`, its base colour, and its mesh's descriptor index. |
+|      | `SetGraphicsRoot32BitConstants`            | Writes the frame constants once: the way towards the light, its illuminance in lux, the ambient light's sky and ground luminances in nits and the camera's exposure. Then, before each draw, the drawable's `clipFromLocal`, its base colour, and its mesh's descriptor index. |
 |      | `IASetIndexBuffer`                         | Binds the mesh's indices, which follow its vertices in the mesh's buffer.                     |
 |      | **`DrawIndexedInstanced(n, 1, 0, 0, 0)`**  | **A draw call**: the mesh's n indices, one instance. One per drawable, each after its own `SetGraphicsRoot32BitConstants` and `IASetIndexBuffer`. |
 |      | `Barrier`                                  | Moves the `hdr target` from `LAYOUT_RENDER_TARGET` to `LAYOUT_SHADER_RESOURCE`, for the tone map pass to read. |
@@ -110,7 +110,7 @@ draw ran with, stage by stage:
   the engine's front-face convention (see *Front face* in `CONTEXT.md`): a triangle whose corners
   appear clockwise on screen is culled.
 - **PS (pixel shader)**: `pixelMain`, which lights the material's base colour with the frame's
-  light and ambient light and multiplies the result by the camera's exposure.
+  light and hemisphere ambient light and multiplies the result by the camera's exposure.
 - **OM (output merger)**: one render target, the `hdr target` (`R16G16B16A16_FLOAT`), blending
   off, and the `depth buffer` (`D32_FLOAT`), tested with `GREATER` for reversed-Z
   ([ADR-0017](adr/0017-depth-buffer-with-reversed-z.md)).

@@ -596,9 +596,23 @@ void showRenderingPanel(bool& vsync, real::render::ToneMapper& toneMapper) {
     ImGui::End();
 }
 
+// A light's colour as the Lighting panel edits it: a tint whose brightest channel is 1 and a
+// strength, so that the strength can have a logarithmic slider of its own. Linear, not
+// sRGB-encoded.
+struct TintedStrength {
+    glm::vec3 tint{1.0F, 1.0F, 1.0F};
+    float strength = 0.0F;
+};
+
+TintedStrength splitStrength(glm::vec3 color) {
+    const float strength = std::max({color.x, color.y, color.z});
+    return {.tint = strength > 0.0F ? color / strength : glm::vec3{1.0F, 1.0F, 1.0F},
+            .strength = strength};
+}
+
 // What the Lighting panel edits: the frame's directional light as angles, a colour and an
-// illuminance in lux, and the ambient light as a colour and a luminance in nits. Colours are
-// linear, not sRGB-encoded, each channel from 0 to 1.
+// illuminance in lux, and the ambient light's sky and ground, each a colour and a luminance in
+// nits. Colours are linear, not sRGB-encoded, each channel from 0 to 1.
 struct Lighting {
     // The way the light travels, in radians, as EditorCamera measures where it looks: a yaw of 0
     // travels along -Z and a positive one turns left seen from above; a negative pitch travels
@@ -607,24 +621,19 @@ struct Lighting {
     float pitch = 0.0F;
     glm::vec3 color{1.0F, 1.0F, 1.0F};
     float illuminance = 0.0F;
-    glm::vec3 ambientColor{1.0F, 1.0F, 1.0F};
-    float ambientLuminance = 0.0F;
+    TintedStrength sky;
+    TintedStrength ground;
 };
 
-// The renderer's default light and ambient light, as the Lighting panel shows them: the ambient
-// luminance split into its brightest channel and a colour relative to it.
-Lighting defaultLighting() {
-    const real::render::FrameDesc defaults;
-    const glm::vec3 direction = glm::normalize(defaults.light.direction);
-    const float ambientLuminance = std::max(
-        {defaults.ambientLuminance.x, defaults.ambientLuminance.y, defaults.ambientLuminance.z});
+Lighting lightingOf(const real::render::DirectionalLight& light,
+                    const real::render::AmbientLight& ambient) {
+    const glm::vec3 direction = glm::normalize(light.direction);
     return {.yaw = std::atan2(-direction.x, -direction.z),
             .pitch = std::asin(direction.y),
-            .color = defaults.light.color,
-            .illuminance = defaults.light.illuminance,
-            .ambientColor = ambientLuminance > 0.0F ? defaults.ambientLuminance / ambientLuminance
-                                                    : glm::vec3{1.0F, 1.0F, 1.0F},
-            .ambientLuminance = ambientLuminance};
+            .color = light.color,
+            .illuminance = light.illuminance,
+            .sky = splitStrength(ambient.sky),
+            .ground = splitStrength(ambient.ground)};
 }
 
 real::render::DirectionalLight directionalLight(const Lighting& lighting) {
@@ -635,12 +644,58 @@ real::render::DirectionalLight directionalLight(const Lighting& lighting) {
             .illuminance = lighting.illuminance};
 }
 
+real::render::AmbientLight ambientLight(const Lighting& lighting) {
+    return {.sky = lighting.sky.tint * lighting.sky.strength,
+            .ground = lighting.ground.tint * lighting.ground.strength};
+}
+
+// A time of day the Lighting panel offers: a sun and an ambient light in real-world units, and the
+// exposure, in EV100, that a photographer would pick for them. Real light from noon to sunset
+// spans more than the tone mapper can hold at one exposure, so a preset sets the camera's too.
+struct LightingPreset {
+    const char* name = "";
+    real::render::DirectionalLight light;
+    real::render::AmbientLight ambient;
+    float ev100 = 0.0F;
+};
+
+// Noon is the renderer's and the camera's defaults. Overcast and sunset are typical values for
+// their skies, with exposures that show a mid-grey surface about as bright as noon does.
+const std::array kLightingPresets{
+    LightingPreset{.name = "Noon",
+                   .light = real::render::DirectionalLight{},
+                   .ambient = real::render::AmbientLight{},
+                   .ev100 = real::render::Camera{}.ev100},
+    // The sun is hidden; what is left of it through the clouds still gives the scene a side
+    // that is a little brighter. The light comes mostly from a grey sky.
+    LightingPreset{
+        .name = "Overcast",
+        .light = {.direction = {0.0F, -1.0F, -0.5F},
+                  .color = {1.0F, 1.0F, 1.0F},
+                  .illuminance = 2'000.0F},
+        .ambient = {.sky = {3'900.0F, 4'000.0F, 4'200.0F}, .ground = {800.0F, 800.0F, 750.0F}},
+        .ev100 = 12.0F},
+    // A low, orange sun about 5 degrees above the horizon, from behind the camera's left, under
+    // a dim sky that is still blue overhead.
+    LightingPreset{.name = "Sunset",
+                   .light = {.direction = {0.7F, -0.09F, -0.7F},
+                             .color = {1.0F, 0.5F, 0.25F},
+                             .illuminance = 8'000.0F},
+                   .ambient = {.sky = {300.0F, 300.0F, 450.0F}, .ground = {80.0F, 60.0F, 40.0F}},
+                   .ev100 = 11.0F},
+};
+
+Lighting defaultLighting() {
+    const real::render::FrameDesc defaults;
+    return lightingOf(defaults.light, defaults.ambient);
+}
+
 // The Lighting panel: the light's direction in degrees, its colour and illuminance in lux, and the
-// ambient light's colour and luminance in nits, applied from this frame on, so that normals can be
-// checked by turning the light
-// (docs/adr/0026-physically-based-shading-in-physical-light-units.md). Reset goes back to the
-// renderer's defaults. Call it between the tool UI's beginFrame() and endFrame().
-void showLightingPanel(Lighting& lighting) {
+// ambient light's sky and ground, each a colour and a luminance in nits, applied from this frame
+// on, so that normals can be checked by turning the light
+// (docs/adr/0026-physically-based-shading-in-physical-light-units.md). Each preset button sets all
+// of them and editorCamera's exposure. Call it between the tool UI's beginFrame() and endFrame().
+void showLightingPanel(Lighting& lighting, real::editor::EditorCamera& editorCamera) {
     const ImGuiViewport& viewport = *ImGui::GetMainViewport();
     const float margin = ImGui::GetFontSize() / 2.0F;
     // In the bottom-right corner, out of the way of the other panels and the stats overlay.
@@ -680,21 +735,31 @@ void showLightingPanel(Lighting& lighting) {
         finite(illuminance)) {
         lighting.illuminance = illuminance;
     }
-    glm::vec3 ambient = lighting.ambientColor;
-    if (ImGui::ColorEdit3("Ambient colour", &ambient.x, kLinear) &&
-        finite(ambient.x, ambient.y, ambient.z)) {
-        lighting.ambientColor = ambient;
-    }
-    constexpr float kMaxAmbientLuminance = 20'000.0F; // nits, a little above a bright sky
-    float ambientLuminance = lighting.ambientLuminance;
-    if (ImGui::SliderFloat("Ambient luminance", &ambientLuminance, 0.0F, kMaxAmbientLuminance,
-                           "%.0f nits", kLogarithmic) &&
-        finite(ambientLuminance)) {
-        lighting.ambientLuminance = ambientLuminance;
-    }
+    constexpr float kMaxLuminance = 20'000.0F; // nits, a little above a bright sky
+    const auto editTintedStrength = [&](const char* colorLabel, const char* strengthLabel,
+                                        TintedStrength& light) {
+        glm::vec3 tint = light.tint;
+        if (ImGui::ColorEdit3(colorLabel, &tint.x, kLinear) && finite(tint.x, tint.y, tint.z)) {
+            light.tint = tint;
+        }
+        float strength = light.strength;
+        if (ImGui::SliderFloat(strengthLabel, &strength, 0.0F, kMaxLuminance, "%.0f nits",
+                               kLogarithmic) &&
+            finite(strength)) {
+            light.strength = strength;
+        }
+    };
+    editTintedStrength("Sky colour", "Sky luminance", lighting.sky);
+    editTintedStrength("Ground colour", "Ground luminance", lighting.ground);
 
-    if (ImGui::Button("Reset lighting")) {
-        lighting = defaultLighting();
+    for (const LightingPreset& preset : kLightingPresets) {
+        if (&preset != kLightingPresets.data()) {
+            ImGui::SameLine();
+        }
+        if (ImGui::Button(preset.name)) {
+            lighting = lightingOf(preset.light, preset.ambient);
+            editorCamera.setExposure(preset.ev100);
+        }
     }
     ImGui::End();
 }
@@ -1020,7 +1085,7 @@ bool run(const Options& options) {
         ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
         showCameraPanel(editorCamera, startingView, startingPivotDistance);
         showRenderingPanel(vsync, toneMapper);
-        showLightingPanel(lighting);
+        showLightingPanel(lighting, editorCamera);
         showStatsOverlay(stats.latest(), vsync);
 
         const float seconds = std::chrono::duration<float>(runTime).count();
@@ -1031,8 +1096,7 @@ bool run(const Options& options) {
                                             .camera = editorCamera.camera(),
                                             .drawables = scene->drawables,
                                             .light = directionalLight(lighting),
-                                            .ambientLuminance =
-                                                lighting.ambientColor * lighting.ambientLuminance,
+                                            .ambient = ambientLight(lighting),
                                             .toneMapper = toneMapper,
                                             .ui = ui->endFrame(),
                                             .vsync = vsync};

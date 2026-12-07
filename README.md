@@ -233,8 +233,10 @@ does not tear ([ADR-0020](docs/adr/0020-turning-vsync-off.md)). Its *Tone mapper
 the exposed scene becomes the display's colours: PBR Neutral (the default), AgX, or none, which
 clips at 1. The Lighting panel sets the scene's directional light, as the yaw and pitch in degrees
 of the way it travels, its colour and its illuminance in lux (a clear sun's 100 000 by default),
-and the ambient light's colour and luminance in nits that light the sides the directional light
-does not reach; *Reset lighting* goes back to the defaults
+and the ambient light that lights the sides the directional light does not reach: a sky colour and
+luminance in nits for surfaces facing up, and a ground colour and luminance for surfaces facing
+down. Its *Noon*, *Overcast* and *Sunset* buttons set the light, the ambient light and the
+camera's exposure together; *Noon* is the default
 ([ADR-0026](docs/adr/0026-physically-based-shading-in-physical-light-units.md)). The
 renderer logs the adapter it chose, the swap chain, the Direct3D 12 runtime it loaded, and which
 validation is on under the `render` category. The last line before shutdown gives the number of frames, the run time, and the average

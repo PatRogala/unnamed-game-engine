@@ -14,6 +14,7 @@
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
+#include <glm/vector_relational.hpp>
 
 #include <algorithm>
 #include <array>
@@ -103,19 +104,21 @@ static_assert(offsetof(DrawConstants, baseColorTextureIndex) == 37 * sizeof(floa
 static_assert(sizeof(DrawConstants) / sizeof(std::uint32_t) == detail::kDrawConstantCount);
 
 // The root constants of one frame, which the pixel shader reads as its own FrameConstants
-// (src/render/shaders/mesh.hlsl): three 16-byte rows, each a direction or a colour whose w is
+// (src/render/shaders/mesh.hlsl): four 16-byte rows, each a direction or a colour whose w is
 // unused, then the exposure, which HLSL packs at the start of the next row.
 struct FrameConstants {
     glm::vec4 towardsLight{0.0F, 1.0F, 0.0F, 0.0F};
     glm::vec4 lightIlluminance{0.0F, 0.0F, 0.0F, 0.0F};
-    glm::vec4 ambientLuminance{0.0F, 0.0F, 0.0F, 0.0F};
+    glm::vec4 skyLuminance{0.0F, 0.0F, 0.0F, 0.0F};
+    glm::vec4 groundLuminance{0.0F, 0.0F, 0.0F, 0.0F};
     float exposure = 1.0F;
 };
 static_assert(std::is_trivially_copyable_v<FrameConstants>);
 static_assert(offsetof(FrameConstants, towardsLight) == 0);
 static_assert(offsetof(FrameConstants, lightIlluminance) == 4 * sizeof(float));
-static_assert(offsetof(FrameConstants, ambientLuminance) == 8 * sizeof(float));
-static_assert(offsetof(FrameConstants, exposure) == 12 * sizeof(float));
+static_assert(offsetof(FrameConstants, skyLuminance) == 8 * sizeof(float));
+static_assert(offsetof(FrameConstants, groundLuminance) == 12 * sizeof(float));
+static_assert(offsetof(FrameConstants, exposure) == 16 * sizeof(float));
 static_assert(sizeof(FrameConstants) / sizeof(std::uint32_t) == detail::kFrameConstantCount);
 
 // The root constants of the tone map pass, which its pixel shader reads as its own
@@ -1528,10 +1531,14 @@ void recordDrawables(detail::RendererState& state, const FrameDesc& frame) {
     REAL_ASSERT(glm::dot(frame.light.direction, frame.light.direction) > 0.0F,
                 "the light's direction must not be zero");
     REAL_ASSERT(frame.light.illuminance >= 0.0F, "the light's illuminance must not be negative");
+    REAL_ASSERT(glm::all(glm::greaterThanEqual(frame.ambient.sky, glm::vec3{0.0F})) &&
+                    glm::all(glm::greaterThanEqual(frame.ambient.ground, glm::vec3{0.0F})),
+                "the ambient light's luminances must not be negative");
     const FrameConstants frameConstants{
         .towardsLight = glm::vec4{-glm::normalize(frame.light.direction), 0.0F},
         .lightIlluminance = glm::vec4{frame.light.color * frame.light.illuminance, 0.0F},
-        .ambientLuminance = glm::vec4{frame.ambientLuminance, 0.0F},
+        .skyLuminance = glm::vec4{frame.ambient.sky, 0.0F},
+        .groundLuminance = glm::vec4{frame.ambient.ground, 0.0F},
         .exposure = exposureMultiplier(frame.camera)};
     list.SetGraphicsRoot32BitConstants(detail::kFrameConstantsParameter,
                                        detail::kFrameConstantCount, &frameConstants, 0);

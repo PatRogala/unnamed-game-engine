@@ -39,8 +39,10 @@ struct FrameConstants {
     float4 towardsLight;
     // Linear, in lux: the light's tint times its illuminance.
     float4 lightIlluminance;
-    // Linear, in nits.
-    float4 ambientLuminance;
+    // Linear, in nits: the ambient light a surface facing straight up sees, and one facing
+    // straight down.
+    float4 skyLuminance;
+    float4 groundLuminance;
     // The camera's exposure as a multiplier, 1 / (1.2 × 2^EV100).
     float exposure;
 };
@@ -79,9 +81,12 @@ float3 diffuseBrdf(float3 baseColor) {
     return baseColor / kPi;
 }
 
-// Lambert diffuse lit by the directional light, in lux, and a constant ambient luminance, in nits;
+// Lambert diffuse lit by the directional light, in lux, and the hemisphere ambient light, in nits;
 // no specular. Light arriving with the same luminance L from the whole hemisphere above a surface
-// gives it an illuminance of π × L, so the ambient term is baseColor × L. The result is exposed
+// gives it an illuminance of π × L, which the BRDF's 1/π cancels, so the ambient term is
+// baseColor × L. Tilted θ from straight up, a surface gets (1 + cos θ) / 2 of that from the sky
+// and the rest from the ground, so blending the two by N.y × 0.5 + 0.5 is exact for a sky and a
+// ground that are each uniform. The result is exposed
 // before it is written (pre-exposure), so the high dynamic range target holds small values that
 // fit its 16-bit floats; the tone map pass then turns them into the back buffer's colours. Every
 // surface is drawn opaque, so alpha is written as 1: the target is cleared to an alpha of 0, and
@@ -94,6 +99,9 @@ float4 pixelMain(Interpolated input) : SV_Target {
     const float3 normal = normalize(input.worldNormal);
     const float facing = max(0.0, dot(normal, frame.towardsLight.xyz));
     const float3 direct = diffuseBrdf(baseColor.rgb) * frame.lightIlluminance.rgb * facing;
-    const float3 ambient = baseColor.rgb * frame.ambientLuminance.rgb;
+    const float skyFraction = normal.y * 0.5 + 0.5;
+    const float3 ambientLuminance =
+        lerp(frame.groundLuminance.rgb, frame.skyLuminance.rgb, skyFraction);
+    const float3 ambient = baseColor.rgb * ambientLuminance;
     return float4((direct + ambient) * frame.exposure, 1.0);
 }
