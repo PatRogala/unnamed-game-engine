@@ -14,10 +14,12 @@
 #include <vector>
 
 // The one translation unit that compiles stb's implementations
-// (docs/adr/0024-stb-image-for-decoding-images.md). Only the PNG and JPEG decoders are built, and
-// stb never opens files itself: loadImage() reads them through real::io.
+// (docs/adr/0024-stb-image-for-decoding-images.md). Only the PNG, JPEG and Radiance HDR decoders
+// are built, and stb never opens files itself: loadImage() and loadHdrImage() read them through
+// real::io. src/asset/hdr_image.cpp uses the HDR decoder.
 #define STBI_ONLY_PNG
 #define STBI_ONLY_JPEG
+#define STBI_ONLY_HDR
 #define STBI_NO_STDIO
 #define STBI_FAILURE_USERMSG
 #define STB_IMAGE_IMPLEMENTATION
@@ -76,6 +78,14 @@ std::expected<Image, Error> decodeImage(std::span<const std::byte> bytes, ColorE
     if (bytes.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
         REAL_LOG_ERROR(Asset, "cannot decode image: {} bytes is more than stb_image accepts",
                        bytes.size());
+        return std::unexpected(Error::InvalidImage);
+    }
+
+    // stb would otherwise squeeze a Radiance HDR file into 8 bits, guessing a gamma; HDR images
+    // are decodeHdrImage()'s.
+    if (stbi_is_hdr_from_memory(reinterpret_cast<const stbi_uc*>(bytes.data()),
+                                static_cast<int>(bytes.size())) != 0) {
+        REAL_LOG_ERROR(Asset, "cannot decode image: a Radiance HDR file is not a PNG or JPEG");
         return std::unexpected(Error::InvalidImage);
     }
 

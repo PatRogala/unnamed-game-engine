@@ -10,6 +10,7 @@ find_package(Stb REQUIRED)
 add_library(real_engine STATIC
     assert.cpp
     asset/error.cpp
+    asset/hdr_image.cpp
     asset/image.cpp
     asset/model.cpp
     editor/editor_camera.cpp
