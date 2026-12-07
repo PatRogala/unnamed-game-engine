@@ -7,10 +7,11 @@
 
 #include "d3d12.hpp"
 
-// The root signature and pipeline states the renderer draws with. See
+// The root signatures and pipeline states the renderer draws and computes with. See
 // docs/adr/0013-drawing-the-first-triangle.md,
-// docs/adr/0022-meshes-materials-and-textures-on-the-gpu.md and
-// docs/adr/0026-physically-based-shading-in-physical-light-units.md.
+// docs/adr/0022-meshes-materials-and-textures-on-the-gpu.md,
+// docs/adr/0026-physically-based-shading-in-physical-light-units.md and
+// docs/adr/0029-image-based-lighting-from-an-hdr-environment.md.
 
 namespace real::render::detail {
 
@@ -39,16 +40,32 @@ static_assert(kToneMapConstantCount <= kDrawConstantCount);
 // buffer the draw constants point to.
 static_assert(kDrawConstantCount + 2 <= 64);
 
-// The one root signature every pipeline uses. It lets shaders index the CBV/SRV/UAV descriptor
-// heap directly (ResourceDescriptorHeap[]), passes them the draw and frame constants, and gives the
-// pixel shader two static samplers: at register s0, linear filtering between texels and mip levels,
-// 8x anisotropic, repeating outside 0 to 1 (docs/adr/0022-meshes-materials-and-textures-on-the-
-// gpu.md); at register s1, the shadow map's comparison sampler, which compares the four texels
-// around a point with GREATER_EQUAL, for reversed-Z, blends the four results bilinearly, and counts
-// a point outside the map as lit
-// (docs/adr/0028-directional-light-shadows.md). Fails with PipelineCreationFailed.
+// The compute root signature's one root parameter: 32-bit values the compute shaders read as a
+// ConstantBuffer at register b0, set for each dispatch.
+inline constexpr UINT kComputeConstantsParameter = 0;
+// How many 32-bit values the compute root constants hold: as many as the compute shader that needs
+// the most. The BRDF lookup table's needs only the index of its table's unordered-access view.
+inline constexpr UINT kComputeConstantCount = 1;
+
+// The one root signature every graphics pipeline uses. It lets shaders index the CBV/SRV/UAV
+// descriptor heap directly (ResourceDescriptorHeap[]), passes them the draw and frame constants,
+// and gives the pixel shader three static samplers: at register s0, linear filtering between texels
+// and mip levels, 8x anisotropic, repeating outside 0 to 1
+// (docs/adr/0022-meshes-materials-and-textures-on-the-gpu.md); at register s1, the shadow map's
+// comparison sampler, which compares the four texels around a point with GREATER_EQUAL, for
+// reversed-Z, blends the four results bilinearly, and counts a point outside the map as lit
+// (docs/adr/0028-directional-light-shadows.md); at register s2, bilinear filtering of the most
+// detailed mip level, clamped to the edge texels, for lookup tables
+// (docs/adr/0029-image-based-lighting-from-an-hdr-environment.md). Fails with
+// PipelineCreationFailed.
 [[nodiscard]] std::expected<ComPtr<ID3D12RootSignature>, Error>
 createRootSignature(ID3D12Device& device);
+
+// The one root signature every compute pipeline uses: like the graphics one, it lets shaders index
+// the descriptor heap directly, and it passes them kComputeConstantCount root constants. Fails with
+// PipelineCreationFailed.
+[[nodiscard]] std::expected<ComPtr<ID3D12RootSignature>, Error>
+createComputeRootSignature(ID3D12Device& device);
 
 // The pipeline that draws FrameDesc's drawables into a render target and a depth buffer of the
 // given formats: no input layout, counterclockwise front faces, back faces culled, and a
@@ -73,6 +90,14 @@ createShadowPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
 [[nodiscard]] std::expected<ComPtr<ID3D12PipelineState>, Error>
 createToneMapPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
                       DXGI_FORMAT renderTargetFormat);
+
+// The side of the BRDF lookup table shader's square thread groups. Must match its numthreads.
+inline constexpr UINT kBrdfLookupTableGroupSize = 8;
+
+// The pipeline that fills the BRDF lookup table, one thread per texel. Fails with
+// PipelineCreationFailed.
+[[nodiscard]] std::expected<ComPtr<ID3D12PipelineState>, Error>
+createBrdfLookupTablePipeline(ID3D12Device& device, ID3D12RootSignature& computeRootSignature);
 
 } // namespace real::render::detail
 

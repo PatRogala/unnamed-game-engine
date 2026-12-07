@@ -28,6 +28,7 @@ class Window;
 namespace real::render {
 
 class Mesh;
+class Renderer;
 class Texture;
 
 namespace detail {
@@ -42,6 +43,15 @@ struct MeshState;
 struct TextureState;
 // The renderer reads a texture's state through this when it draws with it.
 [[nodiscard]] const TextureState& textureState(const Texture& texture) noexcept;
+
+// The number of texels along each side of the split sum's BRDF lookup table
+// (docs/adr/0029-image-based-lighting-from-an-hdr-environment.md).
+inline constexpr int kBrdfLookupTableSize = 128;
+// For tests: the renderer's BRDF lookup table, copied back from the GPU, row by row from roughness
+// 0, each row from N·V 0, with the scale applied to F0 in x and the bias in y. Returns once the
+// GPU has finished every frame submitted before. Fails with ResourceCreationFailed or DeviceLost,
+// as Renderer::createTexture() does.
+[[nodiscard]] std::expected<std::vector<glm::vec2>, Error> readBrdfLookupTable(Renderer& renderer);
 } // namespace detail
 
 struct RendererDesc {
@@ -324,9 +334,13 @@ struct FrameDesc {
     //   emitted = emissive
     // where Nv is the mesh's normal, T its tangent made perpendicular to Nv and B = cross(Nv, T) ×
     // tangent.w, each between the triangle's corners and in world space, with a mirroring
-    // transform flipping B as well; sky(X) = mix(ambient.ground, ambient.sky, X.y × 0.5 + 0.5),
-    // envBRDF is Karis's
-    // analytic fit of the specular a uniform environment reflects, and occlusion is
+    // transform flipping B as well; sky(X) = mix(ambient.ground, ambient.sky, X.y × 0.5 + 0.5);
+    // envBRDF(F0, roughness, N·V) = F0 × table.r + table.g is the specular a uniform environment
+    // reflects, where table is the split sum's BRDF lookup table: F × D × Vis × N·L from direct
+    // above, integrated over the hemisphere of L by importance sampling when the renderer is
+    // created, and sampled at (N·V, roughness), bilinearly between the centres of its 128 × 128
+    // texels and clamped at its edges (docs/adr/0029-image-based-lighting-from-an-hdr-
+    // environment.md); occlusion is
     // mix(1, occlusionTexture.r, occlusionStrength), and shadow is the average of a 3 × 3 grid of
     // comparisons with the shadow map of the nearest cascade whose slice of the view holds the
     // point, filterRadius texels apart, each the hardware's bilinear blend of the four texels
@@ -451,6 +465,9 @@ class Renderer {
     [[nodiscard]] std::expected<Texture, Error> createTexture(const TextureDesc& desc);
 
   private:
+    friend std::expected<std::vector<glm::vec2>, Error>
+    detail::readBrdfLookupTable(Renderer& renderer);
+
     explicit Renderer(std::unique_ptr<detail::RendererState> state) noexcept;
 
     std::unique_ptr<detail::RendererState> m_state;
