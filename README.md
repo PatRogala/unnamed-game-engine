@@ -167,8 +167,8 @@ mouse capture, which the offscreen driver lacks. Neither needs a display, so the
 shows one part of the engine's API. It opens a maximized window, starts the renderer, and runs the main
 loop until the window is closed or Escape is pressed, then shuts down, logging each step under the
 `application` log category. Each frame it clears the window to dark blue and draws a small test
-scene to judge motion and depth by: a checkered ground of one-metre squares, 40 m along each side,
-drawn with a mipmapped texture so that its distant squares do not shimmer,
+scene to judge motion and depth by: a plain mid-grey ground, 50 m along each side, level with the
+bottom of the lowest cube and of the model so that shadows have something to fall on,
 and eight one-metre cubes with a different colour on each face, spread across about 20 m at
 different distances and heights, two of them turning about their vertical axes. The ground is a
 matte dielectric and the cubes a painted one with soft highlights, all shaded with glTF's
@@ -234,12 +234,15 @@ without it, frames run as fast as they can and the stats overlay shows how fast 
 does not tear ([ADR-0020](docs/adr/0020-turning-vsync-off.md)). Its *Tone mapper* list picks how
 the exposed scene becomes the display's colours: PBR Neutral (the default), AgX, or none, which
 clips at 1. Its *Normal maps* checkbox turns the model's normal textures off and on, to compare
-([ADR-0027](docs/adr/0027-mikktspace-for-tangents.md)). The Lighting panel sets the scene's directional light, as the yaw and pitch in degrees
-of the way it travels, its colour and its illuminance in lux (a clear sun's 100 000 by default),
+([ADR-0027](docs/adr/0027-mikktspace-for-tangents.md)). The Lighting panel sets the scene's directional light, as where it stands in the sky
+in degrees, its elevation (0° on the horizon, 90° straight overhead) and its azimuth (0° towards
+−Z, where a camera with no yaw looks, turning clockwise seen from above, so that 90° is towards
++X; the sliders' tooltips say so too), its colour and its illuminance in lux (a clear sun's 100 000 by default),
 and the ambient light that lights the sides the directional light does not reach: a sky colour and
 luminance in nits for surfaces facing up, and a ground colour and luminance for surfaces facing
 down. Its *Noon*, *Overcast* and *Sunset* buttons set the light, the ambient light and the
-camera's exposure together; *Noon* is the default
+camera's exposure together; *Noon* is the default, with the light 45° up, to the right of and
+behind the starting camera, so that shadows fall to the side of what casts them
 ([ADR-0026](docs/adr/0026-physically-based-shading-in-physical-light-units.md)). Halfway down
 the right edge, the Cube material panel sets every cube's metallic and roughness, from 0 to 1, to
 see the whole range of the shading on one scene. The

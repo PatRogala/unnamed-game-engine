@@ -15,6 +15,7 @@ add_library(real_engine STATIC
     editor/editor_camera.cpp
     editor/framing.cpp
     editor/input_ownership.cpp
+    editor/light_direction.cpp
     frame_clock.cpp
     frame_stats.cpp
     io/error.cpp
