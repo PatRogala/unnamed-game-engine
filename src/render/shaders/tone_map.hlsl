@@ -1,10 +1,10 @@
 // Turns the exposed scene in the high dynamic range target into the back buffer's colours, with
 // the frame's tone mapper (docs/adr/0026-physically-based-shading-in-physical-light-units.md and
 // "tone mapping" in CONTEXT.md). One triangle covers the whole back buffer; each pixel reads the
-// texel at the same place, since the target and the back buffer are the same size. Where no
-// drawable covered the texel, which the mesh pass leaves at the alpha of 0 the target was cleared
-// to, the pixel gets the frame's clear colour instead, which is not tone mapped. The back buffer's
-// view encodes the linear result to sRGB.
+// texel at the same place, since the target and the back buffer are the same size. Where neither a
+// drawable nor the environment covered the texel, which the mesh and background passes leave at the
+// alpha of 0 the target was cleared to, the pixel gets the frame's clear colour instead, which is
+// not tone mapped. The back buffer's view encodes the linear result to sRGB.
 
 // The root constants, set once for the pass in the root parameter the mesh pipeline uses for its
 // draw constants. Must match ToneMapConstants in renderer.cpp byte for byte.
@@ -109,7 +109,7 @@ float4 pixelMain(float4 position : SV_Position) : SV_Target {
         mapped = exposed.rgb;
         break;
     }
-    // The mesh pass writes an alpha of 1 wherever it draws; the clear leaves 0.
+    // The mesh and background passes write an alpha of 1 wherever they draw; the clear leaves 0.
     const bool covered = exposed.a > 0.5;
     return covered ? float4(mapped, 1.0) : constants.clearColor;
 }

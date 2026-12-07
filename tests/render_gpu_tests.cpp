@@ -2346,9 +2346,10 @@ TEST_CASE("Making an environment passes GPU-based validation", "[render][gpu][en
     auto renderer = real::render::Renderer::create(*window, {.gpuBasedValidation = true});
     REQUIRE(renderer.has_value());
 
-    // Any message from the debug layer fails an assertion.
+    // Any message from the debug layer fails an assertion, drawing the environment behind the
+    // scene included.
     const real::render::Environment made = uniformEnvironment(*renderer);
-    REQUIRE(renderer->renderFrame({}).has_value());
+    REQUIRE(renderer->renderFrame({.environment = &made}).has_value());
 }
 
 TEST_CASE("An environment made from the sunny 2K panorama gives a surface facing up the "
@@ -2391,4 +2392,161 @@ TEST_CASE("An environment made from the sunny 2K panorama gives a surface facing
     CHECK(std::ranges::all_of(source, [](glm::vec4 texel) {
         return glm::all(glm::lessThanEqual(glm::abs(texel), glm::vec4{65'504.0F}));
     }));
+}
+
+namespace {
+
+// An EV100 that brings kUniformColor, scaled to kRequestedIlluminance, to about (0.27, 0.53, 1.07)
+// once exposed: bright enough that PBR Neutral compresses its blue channel.
+constexpr float kBackgroundEv100 = 9.0F;
+
+// rightAngleCamera(), exposed for the environments in the tests below.
+real::render::Camera backgroundCamera() {
+    real::render::Camera camera = rightAngleCamera();
+    camera.ev100 = kBackgroundEv100;
+    return camera;
+}
+
+// A panorama of the given size that is 1 wherever it looks towards +X and 0 everywhere else.
+std::vector<float> positiveXHalfPanorama(glm::ivec2 size) {
+    std::vector<float> pixels;
+    pixels.reserve(static_cast<std::size_t>(size.x) * static_cast<std::size_t>(size.y) * 3);
+    for (int row = 0; row < size.y; ++row) {
+        for (int column = 0; column < size.x; ++column) {
+            const float value = panoramaDirection(size, column, row).x > 0.0F ? 1.0F : 0.0F;
+            pixels.insert(pixels.end(), {value, value, value});
+        }
+    }
+    return pixels;
+}
+
+// Whether a pixel shows the bright half of positiveXHalfPanorama(), which comes out of the tone
+// mapper well above mid-grey, rather than its black half.
+bool bright(glm::ivec4 pixel) {
+    return glm::all(glm::greaterThan(glm::ivec3{pixel}, glm::ivec3{128}));
+}
+
+constexpr glm::ivec4 kBlack{0, 0, 0, 255};
+
+} // namespace
+
+TEST_CASE("A uniform environment fills every pixel no drawable covers with its exposed, "
+          "tone-mapped colour, and leaves covered pixels as they were",
+          "[render][gpu][environment]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "background test", .hidden = true});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+    const real::render::Environment made = uniformEnvironment(*renderer);
+    const real::render::Mesh triangle = counterclockwiseTriangle(*renderer);
+    const std::array drawables{
+        drawableOf(triangle, {0.8F, 0.1F, 0.1F, 1.0F}, translation(kTriangleOffset))};
+
+    real::render::FrameDesc frame{.camera = backgroundCamera(), .drawables = drawables};
+    const auto without = renderer->captureFrame(frame);
+    frame.environment = &made;
+    const auto with = renderer->captureFrame(frame);
+    REQUIRE(without.has_value());
+    REQUIRE(with.has_value());
+    REQUIRE(with->pixels.size() == without->pixels.size());
+
+    // The default tone mapper, PBR Neutral, maps the exposed colour; the back buffer's view
+    // encodes it to sRGB. 16-bit floats in the cubemap and the high dynamic range target leave
+    // the result within two steps.
+    const glm::vec3 exposed = scaledUniformColor() * real::render::exposureMultiplier(frame.camera);
+    const glm::ivec4 background = expectedBytes(glm::vec4{pbrNeutral(exposed), 1.0F});
+    const glm::ivec4 cleared = expectedBytes(frame.clearColor);
+    CAPTURE(background);
+
+    // A pixel left at the clear colour without the environment is one no drawable covers.
+    std::size_t uncovered = 0;
+    std::size_t covered = 0;
+    std::size_t wrongBackground = 0;
+    std::size_t changedCover = 0;
+    for (std::size_t offset = 0; offset < with->pixels.size(); offset += 4) {
+        const auto pixel = [offset](const real::render::FrameCapture& capture) {
+            return glm::ivec4{capture.pixels.at(offset), capture.pixels.at(offset + 1),
+                              capture.pixels.at(offset + 2), capture.pixels.at(offset + 3)};
+        };
+        if (pixel(*without) == cleared) {
+            ++uncovered;
+            wrongBackground += within(pixel(*with), background, 2) ? 0 : 1;
+        } else {
+            ++covered;
+            changedCover += pixel(*with) == pixel(*without) ? 0 : 1;
+        }
+    }
+    CHECK(uncovered > 0);
+    CHECK(covered > 0);
+    CHECK(wrongBackground == 0);
+    CHECK(changedCover == 0);
+}
+
+TEST_CASE("An environment bright only towards +X shows on the right of a camera looking along -Z, "
+          "and a positive quarter turn of yaw brings it in front",
+          "[render][gpu][environment]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "background test", .hidden = true});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+    const glm::ivec2 size{256, 128};
+    const std::vector<float> pixels = positiveXHalfPanorama(size);
+    auto made = renderer->createEnvironment(
+        {.size = size, .pixels = pixels, .illuminance = 1000.0F, .luminanceCeiling = 1.0e9F});
+    REQUIRE(made.has_value());
+
+    real::render::FrameDesc frame{.camera = backgroundCamera(), .environment = &*made};
+    // Halfway to the window's left and right edges, on the horizon: the camera's right, +X, and
+    // its left, −X, each turned towards −Z.
+    const glm::vec2 left{-0.5F, 0.0F};
+    const glm::vec2 right{0.5F, 0.0F};
+
+    SECTION("without yaw, the right half is bright and the left black") {
+        const auto capture = renderer->captureFrame(frame);
+        REQUIRE(capture.has_value());
+        CHECK(bright(pixelAt(*capture, right)));
+        CHECK(pixelAt(*capture, left) == kBlack);
+    }
+
+    SECTION("a yaw of pi/2 turns what was towards +X to −Z, in front of the camera") {
+        // A positive yaw turns counterclockwise seen from above. A negative one would turn the
+        // bright half behind the camera and leave both sides black.
+        frame.environmentYaw = std::numbers::pi_v<float> / 2.0F;
+        const auto capture = renderer->captureFrame(frame);
+        REQUIRE(capture.has_value());
+        CHECK(bright(pixelAt(*capture, left)));
+        CHECK(bright(pixelAt(*capture, right)));
+    }
+
+    SECTION("a camera that has moved far away sees the same background") {
+        const auto still = renderer->captureFrame(frame);
+        frame.camera.position = {100.0F, -50.0F, 30.0F};
+        const auto moved = renderer->captureFrame(frame);
+        REQUIRE(still.has_value());
+        REQUIRE(moved.has_value());
+        CHECK(moved->pixels == still->pixels);
+    }
+}
+
+TEST_CASE("With the environment hidden, the clear colour shows where no drawable covers",
+          "[render][gpu][environment]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "background test", .hidden = true});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+    const real::render::Environment made = uniformEnvironment(*renderer);
+
+    const glm::vec4 clearColor{0.002F, 0.214F, 0.5F, 1.0F};
+    const auto capture = renderer->captureFrame({.clearColor = clearColor,
+                                                 .camera = backgroundCamera(),
+                                                 .environment = &made,
+                                                 .showEnvironment = false});
+    REQUIRE(capture.has_value());
+    CHECK(everyPixelIs(*capture, expectedBytes(clearColor)));
 }

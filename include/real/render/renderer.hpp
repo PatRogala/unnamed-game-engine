@@ -56,6 +56,8 @@ inline constexpr int kBrdfLookupTableSize = 128;
 
 // An environment's cubemaps, also defined in renderer.cpp.
 struct EnvironmentState;
+// The renderer reads an environment's state through this when it draws with it.
+[[nodiscard]] const EnvironmentState& environmentState(const Environment& environment) noexcept;
 // The sizes of an environment's cubemaps, in texels along each side of each face, and how many mip
 // levels the specular one has (docs/adr/0029-image-based-lighting-from-an-hdr-environment.md). The
 // source has a full mip chain, down to 1 × 1.
@@ -225,6 +227,8 @@ class Environment {
 
   private:
     friend class Renderer;
+    friend const detail::EnvironmentState&
+    detail::environmentState(const Environment& environment) noexcept;
     friend std::expected<std::vector<glm::vec4>, Error>
     detail::readEnvironmentCube(Renderer& renderer, const Environment& environment,
                                 detail::EnvironmentCube cube, int mipLevel);
@@ -380,9 +384,10 @@ enum class ToneMapper : std::uint8_t {
 
 // What the application wants in one frame.
 struct FrameDesc {
-    // Linear, not sRGB-encoded: what the back buffer shows where no drawable covers it. It is a
-    // colour for the display, not light in the scene, so it is neither exposed nor tone mapped;
-    // the back buffer's view encodes it (docs/adr/0011-presenting-to-the-window.md).
+    // Linear, not sRGB-encoded: what the back buffer shows where no drawable covers it and no
+    // environment is shown. It is a colour for the display, not light in the scene, so it is
+    // neither exposed nor tone mapped; the back buffer's view encodes it
+    // (docs/adr/0011-presenting-to-the-window.md).
     glm::vec4 clearColor{0.0F, 0.0F, 0.0F, 1.0F};
     // Where the drawables are seen from. The renderer fits its view to the window's shape.
     Camera camera{};
@@ -428,6 +433,23 @@ struct FrameDesc {
     // set, then by the camera's exposureMultiplier(), and then tone mapped.
     DirectionalLight light{};
     AmbientLight ambient{};
+    // What is seen around the scene
+    // (docs/adr/0029-image-based-lighting-from-an-hdr-environment.md). With an environment and
+    // showEnvironment set, each pixel no drawable covers shows the environment's source cubemap,
+    // its most detailed level filtered bilinearly, in the direction the camera sees through the
+    // pixel, as if infinitely far away: it ignores where the camera is and turns only with it. That
+    // luminance is exposed and tone mapped like a drawable's light. Otherwise those pixels show the
+    // clear colour. The environment lights nothing yet: drawables are lit by the ambient light
+    // above whether or not there is one. Borrowed only until renderFrame() or captureFrame()
+    // returns; it must have been made by the renderer that draws it. Each of the three may change
+    // on any frame.
+    const Environment* environment = nullptr;
+    // How far the environment is turned about world +Y, in radians: positive turns it
+    // counterclockwise seen from above (docs/math-conventions.md), so that what it shows towards +X
+    // without yaw it shows towards −Z at π/2. Finite.
+    float environmentYaw = 0.0F;
+    // Shows the environment behind the scene; without it the clear colour shows there.
+    bool showEnvironment = true;
     // The directional light's shadows.
     Shadows shadows{};
     // How the exposed scene becomes the back buffer's colours. It may change on any frame.

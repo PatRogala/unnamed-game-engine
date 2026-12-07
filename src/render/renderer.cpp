@@ -9,6 +9,7 @@
 #include "real/render/shadow_fitting.hpp"
 
 #include <glm/common.hpp>
+#include <glm/ext/matrix_transform.hpp>
 #include <glm/geometric.hpp>
 #include <glm/gtc/packing.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -221,6 +222,21 @@ static_assert(offsetof(ToneMapConstants, clearColor) == 0);
 static_assert(offsetof(ToneMapConstants, hdrTargetIndex) == 4 * sizeof(float));
 static_assert(offsetof(ToneMapConstants, toneMapper) == 5 * sizeof(float));
 static_assert(sizeof(ToneMapConstants) / sizeof(std::uint32_t) == detail::kToneMapConstantCount);
+// The root constants of the background pass, which its pixel shader reads as its own
+// BackgroundConstants (src/render/shaders/background.hlsl): the column-major matrix as four
+// 16-byte columns, as glm::mat4 is stored, then the scalars.
+struct BackgroundConstants {
+    glm::mat4 environmentFromClip{1.0F};
+    float exposure = 1.0F;
+    std::uint32_t environmentIndex = 0;
+};
+static_assert(std::is_trivially_copyable_v<BackgroundConstants>);
+static_assert(offsetof(BackgroundConstants, environmentFromClip) == 0);
+static_assert(offsetof(BackgroundConstants, exposure) == 16 * sizeof(float));
+static_assert(offsetof(BackgroundConstants, environmentIndex) == 17 * sizeof(float));
+static_assert(sizeof(BackgroundConstants) / sizeof(std::uint32_t) ==
+              detail::kBackgroundConstantCount);
+
 // The shader tells the tone mappers apart by these numbers.
 static_assert(static_cast<std::uint32_t>(ToneMapper::PbrNeutral) == 0);
 static_assert(static_cast<std::uint32_t>(ToneMapper::AgX) == 1);
@@ -415,6 +431,7 @@ struct RendererState {
     // The depth bias shadowPipeline was created with, part of its pipeline state.
     int shadowConstantDepthBias = 0;
     float shadowSlopeScaledDepthBias = 0.0F;
+    ComPtr<ID3D12PipelineState> backgroundPipeline;
     ComPtr<ID3D12PipelineState> toneMapPipeline;
     // The descriptors shaders find their resources through. The first kToolUiDescriptorCount
     // belong to the tool UI; the kResourceDescriptorCount after those to meshes and textures.
@@ -1157,6 +1174,12 @@ std::expected<void, Error> createDrawingResources(detail::RendererState& state) 
     state.shadowPipeline = std::move(*shadowPipeline);
     state.shadowConstantDepthBias = kDefaultShadows.constantDepthBias;
     state.shadowSlopeScaledDepthBias = kDefaultShadows.slopeScaledDepthBias;
+    auto backgroundPipeline = detail::createBackgroundPipeline(
+        *state.device.Get(), *state.rootSignature.Get(), kHdrTargetFormat, kDepthFormat);
+    if (!backgroundPipeline) {
+        return std::unexpected(backgroundPipeline.error());
+    }
+    state.backgroundPipeline = std::move(*backgroundPipeline);
     auto toneMapPipeline = detail::createToneMapPipeline(
         *state.device.Get(), *state.rootSignature.Get(), kBackBufferViewFormat);
     if (!toneMapPipeline) {
@@ -2645,6 +2668,54 @@ void recordDrawables(detail::RendererState& state, const FrameDesc& frame) {
     }
 }
 
+// The environment the frame shows behind the scene, checked to be one this renderer made; nothing
+// if it shows none.
+const detail::EnvironmentState* shownEnvironment(const detail::RendererState& state,
+                                                 const FrameDesc& frame) {
+    if (frame.environment == nullptr || !frame.showEnvironment) {
+        return nullptr;
+    }
+    const detail::EnvironmentState& environment = detail::environmentState(*frame.environment);
+    REAL_ASSERT(environment.owner == &state,
+                "a frame's environment must be made by the renderer that draws it");
+    return &environment;
+}
+
+// Maps a point in the camera's clip space to the direction the environment is sampled in for it:
+// back to view space, turned into world space by the camera's orientation alone, so that the
+// environment stays put wherever the camera moves, and then turned back by the environment's yaw,
+// since an environment turned by the yaw shows in a direction what it showed without yaw in that
+// direction turned back.
+glm::mat4 environmentFromClip(const Camera& camera, float aspectRatio, float yaw) {
+    REAL_ASSERT(std::isfinite(yaw), "the environment's yaw must be finite");
+    const glm::mat4 unturned = glm::rotate(glm::mat4{1.0F}, -yaw, glm::vec3{0.0F, 1.0F, 0.0F});
+    return unturned * glm::mat4_cast(camera.orientation) *
+           glm::inverse(clipFromView(camera, aspectRatio));
+}
+
+// Records drawing the environment into the high dynamic range target wherever no drawable covers
+// it. recordRootSetup() and a viewport covering the whole target must have been recorded.
+void recordBackground(detail::RendererState& state, const FrameDesc& frame,
+                      const detail::EnvironmentState& environment) {
+    ID3D12GraphicsCommandList7& list = *state.commandList.Get();
+    list.SetPipelineState(state.backgroundPipeline.Get());
+    const D3D12_CPU_DESCRIPTOR_HANDLE renderTarget = rtvAt(state, kHdrTargetViewIndex);
+    const D3D12_CPU_DESCRIPTOR_HANDLE depth = dsvAt(state, kDepthBufferViewIndex);
+    list.OMSetRenderTargets(1, &renderTarget, FALSE, &depth);
+    list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    const BackgroundConstants constants{
+        .environmentFromClip =
+            environmentFromClip(frame.camera, aspectRatio(state), frame.environmentYaw),
+        .exposure = exposureMultiplier(frame.camera),
+        .environmentIndex =
+            environment.cubes.at(static_cast<std::size_t>(detail::EnvironmentCube::Source))
+                .descriptor};
+    list.SetGraphicsRoot32BitConstants(detail::kDrawConstantsParameter,
+                                       detail::kBackgroundConstantCount, &constants, 0);
+    // One triangle, whose corners the vertex shader makes from SV_VertexID.
+    list.DrawInstanced(3, 1, 0, 0);
+}
+
 // Records tone mapping the high dynamic range target into the render target the view points to,
 // which covers the whole back buffer. The target must be in the shader-resource layout, and
 // recordRootSetup() and a viewport covering the whole target must have been recorded.
@@ -2677,8 +2748,9 @@ void recordToolUi(detail::RendererState& state, ImDrawData& ui,
 
 // Records writing the frame's constants, drawing the cascades' shadow maps if the frame has
 // shadows, clearing the high dynamic range target and the depth buffer, drawing the frame's
-// drawables into them, tone mapping the result into the current back buffer over the clear colour,
-// drawing the tool UI over it and, if a readback is given, copying the back buffer there.
+// drawables into them and the environment behind them if it is shown, tone mapping the result into
+// the current back buffer over the clear colour, drawing the tool UI over it and, if a readback is
+// given, copying the back buffer there.
 std::expected<void, Error> recordFrame(detail::RendererState& state, detail::FrameSlot& slot,
                                        UINT slotIndex, const FrameDesc& frame,
                                        const Readback* readback) {
@@ -2719,6 +2791,10 @@ std::expected<void, Error> recordFrame(detail::RendererState& state, detail::Fra
     recordViewport(list, state.swapChainSize);
     if (!frame.drawables.empty()) {
         recordDrawables(state, frame);
+    }
+    // After the drawables, so that only the pixels they leave uncovered are shaded.
+    if (const detail::EnvironmentState* environment = shownEnvironment(state, frame)) {
+        recordBackground(state, frame, *environment);
     }
     if (drawsShadows) {
         recordBarrier(list, *state.shadowMap.Get(), kSamplingShadows, kWaitingForShadows);
@@ -3087,6 +3163,11 @@ void Environment::release() noexcept {
         m_state->owner->retire(m_state->cubes);
         m_state.reset();
     }
+}
+
+const detail::EnvironmentState& detail::environmentState(const Environment& environment) noexcept {
+    REAL_ASSERT(environment.m_state != nullptr, "a moved-from environment cannot be drawn");
+    return *environment.m_state;
 }
 
 Mesh::Mesh(std::unique_ptr<detail::MeshState> state) noexcept : m_state(std::move(state)) {}

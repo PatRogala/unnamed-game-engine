@@ -36,6 +36,11 @@ inline constexpr UINT kDrawConstantCount = 45;
 // mapper.
 inline constexpr UINT kToneMapConstantCount = 6;
 static_assert(kToneMapConstantCount <= kDrawConstantCount);
+// How many 32-bit values the background pass sets there: the matrix from clip space to the
+// direction the environment is sampled in (16), the camera's exposure multiplier, and the index in
+// the descriptor heap of the environment's source cubemap.
+inline constexpr UINT kBackgroundConstantCount = 18;
+static_assert(kBackgroundConstantCount <= kDrawConstantCount);
 // Direct3D 12 allows a root signature 64 32-bit values in all; a root constant buffer view takes
 // two. Another material input needs the material's values moved out of the root signature, into a
 // buffer the draw constants point to.
@@ -87,6 +92,15 @@ createMeshPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
 [[nodiscard]] std::expected<ComPtr<ID3D12PipelineState>, Error>
 createShadowPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
                      DXGI_FORMAT depthFormat, int constantDepthBias, float slopeScaledDepthBias);
+
+// The pipeline that draws the environment behind the scene into a render target and a depth buffer
+// of the given formats with one full-screen triangle at depth 0: no input layout, no culling, and a
+// depth test that passes only where the depth buffer still holds the 0 it was cleared to, without
+// writing depth (docs/adr/0029-image-based-lighting-from-an-hdr-environment.md). Fails with
+// PipelineCreationFailed.
+[[nodiscard]] std::expected<ComPtr<ID3D12PipelineState>, Error>
+createBackgroundPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
+                         DXGI_FORMAT renderTargetFormat, DXGI_FORMAT depthFormat);
 
 // The pipeline that tone maps the high dynamic range target into a render target of the given
 // format with one full-screen triangle: no input layout, no vertex buffer, no culling and no depth

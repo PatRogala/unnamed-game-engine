@@ -96,7 +96,8 @@ TEST_CASE("A metal has no diffuse light and reflects in its base colour", "[rend
     CHECK_THAT(ratio.z, WithinAbs(static_cast<double>(ratio.x), 1e-6));
 }
 
-TEST_CASE("A mirror's environment BRDF is Schlick's Fresnel at the view angle", "[render][shading]") {
+TEST_CASE("A mirror's environment BRDF is Schlick's Fresnel at the view angle",
+          "[render][shading]") {
     // As roughness goes to 0, every microfacet faces along the normal, so the integral over the
     // lobe is F at V·H = N·V. The table's smoothest row, at roughness 1/256, is close enough.
     const glm::vec3 f0{0.9F, 0.6F, 0.2F};
