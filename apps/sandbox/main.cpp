@@ -4,6 +4,7 @@
 #include "real/editor/editor_camera.hpp"
 #include "real/editor/framing.hpp"
 #include "real/editor/input_ownership.hpp"
+#include "real/editor/light_direction.hpp"
 #include "real/frame_clock.hpp"
 #include "real/frame_stats.hpp"
 #include "real/log.hpp"
@@ -18,7 +19,6 @@
 #include <glm/common.hpp>
 #include <glm/ext/matrix_transform.hpp>
 #include <glm/geometric.hpp>
-#include <glm/gtc/color_space.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <glm/mat4x4.hpp>
 #include <glm/trigonometric.hpp>
@@ -103,58 +103,6 @@ std::array<ColouredMesh, 6> makeCube() {
     };
 }
 
-// The ground: a flat checkerboard of one-metre squares at y = 0, kGroundSize metres along each
-// side and centred on the origin, to judge distance and motion by. Seen from above only: from
-// below its triangles are back faces and are culled. It is one square whose texture holds two by
-// two of the checkerboard's squares and repeats across it, so that its mip levels can be seen
-// keeping the distant squares from shimmering.
-constexpr int kGroundSize = 40;
-// The texture's width and height in pixels: half of it for each checkerboard square.
-constexpr int kGroundTextureSize = 256;
-
-ColouredMesh makeGround() {
-    ColouredMesh ground;
-    const float halfSize = static_cast<float>(kGroundSize) / 2.0F;
-    // across x up = +x x -z = +y, so it faces up.
-    addSquare(ground, glm::vec3{0.0F}, {halfSize, 0.0F, 0.0F}, {0.0F, 0.0F, -halfSize});
-    // The texture covers two metres, so it repeats once for every two metres of the ground.
-    for (real::render::Vertex& vertex : ground.vertices) {
-        vertex.uv *= halfSize;
-    }
-    return ground;
-}
-
-// The ground's texture: the checkerboard's light and dark squares, two by two, with each mip
-// level as TextureDesc wants it. Every level down to 2x2 is still an exact checkerboard; the 1x1
-// level is the average of the two colours, taken in linear light as the GPU filters.
-std::vector<std::vector<std::byte>> makeGroundTexture() {
-    const glm::vec3 light{0.35F};
-    const glm::vec3 dark{0.05F};
-    const auto encoded = [](glm::vec3 linear) {
-        const glm::vec3 srgb = glm::round(glm::convertLinearToSRGB(linear) * 255.0F);
-        return std::array{static_cast<std::byte>(srgb.x), static_cast<std::byte>(srgb.y),
-                          static_cast<std::byte>(srgb.z), std::byte{0xff}};
-    };
-    const auto colorAt = [&light, &dark](int size, int row, int column) {
-        if (size == 1) {
-            return (light + dark) / 2.0F;
-        }
-        return (row < size / 2) == (column < size / 2) ? light : dark;
-    };
-    std::vector<std::vector<std::byte>> mips;
-    for (int size = kGroundTextureSize; size >= 1; size /= 2) {
-        std::vector<std::byte>& level = mips.emplace_back();
-        level.reserve(static_cast<std::size_t>(size) * static_cast<std::size_t>(size) * 4);
-        for (int row = 0; row < size; ++row) {
-            for (int column = 0; column < size; ++column) {
-                const auto texel = encoded(colorAt(size, row, column));
-                level.insert(level.end(), texel.begin(), texel.end());
-            }
-        }
-    }
-    return mips;
-}
-
 // Where one of the scene's cubes stands. It turns about its vertical axis, counterclockwise seen
 // from above, by turnRate radians per second, starting from yaw.
 struct CubePlacement {
@@ -177,33 +125,50 @@ constexpr std::array kCubes{
     CubePlacement{.position = {-2.0F, 2.0F, -16.0F}, .yaw = 0.8F},
 };
 
-// The ground and the cubes: their meshes, the ground's first, then the cube's six faces, the
-// ground's texture, and the drawables that draw them, the ground first, then each cube's faces,
-// the cubes in the order of kCubes, then any added after them, such as a model's. Moving a scene
-// keeps its drawables pointing at its meshes and texture, which stay where their vectors put them.
-// It must be destroyed before the renderer that made them.
+// Where the model stands: the centre of the bottom of its bounds rests here, beside the first cube
+// and clear of every cube.
+constexpr glm::vec3 kModelSpot{-2.0F, 0.0F, 1.5F};
+
+// The ground: a level square kGroundSize metres along each side, centred under the origin, for
+// shadows to fall on. It lies at the lowest point of the model and the cubes, so that what stands
+// lowest stands on it and nothing sinks into it. Seen from above only: from below its triangles
+// are back faces and are culled.
+constexpr float kGroundSize = 50.0F;
+
+constexpr float groundHeight() {
+    constexpr float kCubeHalf = 0.5F;
+    float lowest = kModelSpot.y;
+    for (const CubePlacement& cube : kCubes) {
+        // A cube turns only about its vertical axis, so its bottom stays level.
+        lowest = std::min(lowest, cube.position.y - kCubeHalf);
+    }
+    return lowest;
+}
+
+ColouredMesh makeGround() {
+    ColouredMesh ground;
+    const float halfSize = kGroundSize / 2.0F;
+    // across x up = +x x -z = +y, so it faces up.
+    addSquare(ground, {0.0F, groundHeight(), 0.0F}, {halfSize, 0.0F, 0.0F},
+              {0.0F, 0.0F, -halfSize});
+    return ground;
+}
+
+// The ground and the cubes: their meshes, the ground's first, then the cube's six faces, and the
+// drawables that draw them, the ground first, then each cube's faces, the cubes in the order of
+// kCubes, then any added after them, such as a model's. Moving a scene keeps its drawables pointing
+// at its meshes, which stay where their vector puts them. It must be destroyed before the renderer
+// that made them.
 struct Scene {
     std::vector<real::render::Mesh> meshes;
-    std::vector<real::render::Texture> textures;
     std::vector<real::render::Drawable> drawables;
 };
 
-// Logs what failed and returns nothing if a mesh or the texture could not be created.
+// Logs what failed and returns nothing if a mesh could not be created.
 std::optional<Scene> createScene(real::render::Renderer& renderer) {
     const std::array ground{makeGround()};
     const std::array cube = makeCube();
     Scene scene;
-
-    const std::vector<std::vector<std::byte>> groundMips = makeGroundTexture();
-    const std::vector<std::span<const std::byte>> mipSpans(groundMips.begin(), groundMips.end());
-    auto texture = renderer.createTexture(
-        {.size = {kGroundTextureSize, kGroundTextureSize}, .mips = mipSpans});
-    if (!texture) {
-        REAL_LOG_CRITICAL(Application, "could not create the ground's texture: {}",
-                          real::render::toString(texture.error()));
-        return std::nullopt;
-    }
-    scene.textures.push_back(std::move(*texture));
 
     scene.meshes.reserve(ground.size() + cube.size());
     for (const std::span<const ColouredMesh> part :
@@ -220,11 +185,10 @@ std::optional<Scene> createScene(real::render::Renderer& renderer) {
     }
 
     scene.drawables.reserve(ground.size() + (kCubes.size() * cube.size()));
-    // The ground is a matte dielectric, like chalk on stone.
-    scene.drawables.push_back({.mesh = &scene.meshes.front(),
-                               .material = {.baseColorTexture = &scene.textures.front(),
-                                            .metallic = 0.0F,
-                                            .roughness = 1.0F}});
+    // The ground is a plain, mid-grey, rough dielectric, so that shadows on it are easy to see.
+    scene.drawables.push_back(
+        {.mesh = &scene.meshes.front(),
+         .material = {.baseColor = {0.5F, 0.5F, 0.5F, 1.0F}, .metallic = 0.0F, .roughness = 0.9F}});
     for (std::size_t cubeIndex = 0; cubeIndex < kCubes.size(); ++cubeIndex) {
         for (std::size_t face = 0; face < cube.size(); ++face) {
             scene.drawables.push_back({.mesh = &scene.meshes.at(ground.size() + face),
@@ -271,10 +235,6 @@ void placeCubes(Scene& scene, float seconds) {
 // The model loaded when none is given on the command line: this file in the assets folder that the
 // build copies next to the executable.
 constexpr std::string_view kDefaultModel = "Avocado.glb";
-
-// Where the model stands: the centre of the bottom of its bounds rests here on the ground, beside
-// the first cube and clear of every cube.
-constexpr glm::vec3 kModelSpot{-2.0F, 0.0F, 1.5F};
 
 // A model's meshes and textures on the GPU. Like a scene's, they must be destroyed before the
 // renderer that made them, and moving a GpuModel keeps drawables pointing at them.
@@ -674,36 +634,22 @@ TintedStrength splitStrength(glm::vec3 color) {
             .strength = strength};
 }
 
-// What the Lighting panel edits: the frame's directional light as angles, a colour and an
-// illuminance in lux, and the ambient light's sky and ground, each a colour and a luminance in
-// nits. Colours are linear, not sRGB-encoded, each channel from 0 to 1.
+// What the Lighting panel edits: the frame's directional light as where it is in the sky, a colour
+// and an illuminance in lux, and the ambient light's sky and ground, each a colour and a luminance
+// in nits. Colours are linear, not sRGB-encoded, each channel from 0 to 1.
 struct Lighting {
-    // The way the light travels, in radians, as EditorCamera measures where it looks: a yaw of 0
-    // travels along -Z and a positive one turns left seen from above; a negative pitch travels
-    // down.
-    float yaw = 0.0F;
-    float pitch = 0.0F;
+    // In radians, as real::editor::lightDirection() takes them: elevation from 0 at the horizon to
+    // pi/2 straight overhead, azimuth from 0 towards -Z, turning clockwise seen from above.
+    float elevation = 0.0F;
+    float azimuth = 0.0F;
     glm::vec3 color{1.0F, 1.0F, 1.0F};
     float illuminance = 0.0F;
     TintedStrength sky;
     TintedStrength ground;
 };
 
-Lighting lightingOf(const real::render::DirectionalLight& light,
-                    const real::render::AmbientLight& ambient) {
-    const glm::vec3 direction = glm::normalize(light.direction);
-    return {.yaw = std::atan2(-direction.x, -direction.z),
-            .pitch = std::asin(direction.y),
-            .color = light.color,
-            .illuminance = light.illuminance,
-            .sky = splitStrength(ambient.sky),
-            .ground = splitStrength(ambient.ground)};
-}
-
 real::render::DirectionalLight directionalLight(const Lighting& lighting) {
-    const float horizontal = std::cos(lighting.pitch);
-    return {.direction = {-std::sin(lighting.yaw) * horizontal, std::sin(lighting.pitch),
-                          -std::cos(lighting.yaw) * horizontal},
+    return {.direction = real::editor::lightDirection(lighting.elevation, lighting.azimuth),
             .color = lighting.color,
             .illuminance = lighting.illuminance};
 }
@@ -713,52 +659,73 @@ real::render::AmbientLight ambientLight(const Lighting& lighting) {
             .ground = lighting.ground.tint * lighting.ground.strength};
 }
 
-// A time of day the Lighting panel offers: a sun and an ambient light in real-world units, and the
-// exposure, in EV100, that a photographer would pick for them. Real light from noon to sunset
-// spans more than the tone mapper can hold at one exposure, so a preset sets the camera's too.
+// A time of day the Lighting panel offers: a directional light where it stands in the sky, in
+// degrees as the panel shows them, and an ambient light, in real-world units, and the exposure, in
+// EV100, that a photographer would pick for them. Real light from noon to sunset spans more than
+// the tone mapper can hold at one exposure, so a preset sets the camera's too.
 struct LightingPreset {
     const char* name = "";
-    real::render::DirectionalLight light;
+    float elevationDegrees = 0.0F;
+    float azimuthDegrees = 0.0F;
+    glm::vec3 color{1.0F, 1.0F, 1.0F};
+    float illuminance = 0.0F;
     real::render::AmbientLight ambient;
     float ev100 = 0.0F;
 };
 
-// Noon is the renderer's and the camera's defaults. Overcast and sunset are typical values for
-// their skies, with exposures that show a mid-grey surface about as bright as noon does.
+// Noon is the sandbox's default: the renderer's default light's colour and strength, its ambient
+// light and the camera's default exposure, with the light 45 degrees up, to the right of and
+// behind the starting camera, so that from there shadows fall to the left of what casts them
+// rather than hidden behind it. Overcast and sunset are typical values for their skies, with
+// exposures that show a mid-grey surface about as bright as noon does.
 const std::array kLightingPresets{
     LightingPreset{.name = "Noon",
-                   .light = real::render::DirectionalLight{},
+                   .elevationDegrees = 45.0F,
+                   .azimuthDegrees = 120.0F,
+                   .color = real::render::DirectionalLight{}.color,
+                   .illuminance = real::render::DirectionalLight{}.illuminance,
                    .ambient = real::render::AmbientLight{},
                    .ev100 = real::render::Camera{}.ev100},
-    // The sun is hidden; what is left of it through the clouds still gives the scene a side
-    // that is a little brighter. The light comes mostly from a grey sky.
+    // The sun is hidden, high behind the camera; what is left of it through the clouds still gives
+    // the scene a side that is a little brighter. The light comes mostly from a grey sky.
     LightingPreset{
         .name = "Overcast",
-        .light = {.direction = {0.0F, -1.0F, -0.5F},
-                  .color = {1.0F, 1.0F, 1.0F},
-                  .illuminance = 2'000.0F},
+        .elevationDegrees = 63.0F,
+        .azimuthDegrees = 180.0F,
+        .color = {1.0F, 1.0F, 1.0F},
+        .illuminance = 2'000.0F,
         .ambient = {.sky = {3'900.0F, 4'000.0F, 4'200.0F}, .ground = {800.0F, 800.0F, 750.0F}},
         .ev100 = 12.0F},
     // A low, orange sun about 5 degrees above the horizon, from behind the camera's left, under
     // a dim sky that is still blue overhead.
     LightingPreset{.name = "Sunset",
-                   .light = {.direction = {0.7F, -0.09F, -0.7F},
-                             .color = {1.0F, 0.5F, 0.25F},
-                             .illuminance = 8'000.0F},
+                   .elevationDegrees = 5.0F,
+                   .azimuthDegrees = 225.0F,
+                   .color = {1.0F, 0.5F, 0.25F},
+                   .illuminance = 8'000.0F,
                    .ambient = {.sky = {300.0F, 300.0F, 450.0F}, .ground = {80.0F, 60.0F, 40.0F}},
                    .ev100 = 11.0F},
 };
 
-Lighting defaultLighting() {
-    const real::render::FrameDesc defaults;
-    return lightingOf(defaults.light, defaults.ambient);
+Lighting lightingOf(const LightingPreset& preset) {
+    return {.elevation = glm::radians(preset.elevationDegrees),
+            .azimuth = glm::radians(preset.azimuthDegrees),
+            .color = preset.color,
+            .illuminance = preset.illuminance,
+            .sky = splitStrength(preset.ambient.sky),
+            .ground = splitStrength(preset.ambient.ground)};
 }
 
-// The Lighting panel: the light's direction in degrees, its colour and illuminance in lux, and the
-// ambient light's sky and ground, each a colour and a luminance in nits, applied from this frame
-// on, so that normals can be checked by turning the light
-// (docs/adr/0026-physically-based-shading-in-physical-light-units.md). Each preset button sets all
-// of them and editorCamera's exposure. Call it between the tool UI's beginFrame() and endFrame().
+Lighting defaultLighting() {
+    return lightingOf(kLightingPresets.front());
+}
+
+// The Lighting panel: the light's elevation and azimuth in degrees, its colour and illuminance in
+// lux, and the ambient light's sky and ground, each a colour and a luminance in nits, applied from
+// this frame on, so that normals and shadows can be checked by moving the light
+// (docs/adr/0026-physically-based-shading-in-physical-light-units.md,
+// docs/adr/0028-directional-light-shadows.md). Each preset button sets all of them and
+// editorCamera's exposure. Call it between the tool UI's beginFrame() and endFrame().
 void showLightingPanel(Lighting& lighting, real::editor::EditorCamera& editorCamera) {
     const ImGuiViewport& viewport = *ImGui::GetMainViewport();
     const float margin = ImGui::GetFontSize() / 2.0F;
@@ -776,15 +743,27 @@ void showLightingPanel(Lighting& lighting, real::editor::EditorCamera& editorCam
     constexpr ImGuiSliderFlags kClamp = ImGuiSliderFlags_AlwaysClamp;
     // The values are linear, so ImGui's colour swatches show them darker than they are drawn.
     constexpr ImGuiColorEditFlags kLinear = ImGuiColorEditFlags_Float;
+    // Shown while the mouse rests on the control drawn last.
+    const auto explain = [](const char* text) {
+        if (ImGui::BeginItemTooltip()) {
+            ImGui::TextUnformatted(text);
+            ImGui::EndTooltip();
+        }
+    };
 
-    float yaw = lighting.yaw;
-    if (ImGui::SliderAngle("Yaw", &yaw, -180.0F, 180.0F, "%.1f deg", kClamp) && finite(yaw)) {
-        lighting.yaw = yaw;
+    float elevation = lighting.elevation;
+    if (ImGui::SliderAngle("Elevation", &elevation, 0.0F, 90.0F, "%.1f deg", kClamp) &&
+        finite(elevation)) {
+        lighting.elevation = elevation;
     }
-    float pitch = lighting.pitch;
-    if (ImGui::SliderAngle("Pitch", &pitch, -90.0F, 90.0F, "%.1f deg", kClamp) && finite(pitch)) {
-        lighting.pitch = pitch;
+    explain("0 deg on the horizon, 90 deg straight overhead");
+    float azimuth = lighting.azimuth;
+    if (ImGui::SliderAngle("Azimuth", &azimuth, 0.0F, 360.0F, "%.1f deg", kClamp) &&
+        finite(azimuth)) {
+        lighting.azimuth = azimuth;
     }
+    explain("0 deg towards -Z, where the camera looks with no yaw; turns clockwise\n"
+            "seen from above, so 90 deg is towards +X");
     glm::vec3 color = lighting.color;
     if (ImGui::ColorEdit3("Colour", &color.x, kLinear) && finite(color.x, color.y, color.z)) {
         lighting.color = color;
@@ -821,7 +800,7 @@ void showLightingPanel(Lighting& lighting, real::editor::EditorCamera& editorCam
             ImGui::SameLine();
         }
         if (ImGui::Button(preset.name)) {
-            lighting = lightingOf(preset.light, preset.ambient);
+            lighting = lightingOf(preset);
             editorCamera.setExposure(preset.ev100);
         }
     }
