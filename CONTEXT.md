@@ -213,13 +213,15 @@ How a surface looks, in glTF's metallic-roughness terms: a base colour, how meta
 and how rough, each of which a texture may vary across the surface. A dielectric (metallic 0)
 scatters its base colour diffusely and reflects a little light specularly, uncoloured; a metal
 (metallic 1) reflects only specularly, in its base colour. Roughness spreads the specular
-highlight from sharp (0) to wide (1).
+highlight from sharp (0) to wide (1). A material may also give off light of its own (emission, in
+nits), and may darken the ambient light where little of the sky and ground reach (occlusion).
 _Avoid_: Shader, surface, appearance
 
 **Texture**:
 An image the GPU samples while drawing, together with smaller copies of it, each half the size of
 the previous one, used where the surface is seen from far away. It holds either sRGB-encoded
-colour, such as a base colour, or linear numbers, such as metallic and roughness.
+colour, such as a base colour or emission, or linear numbers, such as metallic, roughness and
+occlusion.
 _Avoid_: Image (which is the decoded pixels before they reach the GPU), bitmap, map
 
 **Model**:

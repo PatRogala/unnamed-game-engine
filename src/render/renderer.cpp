@@ -85,8 +85,9 @@ static_assert(offsetof(Vertex, uv) == 6 * sizeof(float));
 // The root constants of one draw, which the shaders read as their own DrawConstants
 // (src/render/shaders/mesh.hlsl). HLSL packs the column-major matrix as four 16-byte columns, as
 // glm::mat4 is stored, and the row-major 3x4 one as three 16-byte rows, which worldFromLocal holds
-// as its columns; then the base colour in the next 16-byte row and the scalars after it, four to a
-// row. See docs/adr/0014-camera-and-transforms-on-the-gpu.md.
+// as its columns; then the base colour in the next 16-byte row, the scalars after it, four to a
+// row, and the emissive luminance in a row of its own. See
+// docs/adr/0014-camera-and-transforms-on-the-gpu.md.
 struct DrawConstants {
     glm::mat4 clipFromLocal{1.0F};
     // The top three rows of the drawable's transform, each a column here.
@@ -97,9 +98,13 @@ struct DrawConstants {
     float metallic = 1.0F;
     float roughness = 1.0F;
     std::uint32_t metallicRoughnessTextureIndex = 0;
+    std::uint32_t emissiveTextureIndex = 0;
+    std::uint32_t occlusionTextureIndex = 0;
+    float occlusionStrength = 1.0F;
+    glm::vec3 emissive{0.0F, 0.0F, 0.0F};
 };
 static_assert(std::is_trivially_copyable_v<DrawConstants>);
-static_assert(sizeof(DrawConstants) == 37 * sizeof(std::uint32_t));
+static_assert(sizeof(DrawConstants) == 43 * sizeof(std::uint32_t));
 static_assert(offsetof(DrawConstants, clipFromLocal) == 0);
 static_assert(offsetof(DrawConstants, worldFromLocal) == 16 * sizeof(float));
 static_assert(offsetof(DrawConstants, baseColor) == 28 * sizeof(float));
@@ -108,6 +113,10 @@ static_assert(offsetof(DrawConstants, baseColorTextureIndex) == 33 * sizeof(floa
 static_assert(offsetof(DrawConstants, metallic) == 34 * sizeof(float));
 static_assert(offsetof(DrawConstants, roughness) == 35 * sizeof(float));
 static_assert(offsetof(DrawConstants, metallicRoughnessTextureIndex) == 36 * sizeof(float));
+static_assert(offsetof(DrawConstants, emissiveTextureIndex) == 37 * sizeof(float));
+static_assert(offsetof(DrawConstants, occlusionTextureIndex) == 38 * sizeof(float));
+static_assert(offsetof(DrawConstants, occlusionStrength) == 39 * sizeof(float));
+static_assert(offsetof(DrawConstants, emissive) == 40 * sizeof(float));
 static_assert(sizeof(DrawConstants) / sizeof(std::uint32_t) == detail::kDrawConstantCount);
 
 // The root constants of one frame, which the pixel shader reads as its own FrameConstants
@@ -1543,7 +1552,7 @@ const detail::TextureState& materialTexture(const detail::RendererState& state,
                 "a material's texture must be made by the renderer that draws it");
     REAL_ASSERT(textureState.encoding == encoding,
                 "a material's texture must hold what its slot expects: sRGB colour for the base "
-                "colour, linear numbers for metallic and roughness");
+                "colour and emission, linear numbers for metallic, roughness and occlusion");
     return textureState;
 }
 
@@ -1591,10 +1600,18 @@ void recordDrawables(detail::RendererState& state, const FrameDesc& frame) {
         REAL_ASSERT(material.metallic >= 0.0F && material.metallic <= 1.0F &&
                         material.roughness >= 0.0F && material.roughness <= 1.0F,
                     "a material's metallic and roughness must each be from 0 to 1");
+        REAL_ASSERT(material.occlusionStrength >= 0.0F && material.occlusionStrength <= 1.0F,
+                    "a material's occlusion strength must be from 0 to 1");
+        REAL_ASSERT(glm::all(glm::greaterThanEqual(material.emissive, glm::vec3{0.0F})),
+                    "a material's emissive luminance must not be negative");
         const detail::TextureState& baseColorTexture =
             materialTexture(state, material.baseColorTexture, ColorEncoding::Srgb);
         const detail::TextureState& metallicRoughnessTexture =
             materialTexture(state, material.metallicRoughnessTexture, ColorEncoding::Linear);
+        const detail::TextureState& emissiveTexture =
+            materialTexture(state, material.emissiveTexture, ColorEncoding::Srgb);
+        const detail::TextureState& occlusionTexture =
+            materialTexture(state, material.occlusionTexture, ColorEncoding::Linear);
         const DrawConstants constants{
             .clipFromLocal = clipFromWorld * drawable.transform,
             .worldFromLocal = glm::mat3x4{glm::transpose(drawable.transform)},
@@ -1603,7 +1620,11 @@ void recordDrawables(detail::RendererState& state, const FrameDesc& frame) {
             .baseColorTextureIndex = baseColorTexture.descriptor,
             .metallic = material.metallic,
             .roughness = material.roughness,
-            .metallicRoughnessTextureIndex = metallicRoughnessTexture.descriptor};
+            .metallicRoughnessTextureIndex = metallicRoughnessTexture.descriptor,
+            .emissiveTextureIndex = emissiveTexture.descriptor,
+            .occlusionTextureIndex = occlusionTexture.descriptor,
+            .occlusionStrength = material.occlusionStrength,
+            .emissive = material.emissive};
         list.SetGraphicsRoot32BitConstants(detail::kDrawConstantsParameter,
                                            detail::kDrawConstantCount, &constants, 0);
         list.IASetIndexBuffer(&mesh.indexView);

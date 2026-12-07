@@ -386,7 +386,11 @@ std::vector<real::render::Drawable> modelDrawables(const real::asset::Model& mod
                           .baseColorTexture = texture(material.baseColorImage),
                           .metallic = material.metallic,
                           .roughness = material.roughness,
-                          .metallicRoughnessTexture = texture(material.metallicRoughnessImage)},
+                          .metallicRoughnessTexture = texture(material.metallicRoughnessImage),
+                          .emissive = material.emissive,
+                          .emissiveTexture = texture(material.emissiveImage),
+                          .occlusionTexture = texture(material.occlusionImage),
+                          .occlusionStrength = material.occlusionStrength},
              .transform = worldFromModel * placement.transform});
     }
     return drawables;

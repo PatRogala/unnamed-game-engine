@@ -518,3 +518,83 @@ TEST_CASE("loadModel reports a missing file as a missing source", "[asset][model
     CHECK(real::asset::loadModel(directory.path() / "nothing.glb").error() ==
           real::asset::Error::SourceMissing);
 }
+
+TEST_CASE("loadModel reads emission in nits and occlusion with its strength", "[asset][model]") {
+    const TemporaryDirectory directory;
+    constexpr std::array<std::uint8_t, 4> kTexel{200, 100, 50, 255};
+    std::string png;
+    REQUIRE(stbi_write_png_to_func(appendTo, &png, 1, 1, 4, kTexel.data(), 4) != 0);
+    writeFile(directory.path() / "texel.png", png);
+    // One image is both the emissive colour and the occlusion, as ORM-packed files share theirs.
+    const auto path = writeModel(directory, R"({
+        "asset": {"version": "2.0"},
+        "extensionsUsed": ["KHR_materials_emissive_strength"],
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 0}]}],
+        "materials": [
+            {
+                "emissiveFactor": [1, 0.5, 0.25],
+                "emissiveTexture": {"index": 0},
+                "occlusionTexture": {"index": 0, "strength": 0.5},
+                "extensions": {"KHR_materials_emissive_strength": {"emissiveStrength": 4}}
+            },
+            {"emissiveFactor": [0.5, 0.5, 0.5]}
+        ],
+        "textures": [{"source": 0}],
+        "images": [{"uri": "texel.png"}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                       "min": [0, 0, 0], "max": [1, 1, 0]}],
+        "bufferViews": [{"buffer": 0, "byteLength": 36}],
+        "buffers": [{"uri": "model.bin", "byteLength": 36}]
+    })",
+                                 triangle());
+
+    const real::tests::CapturedLog log(real::log::Category::Asset);
+    const auto model = real::asset::loadModel(path);
+    REQUIRE(model.has_value());
+    // Emission, occlusion and the extension are read, so nothing is left out.
+    CHECK(log.text().empty());
+
+    REQUIRE(model->materials.size() == 2);
+    const real::asset::Material& strong = model->materials.at(0);
+    const glm::vec3 expected =
+        glm::vec3{1.0F, 0.5F, 0.25F} * real::asset::kEmissiveLuminance * 4.0F;
+    CHECK(strong.emissive == expected);
+    CHECK(strong.occlusionStrength == 0.5F);
+    REQUIRE(strong.emissiveImage.has_value());
+    REQUIRE(strong.occlusionImage.has_value());
+    CHECK(model->images.at(*strong.emissiveImage).encoding == real::asset::ColorEncoding::Srgb);
+    CHECK(model->images.at(*strong.occlusionImage).encoding == real::asset::ColorEncoding::Linear);
+
+    // Without the extension, the factor is scaled by kEmissiveLuminance alone, and a material
+    // without textures has none, with glTF's default strength.
+    const real::asset::Material& plain = model->materials.at(1);
+    CHECK(plain.emissive == glm::vec3{0.5F * real::asset::kEmissiveLuminance});
+    CHECK_FALSE(plain.emissiveImage.has_value());
+    CHECK_FALSE(plain.occlusionImage.has_value());
+    CHECK(plain.occlusionStrength == 1.0F);
+}
+
+TEST_CASE("loadModel reads BoomBox.glb's emission and its occlusion packed with metallic-roughness",
+          "[asset][model]") {
+    const real::tests::CapturedLog log(real::log::Category::Asset);
+    const auto model = real::asset::loadModel(kAssets / "BoomBox.glb");
+    REQUIRE(model.has_value());
+
+    // Only its normal texture is left out.
+    CHECK_THAT(log.text(), ContainsSubstring("normal textures"));
+    CHECK_THAT(log.text(), !ContainsSubstring("emission"));
+    CHECK_THAT(log.text(), !ContainsSubstring("occlusion"));
+
+    REQUIRE(model->materials.size() == 1);
+    const real::asset::Material& material = model->materials.front();
+    // An emissive factor of 1, whose texture says where the dials glow.
+    CHECK(material.emissive == glm::vec3{real::asset::kEmissiveLuminance});
+    REQUIRE(material.emissiveImage.has_value());
+    CHECK(model->images.at(*material.emissiveImage).encoding == real::asset::ColorEncoding::Srgb);
+    // Occlusion in red, roughness in green and metallic in blue, all in one image, decoded once.
+    CHECK(material.occlusionImage == material.metallicRoughnessImage);
+    CHECK(material.occlusionStrength == 1.0F);
+    REQUIRE(model->images.size() == 3);
+}

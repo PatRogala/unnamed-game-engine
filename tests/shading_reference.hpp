@@ -67,6 +67,11 @@ struct Surface {
     float roughness = 1.0F;
     glm::vec3 normal{0.0F, 0.0F, 1.0F};
     glm::vec3 towardsView{0.0F, 0.0F, 1.0F};
+    // mix(1, the occlusion texture's red, occlusionStrength): the part of the ambient light that
+    // reaches the point.
+    float occlusion = 1.0F;
+    // The emissive luminance after its texture, in nits.
+    glm::vec3 emissive{0.0F, 0.0F, 0.0F};
 };
 
 // The light leaving the surface towards the camera, in nits, split into the BRDF's parts so that
@@ -76,9 +81,10 @@ struct Shading {
     glm::vec3 directSpecular{0.0F};
     glm::vec3 ambientDiffuse{0.0F};
     glm::vec3 ambientSpecular{0.0F};
+    glm::vec3 emitted{0.0F};
 
     [[nodiscard]] glm::vec3 total() const {
-        return directDiffuse + directSpecular + ambientDiffuse + ambientSpecular;
+        return directDiffuse + directSpecular + ambientDiffuse + ambientSpecular + emitted;
     }
 };
 
@@ -109,9 +115,11 @@ inline Shading shade(const Surface& surface, const render::DirectionalLight& lig
     }
 
     const glm::vec3 reflected = glm::reflect(-towardsView, normal);
-    shading.ambientDiffuse = diffuseColor * hemisphereLuminance(ambient, normal);
-    shading.ambientSpecular =
-        hemisphereLuminance(ambient, reflected) * environmentBrdf(f0, roughness, nDotV);
+    shading.ambientDiffuse =
+        diffuseColor * hemisphereLuminance(ambient, normal) * surface.occlusion;
+    shading.ambientSpecular = hemisphereLuminance(ambient, reflected) *
+                              environmentBrdf(f0, roughness, nDotV) * surface.occlusion;
+    shading.emitted = surface.emissive;
     return shading;
 }
 

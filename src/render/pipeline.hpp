@@ -23,9 +23,10 @@ inline constexpr UINT kFrameConstantsParameter = 1;
 
 // How many 32-bit values the draw constants hold: the drawable's clipFromLocal matrix (16), the top
 // three rows of its transform (12), its material's base colour (4), the indices in the descriptor
-// heap of its mesh's vertex buffer and of its base colour texture, its metallic and roughness, and
-// the index of its metallic-roughness texture.
-inline constexpr UINT kDrawConstantCount = 37;
+// heap of its mesh's vertex buffer and of its base colour texture, its metallic and roughness, the
+// indices of its metallic-roughness, emissive and occlusion textures, its occlusion strength, and
+// its emissive luminance (3).
+inline constexpr UINT kDrawConstantCount = 43;
 // How many 32-bit values the frame constants hold: the way towards the light, the light's
 // illuminance and the ambient light's sky and ground luminances, each padded to four, then the
 // camera's position and exposure.
