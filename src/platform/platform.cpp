@@ -158,6 +158,9 @@ std::expected<Window, Error> Platform::createWindow(const WindowDesc& desc) {
     if (desc.maximized) {
         flags |= SDL_WINDOW_MAXIMIZED;
     }
+    if (desc.hidden) {
+        flags |= SDL_WINDOW_HIDDEN;
+    }
     SDL_Window* window =
         SDL_CreateWindow(desc.title.c_str(), desc.windowSize.x, desc.windowSize.y, flags);
     if (window == nullptr) {

@@ -992,6 +992,9 @@ struct Options {
     // Presents without waiting for the display from the first frame on, so that frames run as
     // fast as they can. The Rendering panel can turn vsync back on.
     bool vsync = true;
+    // Never shows the window, so that the tests that run the sandbox do not open windows over
+    // whatever the user is doing.
+    bool hiddenWindow = false;
     // The model to show, as typed: absolute, or relative to the working directory. Without one,
     // kDefaultModel is shown.
     std::optional<std::filesystem::path> modelPath;
@@ -1023,6 +1026,10 @@ std::optional<Options> parseOptions(std::span<char* const> args) {
             options.vsync = false;
             continue;
         }
+        if (arg == "--hidden") {
+            options.hiddenWindow = true;
+            continue;
+        }
         if (!arg.starts_with("--") && !options.modelPath) {
             // Built from the narrow argument, as the C runtime passed it in the system's code
             // page, which is what std::filesystem::path reads a char string as.
@@ -1032,7 +1039,7 @@ std::optional<Options> parseOptions(std::span<char* const> args) {
         if (arg != "--max-frames") {
             REAL_LOG_CRITICAL(Application,
                               "unexpected argument '{}'; usage: real_sandbox [model path] "
-                              "[--max-frames <count>] [--gpu-validation] [--no-vsync]",
+                              "[--max-frames <count>] [--gpu-validation] [--no-vsync] [--hidden]",
                               arg);
             return std::nullopt;
         }
@@ -1118,7 +1125,8 @@ bool run(const Options& options) {
         return false;
     }
 
-    const auto window = platform->createWindow({.title = "real-engine sandbox", .maximized = true});
+    const auto window = platform->createWindow(
+        {.title = "real-engine sandbox", .maximized = true, .hidden = options.hiddenWindow});
     if (!window) {
         REAL_LOG_CRITICAL(Application, "could not create the window: {}",
                           real::platform::toString(window.error()));
