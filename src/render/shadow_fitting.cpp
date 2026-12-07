@@ -51,6 +51,13 @@ BoundingSphere viewBoundingSphere(const Camera& camera, float aspectRatio, float
             .radius = std::sqrt((alongAxis * alongAxis) + (farOffAxis * farOffAxis))};
 }
 
+float shadowTexelSize(const Camera& camera, float aspectRatio, float shadowDistance,
+                      int shadowMapSize) {
+    REAL_ASSERT(shadowMapSize > 0, "the shadow map must have at least one texel");
+    const BoundingSphere sphere = viewBoundingSphere(camera, aspectRatio, shadowDistance);
+    return 2.0F * sphere.radius / static_cast<float>(shadowMapSize);
+}
+
 glm::mat4 shadowClipFromWorld(const Camera& camera, float aspectRatio, glm::vec3 lightDirection,
                               float shadowDistance, int shadowMapSize) {
     REAL_ASSERT(glm::dot(lightDirection, lightDirection) > 0.0F,
@@ -65,7 +72,7 @@ glm::mat4 shadowClipFromWorld(const Camera& camera, float aspectRatio, glm::vec3
     const glm::mat4 lightViewFromWorld = glm::lookAt(glm::vec3{0.0F}, forward, up);
 
     const BoundingSphere sphere = viewBoundingSphere(camera, aspectRatio, shadowDistance);
-    const float texelSize = 2.0F * sphere.radius / static_cast<float>(shadowMapSize);
+    const float texelSize = shadowTexelSize(camera, aspectRatio, shadowDistance, shadowMapSize);
     glm::vec3 center{lightViewFromWorld * glm::vec4{sphere.center, 1.0F}};
     center.x = std::round(center.x / texelSize) * texelSize;
     center.y = std::round(center.y / texelSize) * texelSize;

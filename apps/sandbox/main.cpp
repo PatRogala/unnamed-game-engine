@@ -583,9 +583,9 @@ constexpr std::array kToneMapperChoices{
 // as does picking another tone mapper
 // (docs/adr/0026-physically-based-shading-in-physical-light-units.md), turning the model's normal
 // maps off and on, to compare (docs/adr/0027-mikktspace-for-tangents.md), and turning shadows off
-// and on (docs/adr/0028-directional-light-shadows.md); the shadow distance applies without being
-// logged, as it changes on every frame it is dragged. Call it between the tool UI's beginFrame()
-// and endFrame().
+// and on (docs/adr/0028-directional-light-shadows.md); the shadow distance, biases and filter
+// radius apply without being logged, as they change on every frame they are dragged. Call it
+// between the tool UI's beginFrame() and endFrame().
 void showRenderingPanel(bool& vsync, real::render::ToneMapper& toneMapper, bool& normalMapping,
                         real::render::Shadows& shadows) {
     const ImGuiViewport& viewport = *ImGui::GetMainViewport();
@@ -634,6 +634,32 @@ void showRenderingPanel(bool& vsync, real::render::ToneMapper& toneMapper, bool&
                            ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic) &&
         std::isfinite(distance)) {
         shadows.distance = distance;
+    }
+    // Ranges wide enough to show both shadow acne and shadows detached from what casts them. A
+    // change to either bias makes the renderer recreate the shadow pass's pipeline on that frame.
+    constexpr int kMaxConstantDepthBias = 1000000;
+    constexpr float kMaxSlopeScaledDepthBias = 10.0F;
+    constexpr float kMaxNormalOffset = 5.0F; // texels
+    constexpr float kMaxFilterRadius = 5.0F; // texels
+    ImGui::SliderInt("Constant bias", &shadows.constantDepthBias, 0, kMaxConstantDepthBias, "%d",
+                     ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
+    float slopeBias = shadows.slopeScaledDepthBias;
+    if (ImGui::SliderFloat("Slope bias", &slopeBias, 0.0F, kMaxSlopeScaledDepthBias, "%.2f",
+                           ImGuiSliderFlags_AlwaysClamp) &&
+        std::isfinite(slopeBias)) {
+        shadows.slopeScaledDepthBias = slopeBias;
+    }
+    float normalOffset = shadows.normalOffset;
+    if (ImGui::SliderFloat("Normal offset", &normalOffset, 0.0F, kMaxNormalOffset, "%.2f texels",
+                           ImGuiSliderFlags_AlwaysClamp) &&
+        std::isfinite(normalOffset)) {
+        shadows.normalOffset = normalOffset;
+    }
+    float filterRadius = shadows.filterRadius;
+    if (ImGui::SliderFloat("Filter radius", &filterRadius, 0.0F, kMaxFilterRadius, "%.2f texels",
+                           ImGuiSliderFlags_AlwaysClamp) &&
+        std::isfinite(filterRadius)) {
+        shadows.filterRadius = filterRadius;
     }
     ImGui::End();
 }

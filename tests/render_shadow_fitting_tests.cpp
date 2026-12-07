@@ -226,3 +226,20 @@ TEST_CASE("A light straight down or straight up gives a finite shadow map", "[re
     CHECK(centre.z > 0.0F);
     CHECK(centre.z < 1.0F);
 }
+
+TEST_CASE("A shadow-map texel's size is the distance between neighbouring texels in the world",
+          "[render][shadows]") {
+    const real::render::Camera camera = tiltedCamera();
+    const glm::mat4 shadowClipFromWorld = real::render::shadowClipFromWorld(
+        camera, kAspect, kAfternoonSun, kShadowDistance, kMapSize);
+    const float texelSize =
+        real::render::shadowTexelSize(camera, kAspect, kShadowDistance, kMapSize);
+
+    // Any direction across the light lies in the shadow map's plane; one texel's size along it
+    // moves a point by one texel.
+    const glm::vec3 across = glm::normalize(glm::cross(kAfternoonSun, glm::vec3{1.0F, 0.0F, 0.0F}));
+    const glm::vec3 start = camera.position;
+    const glm::vec2 moved = texelsOf(shadowClipFromWorld, start + (across * texelSize)) -
+                            texelsOf(shadowClipFromWorld, start);
+    CHECK_THAT(static_cast<double>(glm::length(moved)), Catch::Matchers::WithinAbs(1.0, 1e-3));
+}

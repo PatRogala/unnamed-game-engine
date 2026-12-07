@@ -43,8 +43,9 @@ static_assert(kDrawConstantCount + 2 <= 64);
 // heap directly (ResourceDescriptorHeap[]), passes them the draw and frame constants, and gives the
 // pixel shader two static samplers: at register s0, linear filtering between texels and mip levels,
 // 8x anisotropic, repeating outside 0 to 1 (docs/adr/0022-meshes-materials-and-textures-on-the-
-// gpu.md); at register s1, the shadow map's comparison sampler, which compares one texel's depth
-// with GREATER_EQUAL, for reversed-Z, and counts a point outside the map as lit
+// gpu.md); at register s1, the shadow map's comparison sampler, which compares the four texels
+// around a point with GREATER_EQUAL, for reversed-Z, blends the four results bilinearly, and counts
+// a point outside the map as lit
 // (docs/adr/0028-directional-light-shadows.md). Fails with PipelineCreationFailed.
 [[nodiscard]] std::expected<ComPtr<ID3D12RootSignature>, Error>
 createRootSignature(ID3D12Device& device);
@@ -59,10 +60,12 @@ createMeshPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
 
 // The pipeline that draws FrameDesc's drawables into the shadow map, a depth buffer of the given
 // format, from the light: depth only, with no pixel shader and no render target, and otherwise the
-// mesh pipeline's culling and reversed-Z depth test. Fails with PipelineCreationFailed.
+// mesh pipeline's culling and reversed-Z depth test. Its rasterizer pushes each depth away from the
+// light by Shadows' constantDepthBias and slopeScaledDepthBias, neither negative. Fails with
+// PipelineCreationFailed.
 [[nodiscard]] std::expected<ComPtr<ID3D12PipelineState>, Error>
 createShadowPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
-                     DXGI_FORMAT depthFormat);
+                     DXGI_FORMAT depthFormat, int constantDepthBias, float slopeScaledDepthBias);
 
 // The pipeline that tone maps the high dynamic range target into a render target of the given
 // format with one full-screen triangle: no input layout, no vertex buffer, no culling and no depth
