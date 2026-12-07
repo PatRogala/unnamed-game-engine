@@ -82,6 +82,16 @@ D3D12_GRAPHICS_PIPELINE_STATE_DESC meshPipelineDesc(ID3D12RootSignature& rootSig
     };
 }
 
+D3D12_CULL_MODE cullMode(Culling culling) {
+    switch (culling) {
+    case Culling::BackFaces:
+        return D3D12_CULL_MODE_BACK;
+    case Culling::None:
+        return D3D12_CULL_MODE_NONE;
+    }
+    REAL_UNREACHABLE();
+}
+
 std::expected<ComPtr<ID3D12PipelineState>, Error>
 createPipeline(ID3D12Device& device, const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc,
                const wchar_t* name) {
@@ -265,29 +275,35 @@ std::expected<ComPtr<ID3D12RootSignature>, Error> createComputeRootSignature(ID3
 
 std::expected<ComPtr<ID3D12PipelineState>, Error>
 createMeshPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
-                   DXGI_FORMAT renderTargetFormat, DXGI_FORMAT depthFormat) {
+                   DXGI_FORMAT renderTargetFormat, DXGI_FORMAT depthFormat, Culling culling) {
     D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = meshPipelineDesc(rootSignature, depthFormat);
     desc.VS = bytecode(kMeshVertexShader);
     desc.PS = bytecode(kMeshPixelShader);
     desc.NumRenderTargets = 1;
     desc.RTVFormats[0] = renderTargetFormat;
-    return createPipeline(device, desc, L"mesh pipeline");
+    desc.RasterizerState.CullMode = cullMode(culling);
+    return createPipeline(
+        device, desc, culling == Culling::None ? L"double-sided mesh pipeline" : L"mesh pipeline");
 }
 
 std::expected<ComPtr<ID3D12PipelineState>, Error>
 createShadowPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
-                     DXGI_FORMAT depthFormat, int constantDepthBias, float slopeScaledDepthBias) {
+                     DXGI_FORMAT depthFormat, Culling culling, int constantDepthBias,
+                     float slopeScaledDepthBias) {
     REAL_ASSERT(constantDepthBias >= 0 && slopeScaledDepthBias >= 0.0F,
                 "a depth bias pushes depths away from the light, so it must not be negative");
     D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = meshPipelineDesc(rootSignature, depthFormat);
     desc.VS = bytecode(kShadowVertexShader);
+    desc.RasterizerState.CullMode = cullMode(culling);
     // The shadow map is reversed-Z (docs/adr/0028-directional-light-shadows.md): nearer the light
     // is a greater depth, so pushing a depth away from the light makes it smaller, and the biases
     // are negated. The rasterizer adds them to every depth it writes; nothing clamps them.
     desc.RasterizerState.DepthBias = -constantDepthBias;
     desc.RasterizerState.SlopeScaledDepthBias = -slopeScaledDepthBias;
     desc.RasterizerState.DepthBiasClamp = 0.0F;
-    return createPipeline(device, desc, L"shadow pipeline");
+    return createPipeline(device, desc,
+                          culling == Culling::None ? L"double-sided shadow pipeline"
+                                                   : L"shadow pipeline");
 }
 
 std::expected<ComPtr<ID3D12PipelineState>, Error>

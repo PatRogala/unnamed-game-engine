@@ -201,14 +201,16 @@ std::optional<Scene> createScene(real::render::Renderer& renderer) {
     return scene;
 }
 
-// How the cubes' surfaces reflect, which the Material panel edits. The default is a painted
-// dielectric with soft highlights.
+// How the cubes' surfaces reflect, and whether they are seen from behind, which the Material panel
+// edits. The default is a painted, single-sided dielectric with soft highlights.
 struct CubeSurface {
     float metallic = 0.0F;
     float roughness = 0.5F;
+    bool doubleSided = false;
 };
 
-// Gives every cube face the surface's metallic and roughness, keeping its own base colour.
+// Gives every cube face the surface's metallic, roughness and sidedness, keeping its own base
+// colour.
 void surfaceCubes(Scene& scene, const CubeSurface& surface) {
     constexpr std::size_t kGroundDrawables = 1;
     constexpr std::size_t kFaces = 6;
@@ -216,6 +218,7 @@ void surfaceCubes(Scene& scene, const CubeSurface& surface) {
         real::render::Material& material = scene.drawables.at(kGroundDrawables + index).material;
         material.metallic = surface.metallic;
         material.roughness = surface.roughness;
+        material.doubleSided = surface.doubleSided;
     }
 }
 
@@ -1109,8 +1112,10 @@ void showLightingPanel(Lighting& lighting, real::editor::EditorCamera& editorCam
 
 // The Material panel: the cubes' metallic and roughness, from 0 to 1, applied from this frame on,
 // to see how the BRDF looks across its range
-// (docs/adr/0026-physically-based-shading-in-physical-light-units.md). Call it between the tool
-// UI's beginFrame() and endFrame().
+// (docs/adr/0026-physically-based-shading-in-physical-light-units.md), and whether they are
+// double-sided, seen from inside a cube once the camera moves into it
+// (docs/adr/0030-cut-out-and-transparent-materials.md). Call it between the tool UI's beginFrame()
+// and endFrame().
 void showMaterialPanel(CubeSurface& surface) {
     const ImGuiViewport& viewport = *ImGui::GetMainViewport();
     const float margin = ImGui::GetFontSize() / 2.0F;
@@ -1134,6 +1139,7 @@ void showMaterialPanel(CubeSurface& surface) {
         std::isfinite(roughness)) {
         surface.roughness = roughness;
     }
+    ImGui::Checkbox("Double-sided", &surface.doubleSided);
     ImGui::End();
 }
 

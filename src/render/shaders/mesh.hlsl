@@ -6,8 +6,10 @@
 // by the camera (docs/adr/0026-physically-based-shading-in-physical-light-units.md,
 // docs/adr/0029-image-based-lighting-from-an-hdr-environment.md), with each pixel facing the
 // way the material's normal texture says (docs/adr/0027-mikktspace-for-tangents.md), in the
-// directional light's shadow (docs/adr/0028-directional-light-shadows.md); and the same meshes into
-// each cascade's shadow map. There is no input layout: the vertex shader reads its vertex from the
+// directional light's shadow (docs/adr/0028-directional-light-shadows.md), a back face of a
+// double-sided material lit as if it faced the other way
+// (docs/adr/0030-cut-out-and-transparent-materials.md); and the same meshes into each cascade's
+// shadow map. There is no input layout: the vertex shader reads its vertex from the
 // mesh's structured buffer, which it finds in the descriptor heap at the index the renderer passes
 // as a root constant, and the pixel shader finds its textures the same way.
 
@@ -218,22 +220,26 @@ float3 environmentBrdf(float3 f0, float roughness, float nDotV) {
 // long again, and the interpolated tangent and bitangent. The
 // tangent is made perpendicular to the normal again (Gram-Schmidt) before the bitangent is worked
 // out from the two. A tangent that interpolates to lie along the normal gives no axes, and the
-// normal is then used as it is, so that bad data cannot make the result NaN.
-float3 shadingNormal(Interpolated input, float3 vertexNormal) {
+// normal is then used as it is, so that bad data cannot make the result NaN. On a back face,
+// vertexNormal is already flipped, and the tangent and the bitangent's sign are flipped with it, so
+// that the whole tangent frame turns over: the result is the front face's normal flipped, and a
+// bump that stands out of the front is a dent seen from behind.
+float3 shadingNormal(Interpolated input, float3 vertexNormal, bool isFrontFace) {
     const Texture2D<float4> normalTexture = ResourceDescriptorHeap[draw.normalTextureIndex];
     // Sampled before the branch below, as sampling needs its neighbours' texture coordinates.
     float3 tangentSpaceNormal = normalTexture.Sample(textureSampler, input.uv).xyz * 2.0 - 1.0;
     tangentSpaceNormal.xy *= draw.normalScale;
 
+    const float4 worldTangent = isFrontFace ? input.worldTangent : -input.worldTangent;
     const float3 alongSurface =
-        input.worldTangent.xyz - vertexNormal * dot(vertexNormal, input.worldTangent.xyz);
+        worldTangent.xyz - vertexNormal * dot(vertexNormal, worldTangent.xyz);
     const float lengthSquared = dot(alongSurface, alongSurface);
     if (lengthSquared < 1e-12) {
         return vertexNormal;
     }
     const float3 tangent = alongSurface * rsqrt(lengthSquared);
     const float3 bitangent =
-        cross(vertexNormal, tangent) * (input.worldTangent.w < 0.0 ? -1.0 : 1.0);
+        cross(vertexNormal, tangent) * (worldTangent.w < 0.0 ? -1.0 : 1.0);
     return normalize(tangentSpaceNormal.x * tangent + tangentSpaceNormal.y * bitangent +
                      tangentSpaceNormal.z * vertexNormal);
 }
@@ -352,9 +358,12 @@ static const float3 kCascadeTints[kCascadeCount] = {
 // holds small values that fit its 16-bit floats; the tone map pass then turns them into the back
 // buffer's colours. Every surface is drawn opaque, so alpha is written as 1: the target is
 // cleared to an alpha of 0, and the tone map pass shows the clear colour where nothing was drawn.
+// Only a double-sided material's pipeline draws back faces; each is shaded with its mesh's normal
+// flipped, and everything worked out from it with it: the normal texture's direction, the shadow's
+// normal offset, and the lighting.
 // The base colour and emissive textures' sRGB views decode their texels to linear before they are
 // filtered; the metallic-roughness, occlusion and normal textures' views leave them as they are.
-float4 pixelMain(Interpolated input) : SV_Target {
+float4 pixelMain(Interpolated input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
     const Texture2D<float4> baseColorTexture = ResourceDescriptorHeap[draw.baseColorTextureIndex];
     const float4 baseColor = draw.baseColor * baseColorTexture.Sample(textureSampler, input.uv);
     const Texture2D<float4> metallicRoughnessTexture =
@@ -367,8 +376,8 @@ float4 pixelMain(Interpolated input) : SV_Target {
     const float3 diffuseColor = baseColor.rgb * (1.0 - metallic);
     const float3 f0 = lerp(kDielectricF0, baseColor.rgb, metallic);
 
-    const float3 vertexNormal = normalize(input.worldNormal);
-    const float3 normal = shadingNormal(input, vertexNormal);
+    const float3 vertexNormal = normalize(input.worldNormal) * (isFrontFace ? 1.0 : -1.0);
+    const float3 normal = shadingNormal(input, vertexNormal, isFrontFace);
     const float3 towardsView = normalize(frame.cameraPosition - input.worldPosition);
     // A normal interpolated across a curved surface can face slightly away from a camera that
     // still sees the triangle; a small floor keeps the visibility term finite there.
