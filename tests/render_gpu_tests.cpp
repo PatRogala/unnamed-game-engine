@@ -1418,3 +1418,177 @@ TEST_CASE("Occlusion strength blends between no occlusion and the occlusion text
         pixel, bytesOf(referenceWith(material, 1.0F - strength, glm::vec3{0.0F}, kLightOff, ambient)
                            .total())));
 }
+
+namespace {
+
+// The normal mapping tests' light: from the upper right in front of the square, so that a normal
+// leaning right or up gets more of it, and one leaning left or down less.
+const real::render::DirectionalLight kSlantedLight{
+    .direction = {-0.5F, -0.5F, -0.7F}, .color = kLitLightColor, .illuminance = kLitIlluminance};
+
+// A normal texel leaning right (red) and up (green) in tangent space, about 24 and 17 degrees.
+constexpr Texel kTiltedNormal{179, 166, 238, 255};
+// What a normal texture holds where the surface faces along the mesh's normal.
+constexpr Texel kFlatNormal{128, 128, 255, 255};
+
+// The small square, its corners given the tangent, counterclockwise seen from +Z, or clockwise for
+// a mirroring transform to turn counterclockwise.
+real::render::Mesh tangentSquare(real::render::Renderer& renderer, glm::vec4 tangent,
+                                 bool clockwise = false) {
+    std::array corners{corner({-0.1F, -0.1F, 0.0F}), corner({0.1F, -0.1F, 0.0F}),
+                       corner({0.1F, 0.1F, 0.0F}), corner({-0.1F, 0.1F, 0.0F})};
+    for (real::render::Vertex& vertex : corners) {
+        vertex.tangent = tangent;
+    }
+    constexpr std::array<std::uint32_t, 6> kCounterclockwiseSquare{0, 1, 2, 0, 2, 3};
+    constexpr std::array<std::uint32_t, 6> kClockwiseSquare{0, 2, 1, 0, 3, 2};
+    return makeMesh(renderer, corners, clockwise ? kClockwiseSquare : kCounterclockwiseSquare);
+}
+
+// The pixel at the centre of the mesh, drawn with the material where the transform puts it, lit
+// by kSlantedLight and kLitAmbientLight.
+glm::ivec4 slantlyLitCentre(real::render::Renderer& renderer, const real::render::Mesh& mesh,
+                            const real::render::Material& material, glm::mat4 transform) {
+    const std::array drawables{
+        real::render::Drawable{.mesh = &mesh, .material = material, .transform = transform}};
+    const auto capture = renderer.captureFrame({.camera = rightAngleCamera(),
+                                                .drawables = drawables,
+                                                .light = kSlantedLight,
+                                                .ambient = kLitAmbientLight,
+                                                .toneMapper = real::render::ToneMapper::None});
+    REQUIRE(capture.has_value());
+    return pixelAt(*capture, ndcOf(glm::vec3{transform[3]}, *capture));
+}
+
+// The world-space normal a normal texel gives a surface whose tangent, bitangent and normal are
+// the given world-space axes, worked out as FrameDesc's comment says.
+glm::vec3 mappedNormal(Texel texel, float scale, glm::vec3 tangent, glm::vec3 bitangent,
+                       glm::vec3 normal) {
+    glm::vec3 tangentSpace =
+        (glm::vec3{texel.at(0), texel.at(1), texel.at(2)} / 255.0F * 2.0F) - 1.0F;
+    tangentSpace.x *= scale;
+    tangentSpace.y *= scale;
+    return glm::normalize((tangentSpace.x * tangent) + (tangentSpace.y * bitangent) +
+                          (tangentSpace.z * normal));
+}
+
+const glm::vec3 kRight{1.0F, 0.0F, 0.0F};
+const glm::vec3 kUp{0.0F, 1.0F, 0.0F};
+
+} // namespace
+
+TEST_CASE("A flat normal texture shades exactly like no normal texture",
+          "[render][gpu][lighting][normal_map]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "normal map test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const real::render::Texture flat =
+        plainTexture(*renderer, kFlatNormal, real::render::ColorEncoding::Linear);
+    const real::render::Mesh square = tangentSquare(*renderer, {1.0F, 0.0F, 0.0F, 1.0F});
+    const real::render::Material plain = matte(kLitBaseColor);
+    real::render::Material mapped = plain;
+    mapped.normalTexture = &flat;
+
+    const glm::ivec4 withoutTexture =
+        slantlyLitCentre(*renderer, square, plain, translation(kSquareCentre));
+    const glm::ivec4 withTexture =
+        slantlyLitCentre(*renderer, square, mapped, translation(kSquareCentre));
+
+    CHECK(withTexture == withoutTexture);
+    // And both are lit as the square's own normal would be.
+    CHECK(
+        closeTo(withoutTexture,
+                bytesOf(referenceAt(plain, kFacingCamera, kSquareCentre, kSlantedLight).total())));
+}
+
+TEST_CASE("A tilted normal texture shades as the tilted normal would",
+          "[render][gpu][lighting][normal_map]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "normal map test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    // With a bitangent sign of -1, the texture's up is the square's down.
+    const float bitangentSign = GENERATE(1.0F, -1.0F);
+    const real::render::Texture tilted =
+        plainTexture(*renderer, kTiltedNormal, real::render::ColorEncoding::Linear);
+    const real::render::Mesh square = tangentSquare(*renderer, {kRight, bitangentSign});
+    real::render::Material material = matte(kLitBaseColor);
+    material.normalTexture = &tilted;
+
+    const glm::ivec4 pixel =
+        slantlyLitCentre(*renderer, square, material, translation(kSquareCentre));
+
+    CAPTURE(bitangentSign);
+    const glm::vec3 normal =
+        mappedNormal(kTiltedNormal, 1.0F, kRight, kUp * bitangentSign, kFacingCamera);
+    CHECK(closeTo(pixel,
+                  bytesOf(referenceAt(material, normal, kSquareCentre, kSlantedLight).total())));
+    // The sign matters: with the other one, the normal would lean up instead of down, or down
+    // instead of up.
+    const glm::vec3 otherSign =
+        mappedNormal(kTiltedNormal, 1.0F, kRight, -kUp * bitangentSign, kFacingCamera);
+    CHECK_FALSE(within(
+        pixel, bytesOf(referenceAt(material, otherSign, kSquareCentre, kSlantedLight).total()), 3));
+}
+
+TEST_CASE("Normal scale multiplies how far a normal texture tilts the normal",
+          "[render][gpu][lighting][normal_map]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "normal map test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const float scale = GENERATE(0.0F, 0.5F, 2.0F);
+    const real::render::Texture tilted =
+        plainTexture(*renderer, kTiltedNormal, real::render::ColorEncoding::Linear);
+    const real::render::Mesh square = tangentSquare(*renderer, {kRight, 1.0F});
+    real::render::Material material = matte(kLitBaseColor);
+    material.normalTexture = &tilted;
+    material.normalScale = scale;
+
+    const glm::ivec4 pixel =
+        slantlyLitCentre(*renderer, square, material, translation(kSquareCentre));
+
+    CAPTURE(scale);
+    const glm::vec3 normal = mappedNormal(kTiltedNormal, scale, kRight, kUp, kFacingCamera);
+    CHECK(closeTo(pixel,
+                  bytesOf(referenceAt(material, normal, kSquareCentre, kSlantedLight).total())));
+}
+
+TEST_CASE("A mirrored drawable's normal texture tilts its normal as the mirror image of the mesh",
+          "[render][gpu][lighting][normal_map]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "normal map test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const real::render::Texture tilted =
+        plainTexture(*renderer, kTiltedNormal, real::render::ColorEncoding::Linear);
+    // Clockwise, so that it faces the camera once mirrored.
+    const real::render::Mesh square = tangentSquare(*renderer, {kRight, 1.0F}, true);
+    real::render::Material material = matte(kLitBaseColor);
+    material.normalTexture = &tilted;
+    const glm::mat4 mirrored = glm::scale(translation(kSquareCentre), glm::vec3{-1.0F, 1.0F, 1.0F});
+
+    const glm::ivec4 pixel = slantlyLitCentre(*renderer, square, material, mirrored);
+
+    // The mirror turns the tangent to the left, but the texture's up is still up.
+    const glm::vec3 normal = mappedNormal(kTiltedNormal, 1.0F, -kRight, kUp, kFacingCamera);
+    CHECK(closeTo(pixel,
+                  bytesOf(referenceAt(material, normal, kSquareCentre, kSlantedLight).total())));
+    const glm::vec3 unmirrored = mappedNormal(kTiltedNormal, 1.0F, -kRight, -kUp, kFacingCamera);
+    CHECK_FALSE(within(
+        pixel, bytesOf(referenceAt(material, unmirrored, kSquareCentre, kSlantedLight).total()),
+        3));
+}

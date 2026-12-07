@@ -17,6 +17,7 @@
         "sdl3-binding"
       ]
     },
+    "mikktspace",
     "sdl3",
     {
       "name": "spdlog",

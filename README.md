@@ -233,7 +233,8 @@ the scene. The Rendering panel's *Vsync* checkbox turns vsync on or off while th
 without it, frames run as fast as they can and the stats overlay shows how fast that is. The image
 does not tear ([ADR-0020](docs/adr/0020-turning-vsync-off.md)). Its *Tone mapper* list picks how
 the exposed scene becomes the display's colours: PBR Neutral (the default), AgX, or none, which
-clips at 1. The Lighting panel sets the scene's directional light, as the yaw and pitch in degrees
+clips at 1. Its *Normal maps* checkbox turns the model's normal textures off and on, to compare
+([ADR-0027](docs/adr/0027-mikktspace-for-tangents.md)). The Lighting panel sets the scene's directional light, as the yaw and pitch in degrees
 of the way it travels, its colour and its illuminance in lux (a clear sun's 100 000 by default),
 and the ambient light that lights the sides the directional light does not reach: a sky colour and
 luminance in nits for surfaces facing up, and a ground colour and luminance for surfaces facing

@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -75,19 +76,20 @@ constexpr UINT kTimestampsPerFrame = 2;
 
 // A mesh's vertices are copied byte for byte into a structured buffer, which the vertex shader
 // reads as its own Vertex struct (src/render/shaders/mesh.hlsl): three floats of position, three
-// of normal, then two of texture coordinate, tightly packed.
+// of normal, two of texture coordinate, then four of tangent, tightly packed.
 static_assert(std::is_trivially_copyable_v<Vertex>);
-static_assert(sizeof(Vertex) == 8 * sizeof(float));
+static_assert(sizeof(Vertex) == 12 * sizeof(float));
 static_assert(offsetof(Vertex, position) == 0);
 static_assert(offsetof(Vertex, normal) == 3 * sizeof(float));
 static_assert(offsetof(Vertex, uv) == 6 * sizeof(float));
+static_assert(offsetof(Vertex, tangent) == 8 * sizeof(float));
 
 // The root constants of one draw, which the shaders read as their own DrawConstants
 // (src/render/shaders/mesh.hlsl). HLSL packs the column-major matrix as four 16-byte columns, as
 // glm::mat4 is stored, and the row-major 3x4 one as three 16-byte rows, which worldFromLocal holds
 // as its columns; then the base colour in the next 16-byte row, the scalars after it, four to a
-// row, and the emissive luminance in a row of its own. See
-// docs/adr/0014-camera-and-transforms-on-the-gpu.md.
+// row, the emissive luminance with the normal scale in the row after, and the normal texture's
+// index starting one more. See docs/adr/0014-camera-and-transforms-on-the-gpu.md.
 struct DrawConstants {
     glm::mat4 clipFromLocal{1.0F};
     // The top three rows of the drawable's transform, each a column here.
@@ -102,9 +104,11 @@ struct DrawConstants {
     std::uint32_t occlusionTextureIndex = 0;
     float occlusionStrength = 1.0F;
     glm::vec3 emissive{0.0F, 0.0F, 0.0F};
+    float normalScale = 1.0F;
+    std::uint32_t normalTextureIndex = 0;
 };
 static_assert(std::is_trivially_copyable_v<DrawConstants>);
-static_assert(sizeof(DrawConstants) == 43 * sizeof(std::uint32_t));
+static_assert(sizeof(DrawConstants) == 45 * sizeof(std::uint32_t));
 static_assert(offsetof(DrawConstants, clipFromLocal) == 0);
 static_assert(offsetof(DrawConstants, worldFromLocal) == 16 * sizeof(float));
 static_assert(offsetof(DrawConstants, baseColor) == 28 * sizeof(float));
@@ -117,26 +121,29 @@ static_assert(offsetof(DrawConstants, emissiveTextureIndex) == 37 * sizeof(float
 static_assert(offsetof(DrawConstants, occlusionTextureIndex) == 38 * sizeof(float));
 static_assert(offsetof(DrawConstants, occlusionStrength) == 39 * sizeof(float));
 static_assert(offsetof(DrawConstants, emissive) == 40 * sizeof(float));
+static_assert(offsetof(DrawConstants, normalScale) == 43 * sizeof(float));
+static_assert(offsetof(DrawConstants, normalTextureIndex) == 44 * sizeof(float));
 static_assert(sizeof(DrawConstants) / sizeof(std::uint32_t) == detail::kDrawConstantCount);
 
 // The root constants of one frame, which the pixel shader reads as its own FrameConstants
-// (src/render/shaders/mesh.hlsl): four 16-byte rows, each a direction or a colour whose w is
-// unused, then the camera's position, which HLSL packs with the exposure into the next row.
+// (src/render/shaders/mesh.hlsl): the way towards the light, which HLSL packs with the exposure
+// into one 16-byte row, then three rows that are each a colour whose w is unused, then the
+// camera's position, with nothing after it, as the root signature has no room to spare.
 struct FrameConstants {
-    glm::vec4 towardsLight{0.0F, 1.0F, 0.0F, 0.0F};
+    glm::vec3 towardsLight{0.0F, 1.0F, 0.0F};
+    float exposure = 1.0F;
     glm::vec4 lightIlluminance{0.0F, 0.0F, 0.0F, 0.0F};
     glm::vec4 skyLuminance{0.0F, 0.0F, 0.0F, 0.0F};
     glm::vec4 groundLuminance{0.0F, 0.0F, 0.0F, 0.0F};
     glm::vec3 cameraPosition{0.0F, 0.0F, 0.0F};
-    float exposure = 1.0F;
 };
 static_assert(std::is_trivially_copyable_v<FrameConstants>);
 static_assert(offsetof(FrameConstants, towardsLight) == 0);
+static_assert(offsetof(FrameConstants, exposure) == 3 * sizeof(float));
 static_assert(offsetof(FrameConstants, lightIlluminance) == 4 * sizeof(float));
 static_assert(offsetof(FrameConstants, skyLuminance) == 8 * sizeof(float));
 static_assert(offsetof(FrameConstants, groundLuminance) == 12 * sizeof(float));
 static_assert(offsetof(FrameConstants, cameraPosition) == 16 * sizeof(float));
-static_assert(offsetof(FrameConstants, exposure) == 19 * sizeof(float));
 static_assert(sizeof(FrameConstants) / sizeof(std::uint32_t) == detail::kFrameConstantCount);
 
 // The root constants of the tone map pass, which its pixel shader reads as its own
@@ -315,6 +322,9 @@ struct RendererState {
     // A 1x1 white texture that a material without a texture samples, so that the shader needs no
     // branch. Held by the renderer itself, not counted in liveResourceCount.
     std::unique_ptr<TextureState> whiteTexture;
+    // A 1x1 texture of (128, 128, 255), linear, that a material without a normal texture samples:
+    // a normal along the mesh's own. Held like the white texture.
+    std::unique_ptr<TextureState> flatNormalTexture;
 
     // How many meshes and textures this renderer made still exist. Each one points back at this
     // state.
@@ -1499,18 +1509,39 @@ uploadTexture(detail::RendererState& state, const TextureDesc& desc) {
     return created;
 }
 
-// The 1x1 white texture a material without a texture samples. Fails with PipelineCreationFailed,
-// as it is part of what drawing needs.
-std::expected<void, Error> createWhiteTexture(detail::RendererState& state) {
-    constexpr std::array kWhite{std::byte{0xff}, std::byte{0xff}, std::byte{0xff}, std::byte{0xff}};
-    const std::array<std::span<const std::byte>, 1> mips{kWhite};
-    auto white = uploadTexture(state, {.size = {1, 1}, .mips = mips});
-    if (!white) {
-        REAL_LOG_ERROR(Render, "could not create the white texture: {}", toString(white.error()));
+// A 1x1 texture of one texel, which the renderer samples in place of a material's missing
+// texture. Fails with PipelineCreationFailed, as it is part of what drawing needs.
+std::expected<std::unique_ptr<detail::TextureState>, Error>
+createDefaultTexture(detail::RendererState& state, std::array<std::byte, 4> texel,
+                     ColorEncoding encoding, const wchar_t* name) {
+    const std::array<std::span<const std::byte>, 1> mips{texel};
+    auto texture = uploadTexture(state, {.size = {1, 1}, .mips = mips, .encoding = encoding});
+    if (!texture) {
+        REAL_LOG_ERROR(Render, "could not create a default texture: {}", toString(texture.error()));
         return std::unexpected(Error::PipelineCreationFailed);
     }
-    (*white)->texture->SetName(L"white texture");
+    (*texture)->texture->SetName(name);
+    return texture;
+}
+
+// The textures a material without a texture samples in its place.
+std::expected<void, Error> createDefaultTextures(detail::RendererState& state) {
+    constexpr std::byte kFull{0xff};
+    // 128 rather than 127.5, which a byte cannot hold: the normal leans from the mesh's own by
+    // about a third of a degree, too little to see.
+    constexpr std::byte kHalf{0x80};
+    auto white = createDefaultTexture(state, {kFull, kFull, kFull, kFull}, ColorEncoding::Srgb,
+                                      L"white texture");
+    if (!white) {
+        return std::unexpected(white.error());
+    }
+    auto flatNormal = createDefaultTexture(state, {kHalf, kHalf, kFull, kFull},
+                                           ColorEncoding::Linear, L"flat normal texture");
+    if (!flatNormal) {
+        return std::unexpected(flatNormal.error());
+    }
     state.whiteTexture = std::move(*white);
+    state.flatNormalTexture = std::move(*flatNormal);
     return {};
 }
 
@@ -1540,20 +1571,28 @@ void recordWholeTargetSetup(detail::RendererState& state) {
     list.RSSetScissorRects(1, &scissor);
 }
 
-// The texture a material samples in one of its slots, which must hold the given encoding, or the
-// white texture if the slot is empty. White is 1 in both encodings, so it stands in for either.
-const detail::TextureState& materialTexture(const detail::RendererState& state,
-                                            const Texture* texture, ColorEncoding encoding) {
+// Where the view of the texture a material samples in one of its slots is in the descriptor heap.
+// The texture must hold the given encoding; if the slot is empty, the fallback is sampled instead.
+UINT materialTexture(const detail::RendererState& state, const Texture* texture,
+                     ColorEncoding encoding, const detail::TextureState& fallback) {
     if (texture == nullptr) {
-        return *state.whiteTexture;
+        return fallback.descriptor;
     }
     const detail::TextureState& textureState = detail::textureState(*texture);
     REAL_ASSERT(textureState.owner == &state,
                 "a material's texture must be made by the renderer that draws it");
     REAL_ASSERT(textureState.encoding == encoding,
                 "a material's texture must hold what its slot expects: sRGB colour for the base "
-                "colour and emission, linear numbers for metallic, roughness and occlusion");
-    return textureState;
+                "colour and emission, linear numbers for metallic, roughness, occlusion and "
+                "normals");
+    return textureState.descriptor;
+}
+
+// The same for one of the slots that multiply a value, whose fallback is the white texture. White
+// is 1 in both encodings, so it stands in for either.
+UINT multiplyingTexture(const detail::RendererState& state, const Texture* texture,
+                        ColorEncoding encoding) {
+    return materialTexture(state, texture, encoding, *state.whiteTexture);
 }
 
 // Records drawing the frame's drawables into the high dynamic range target, with the depth buffer.
@@ -1580,12 +1619,12 @@ void recordDrawables(detail::RendererState& state, const FrameDesc& frame) {
                     glm::all(glm::greaterThanEqual(frame.ambient.ground, glm::vec3{0.0F})),
                 "the ambient light's luminances must not be negative");
     const FrameConstants frameConstants{
-        .towardsLight = glm::vec4{-glm::normalize(frame.light.direction), 0.0F},
+        .towardsLight = -glm::normalize(frame.light.direction),
+        .exposure = exposureMultiplier(frame.camera),
         .lightIlluminance = glm::vec4{frame.light.color * frame.light.illuminance, 0.0F},
         .skyLuminance = glm::vec4{frame.ambient.sky, 0.0F},
         .groundLuminance = glm::vec4{frame.ambient.ground, 0.0F},
-        .cameraPosition = frame.camera.position,
-        .exposure = exposureMultiplier(frame.camera)};
+        .cameraPosition = frame.camera.position};
     list.SetGraphicsRoot32BitConstants(detail::kFrameConstantsParameter,
                                        detail::kFrameConstantCount, &frameConstants, 0);
 
@@ -1604,27 +1643,33 @@ void recordDrawables(detail::RendererState& state, const FrameDesc& frame) {
                     "a material's occlusion strength must be from 0 to 1");
         REAL_ASSERT(glm::all(glm::greaterThanEqual(material.emissive, glm::vec3{0.0F})),
                     "a material's emissive luminance must not be negative");
-        const detail::TextureState& baseColorTexture =
-            materialTexture(state, material.baseColorTexture, ColorEncoding::Srgb);
-        const detail::TextureState& metallicRoughnessTexture =
-            materialTexture(state, material.metallicRoughnessTexture, ColorEncoding::Linear);
-        const detail::TextureState& emissiveTexture =
-            materialTexture(state, material.emissiveTexture, ColorEncoding::Srgb);
-        const detail::TextureState& occlusionTexture =
-            materialTexture(state, material.occlusionTexture, ColorEncoding::Linear);
-        const DrawConstants constants{
-            .clipFromLocal = clipFromWorld * drawable.transform,
-            .worldFromLocal = glm::mat3x4{glm::transpose(drawable.transform)},
-            .baseColor = material.baseColor,
-            .vertexBufferIndex = mesh.vertexDescriptor,
-            .baseColorTextureIndex = baseColorTexture.descriptor,
-            .metallic = material.metallic,
-            .roughness = material.roughness,
-            .metallicRoughnessTextureIndex = metallicRoughnessTexture.descriptor,
-            .emissiveTextureIndex = emissiveTexture.descriptor,
-            .occlusionTextureIndex = occlusionTexture.descriptor,
-            .occlusionStrength = material.occlusionStrength,
-            .emissive = material.emissive};
+        REAL_ASSERT(std::isfinite(material.normalScale),
+                    "a material's normal scale must be finite");
+        const UINT baseColorTexture =
+            multiplyingTexture(state, material.baseColorTexture, ColorEncoding::Srgb);
+        const UINT metallicRoughnessTexture =
+            multiplyingTexture(state, material.metallicRoughnessTexture, ColorEncoding::Linear);
+        const UINT emissiveTexture =
+            multiplyingTexture(state, material.emissiveTexture, ColorEncoding::Srgb);
+        const UINT occlusionTexture =
+            multiplyingTexture(state, material.occlusionTexture, ColorEncoding::Linear);
+        const UINT normalTexture = materialTexture(state, material.normalTexture,
+                                                   ColorEncoding::Linear, *state.flatNormalTexture);
+        const DrawConstants constants{.clipFromLocal = clipFromWorld * drawable.transform,
+                                      .worldFromLocal =
+                                          glm::mat3x4{glm::transpose(drawable.transform)},
+                                      .baseColor = material.baseColor,
+                                      .vertexBufferIndex = mesh.vertexDescriptor,
+                                      .baseColorTextureIndex = baseColorTexture,
+                                      .metallic = material.metallic,
+                                      .roughness = material.roughness,
+                                      .metallicRoughnessTextureIndex = metallicRoughnessTexture,
+                                      .emissiveTextureIndex = emissiveTexture,
+                                      .occlusionTextureIndex = occlusionTexture,
+                                      .occlusionStrength = material.occlusionStrength,
+                                      .emissive = material.emissive,
+                                      .normalScale = material.normalScale,
+                                      .normalTextureIndex = normalTexture};
         list.SetGraphicsRoot32BitConstants(detail::kDrawConstantsParameter,
                                            detail::kDrawConstantCount, &constants, 0);
         list.IASetIndexBuffer(&mesh.indexView);
@@ -1876,8 +1921,8 @@ std::expected<Renderer, Error> Renderer::create(const platform::Window& window,
                        describe(hdr.error()));
         return std::unexpected(Error::PipelineCreationFailed);
     }
-    if (auto white = createWhiteTexture(*state); !white) {
-        return std::unexpected(white.error());
+    if (auto defaults = createDefaultTextures(*state); !defaults) {
+        return std::unexpected(defaults.error());
     }
     if (desc.toolUi) {
         auto toolUi = detail::ToolUiBackend::create(

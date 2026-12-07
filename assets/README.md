@@ -46,3 +46,22 @@ by Ed Mackey, licensed under
 Unchanged. A grid of spheres whose metallic-roughness texture runs from dielectric to metal one way
 and from smooth to rough the other; the asset tests check that its texture is imported as linear
 numbers.
+
+## NormalTangentMirrorTest.glb
+
+From the Khronos [glTF Sample Assets](https://github.com/KhronosGroup/glTF-Sample-Assets)
+(`Models/NormalTangentMirrorTest/glTF-Binary/NormalTangentMirrorTest.glb`). © 2018 Analytical
+Graphics, Inc., by Ed Mackey, licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/legalcode) (SPDX: `CC-BY-4.0`).
+Unchanged. Spheres whose normal texture is mirrored between their halves, with the tangents in the
+file; the asset tests check that they are kept. Lit correctly, both halves of every sphere show the
+same bumps, lit from the same side.
+
+## NormalTangentTest.glb
+
+From the Khronos [glTF Sample Assets](https://github.com/KhronosGroup/glTF-Sample-Assets)
+(`Models/NormalTangentTest/glTF-Binary/NormalTangentTest.glb`). © 2018 Analytical Graphics, Inc.,
+by Ed Mackey, dedicated to the public domain under
+[CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/legalcode) (SPDX:
+`CC0-1.0`). Unchanged. The same spheres as NormalTangentMirrorTest without tangents in the file, so
+that the importer generates them with MikkTSpace; the asset tests check that it does.
