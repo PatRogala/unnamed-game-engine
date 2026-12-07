@@ -263,8 +263,16 @@ _Avoid_: Self-shadowing (which can be correct), z-fighting (which is between two
 **Ambient light**:
 Light that arrives from every direction at once, standing in for the light the sky and the ground
 scatter back into the scene. It has a sky colour for surfaces facing up and a ground colour for
-surfaces facing down, each a luminance in nits (cd/m²).
+surfaces facing down, each a luminance in nits (cd/m²). It lights a frame that has no
+environment; a frame with one is lit by the environment instead.
 _Avoid_: Ambient colour, environment light (which is an image of the surroundings), skylight
+
+**Environment**:
+An image of everything around the scene, as if infinitely far away, that lights the scene from
+every direction and is seen behind it where nothing else is drawn. Rough surfaces see it blurred,
+smooth ones reflect it sharply. Like ambient light, it is never shadowed.
+_Avoid_: Skybox (which is only the background), HDRI or panorama (which is the file it is made
+from), environment map, IBL, reflection probe (which is local to a place in the scene)
 
 **Tone mapping**:
 Turning the exposed scene, whose colours may be far brighter than a display can show, into
