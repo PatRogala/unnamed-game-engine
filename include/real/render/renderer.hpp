@@ -52,6 +52,11 @@ struct RendererDesc {
     // tool UI context must already exist, and must outlive the renderer
     // (docs/adr/0015-dear-imgui-for-the-tool-ui.md).
     bool toolUi = false;
+    // The number of texels along each side of the directional light's shadow map (see CONTEXT.md),
+    // which the renderer creates with it and keeps for as long as it lives: 4 bytes per texel, so
+    // 16 MiB at the default. A size that is not a power of two, or above 16384, is a programmer
+    // error (docs/adr/0028-directional-light-shadows.md).
+    int shadowMapSize = 2048;
 };
 
 // One corner of a mesh's triangles. The renderer copies it to the GPU byte for byte, so its layout
@@ -235,6 +240,19 @@ struct AmbientLight {
     glm::vec3 ground{2500.0F, 2200.0F, 1800.0F};
 };
 
+// How the directional light casts shadows in one frame
+// (docs/adr/0028-directional-light-shadows.md). Each setting may change on any frame.
+struct Shadows {
+    // With shadows off, the renderer draws no shadow map and every point is lit as if nothing
+    // blocked the directional light.
+    bool enabled = true;
+    // The shadow distance (see CONTEXT.md): how far in front of the camera, in metres, shadows
+    // reach, measured along its line of sight. Beyond it everything is lit. The further it reaches,
+    // the more of the scene the shadow map's texels must cover, and the coarser shadows get. Finite
+    // and beyond the camera's near plane, or it is a programmer error.
+    float distance = 50.0F;
+};
+
 // How the exposed scene, whose colours may be far brighter than the display can show, becomes the
 // back buffer's colours (see "tone mapping" in CONTEXT.md).
 enum class ToneMapper : std::uint8_t {
@@ -275,6 +293,7 @@ struct FrameDesc {
     //   F = F0 + (1 − F0)(1 − V·H)^5, Schlick's Fresnel
     //   D = GGX distribution of N·H with α = roughness², Vis = height-correlated Smith visibility
     //   direct  = ((1 − F) × c / π + F × D × Vis) × light.color × light.illuminance × max(0, N·L)
+    //             × shadow
     //   ambient = (c × sky(N) + sky(R) × envBRDF(F0, roughness, N·V)) × occlusion
     //   emitted = emissive
     // where Nv is the mesh's normal, T its tangent made perpendicular to Nv and B = cross(Nv, T) ×
@@ -282,10 +301,16 @@ struct FrameDesc {
     // transform flipping B as well; sky(X) = mix(ambient.ground, ambient.sky, X.y × 0.5 + 0.5),
     // envBRDF is Karis's
     // analytic fit of the specular a uniform environment reflects, and occlusion is
-    // mix(1, occlusionTexture.r, occlusionStrength). The sum direct + ambient + emitted is
-    // multiplied by the camera's exposureMultiplier() and then tone mapped.
+    // mix(1, occlusionTexture.r, occlusionStrength), and shadow is 1 where the shadow map records
+    // nothing nearer the light than the point and 0 where it does, from a single comparison with
+    // the one texel the point falls in; with shadows off, beyond the shadow distance and outside
+    // the shadow map it is 1. Ambient and emitted light are never shadowed. The sum
+    // direct + ambient + emitted is multiplied by the camera's exposureMultiplier() and then tone
+    // mapped.
     DirectionalLight light{};
     AmbientLight ambient{};
+    // The directional light's shadows.
+    Shadows shadows{};
     // How the exposed scene becomes the back buffer's colours. It may change on any frame.
     ToneMapper toneMapper = ToneMapper::PbrNeutral;
     // The tool UI, from tool_ui::Context::endFrame(), drawn over the drawables; nothing if null.

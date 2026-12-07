@@ -22,6 +22,7 @@ add_executable(real_engine_tests
     render_adapter_tests.cpp
     render_camera_tests.cpp
     render_shading_tests.cpp
+    render_shadow_fitting_tests.cpp
     tool_ui_tests.cpp
     version_tests.cpp)
 

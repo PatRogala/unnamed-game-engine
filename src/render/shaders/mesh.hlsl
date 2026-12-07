@@ -4,10 +4,11 @@
 // glTF's metallic-roughness BRDF, lit by the frame's directional light and ambient light in
 // physical units, plus the light the material gives off itself, and exposed by the camera
 // (docs/adr/0026-physically-based-shading-in-physical-light-units.md), with each pixel facing the
-// way the material's normal texture says (docs/adr/0027-mikktspace-for-tangents.md). There is no input layout:
-// the vertex shader reads its vertex from the mesh's structured buffer, which it finds in the
-// descriptor heap at the index the renderer passes as a root constant, and the pixel shader finds
-// its textures the same way.
+// way the material's normal texture says (docs/adr/0027-mikktspace-for-tangents.md), in the
+// directional light's shadow (docs/adr/0028-directional-light-shadows.md); and the same meshes into
+// the shadow map. There is no input layout: the vertex shader reads its vertex from the mesh's
+// structured buffer, which it finds in the descriptor heap at the index the renderer passes as a
+// root constant, and the pixel shader finds its textures the same way.
 
 // Must match real::render::Vertex byte for byte; a structured buffer packs it tightly, 48 bytes.
 struct Vertex {
@@ -57,10 +58,14 @@ struct DrawConstants {
     uint normalTextureIndex;
 };
 
-// The root constants, set once per frame. Must match FrameConstants in renderer.cpp byte for byte.
-// The direction towards the light shares its 16-byte row with the exposure; each colour fills a
-// row whose w is unused; the camera's position is last, alone.
+// The frame's constant buffer, set once per frame. Must match FrameConstants in renderer.cpp byte
+// for byte. Constant-buffer packing starts the matrix on a 16-byte row and gives each column one;
+// each float3 after it shares its row with the scalar that follows it, and each colour fills a row
+// whose w is unused.
 struct FrameConstants {
+    // Maps world space to the shadow map's clip space: orthographic, so w is 1, and reversed-Z,
+    // so a depth nearer the light is greater (docs/adr/0028-directional-light-shadows.md).
+    column_major float4x4 shadowClipFromWorld;
     // World space, one unit long: the opposite of the way the light travels.
     float3 towardsLight;
     // The camera's exposure as a multiplier, 1 / (1.2 × 2^EV100).
@@ -73,13 +78,23 @@ struct FrameConstants {
     float4 groundLuminance;
     // World space, in metres.
     float3 cameraPosition;
+    // How far in front of the camera, in metres, the shadow map reaches.
+    float shadowDistance;
+    // World space, one unit long: the way the camera looks.
+    float3 cameraForward;
+    // Whether the shadow map was drawn this frame: 1 if it was, 0 if not.
+    uint shadowsEnabled;
+    // Where the shadow map's view is in the descriptor heap.
+    uint shadowMapIndex;
 };
 
 ConstantBuffer<DrawConstants> draw : register(b0);
 ConstantBuffer<FrameConstants> frame : register(b1);
-// The root signature's one static sampler: linear between texels and mip levels, 8x anisotropic,
-// repeating outside 0 to 1.
+// The root signature's static samplers. The first is linear between texels and mip levels, 8x
+// anisotropic, repeating outside 0 to 1. The second compares one shadow map texel with a depth,
+// with GREATER_EQUAL for reversed-Z, and counts a point outside the map as lit.
 SamplerState textureSampler : register(s0);
+SamplerComparisonState shadowSampler : register(s1);
 
 // What the vertex shader hands the rasterizer.
 struct Interpolated {
@@ -131,6 +146,14 @@ Interpolated vertexMain(uint vertexId : SV_VertexID) {
     output.worldTangent = worldTangentFromLocal(rotationScale, vertex.tangent);
     output.uv = vertex.uv;
     return output;
+}
+
+// Draws a mesh into the shadow map, depth only, with no pixel shader. The renderer passes the
+// drawable's shadowClipFromWorld × transform as its clipFromLocal; the draw constants' other values
+// are not set.
+float4 shadowVertexMain(uint vertexId : SV_VertexID) : SV_Position {
+    const StructuredBuffer<Vertex> vertices = ResourceDescriptorHeap[draw.vertexBufferIndex];
+    return mul(draw.clipFromLocal, float4(vertices[vertexId].position, 1.0));
 }
 
 static const float kPi = 3.14159265358979;
@@ -218,6 +241,23 @@ float3 hemisphereLuminance(float3 direction) {
     return lerp(frame.groundLuminance.rgb, frame.skyLuminance.rgb, direction.y * 0.5 + 0.5);
 }
 
+// How much of the directional light reaches a point: 1 where nothing blocks it, 0 where the shadow
+// map records something nearer the light, from one comparison with one texel. Beyond the shadow
+// distance, measured along the camera's line of sight, the map does not reach and every point is
+// lit; outside the map's sides the comparison sampler's border leaves it lit too.
+float shadow(float3 worldPosition) {
+    if (frame.shadowsEnabled == 0 ||
+        dot(worldPosition - frame.cameraPosition, frame.cameraForward) > frame.shadowDistance) {
+        return 1.0;
+    }
+    // Orthographic, so w is 1 and needs no division. Clip-space +y points up the map, but texture
+    // coordinates run down it.
+    const float4 clip = mul(frame.shadowClipFromWorld, float4(worldPosition, 1.0));
+    const float2 uv = clip.xy * float2(0.5, -0.5) + 0.5;
+    const Texture2D<float> shadowMap = ResourceDescriptorHeap[frame.shadowMapIndex];
+    return shadowMap.SampleCmpLevelZero(shadowSampler, uv, clip.z);
+}
+
 // The directional light, in lux, and the hemisphere ambient light, in nits, shaded with the
 // metallic-roughness BRDF; FrameDesc's comment in renderer.hpp gives the whole formula. Light
 // arriving with the same luminance L from the whole hemisphere above a surface gives it an
@@ -226,8 +266,8 @@ float3 hemisphereLuminance(float3 direction) {
 // reflection and scales it by the environment BRDF, which is rough but costs no lookup table.
 // Occlusion darkens both ambient terms, as glTF asks, but not the directional light: it stands for
 // how much of the sky and the ground a point sees, and a directional light comes from one way only,
-// where shadows rather than occlusion would hide it. The light the material gives off is added
-// last; it is a luminance in nits already, so it needs no BRDF.
+// where the shadow map hides it instead. Shadows darken only the directional light. The light the
+// material gives off is added last; it is a luminance in nits already, so it needs no BRDF.
 //
 // The result is exposed before it is written (pre-exposure), so the high dynamic range target
 // holds small values that fit its 16-bit floats; the tone map pass then turns them into the back
@@ -264,7 +304,8 @@ float4 pixelMain(Interpolated input) : SV_Target {
         const float3 diffuse = (1.0 - fresnel) * diffuseBrdf(diffuseColor);
         const float3 specular =
             fresnel * ggxDistribution(nDotH, alpha) * smithVisibility(nDotL, nDotV, alpha);
-        direct = (diffuse + specular) * frame.lightIlluminance.rgb * nDotL;
+        direct = (diffuse + specular) * frame.lightIlluminance.rgb * nDotL *
+                 shadow(input.worldPosition);
     }
 
     const float3 reflected = reflect(-towardsView, normal);

@@ -132,6 +132,13 @@ The graphics API is Direct3D 12 with HLSL shaders
 - **Reversed-Z** is used for the camera's projection and the depth buffer, as described under
   *Projection and depth* above. GLM's own projections, which `tests/math_conventions_tests.cpp`
   checks, stay unreversed; only `real::render::clipFromView` reverses them.
+- **The shadow map** ([ADR-0028](adr/0028-directional-light-shadows.md)) is reversed-Z too, with
+  an orthographic projection from `real::render::shadowClipFromWorld`: `D32_FLOAT`, cleared to 0,
+  drawn with `GREATER`, so it records the depth nearest the light. A point is lit where its own
+  depth in that projection is `GREATER_EQUAL` the texel's. Its clip-space w is always 1, and its
+  +y points up the map while texture coordinates run down it, so a point's texture coordinate is
+  `clip.xy * (0.5, -0.5) + 0.5`. Tested in `tests/render_shadow_fitting_tests.cpp` and on the GPU
+  in `tests/render_gpu_tests.cpp`.
 - **Front face.** A triangle's front face is the side from which its corners appear
   counterclockwise (see *Front face* in [`CONTEXT.md`](../CONTEXT.md)), and only front faces are
   drawn. This is the opposite of Direct3D's default, so every pipeline sets
@@ -156,6 +163,8 @@ The graphics API is Direct3D 12 with HLSL shaders
   Constant-buffer packing never lets a value straddle a 16-byte row, so `DrawConstants` keeps its
   matrix first, the base colour's `float4` in the next row at byte 64, and the integer after it
   at byte 80, with no padding;
-  `static_assert`s in `src/render/renderer.cpp` pin that. The GPU test "A drawable
+  `static_assert`s in `src/render/renderer.cpp` pin that. The frame's `shadowClipFromWorld`
+  reaches the pixel shader the same way, first in the frame's `ConstantBuffer<FrameConstants>`,
+  which lives in a buffer rather than in root constants. The GPU test "A drawable
   appears where its transform and the camera put it" fails if the matrix arrives transposed. See
   [ADR-0014](adr/0014-camera-and-transforms-on-the-gpu.md).

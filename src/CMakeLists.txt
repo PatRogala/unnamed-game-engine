@@ -33,6 +33,7 @@ add_library(real_engine STATIC
     render/error.cpp
     render/pipeline.cpp
     render/renderer.cpp
+    render/shadow_fitting.cpp
     render/tool_ui_backend.cpp
     tool_ui/context.cpp
     tool_ui/error.cpp
@@ -152,6 +153,12 @@ real_compile_shader(real_engine
     ENTRY pixelMain
     PROFILE ps_6_6
     NAME kMeshPixelShader)
+
+real_compile_shader(real_engine
+    SOURCE render/shaders/mesh.hlsl
+    ENTRY shadowVertexMain
+    PROFILE vs_6_6
+    NAME kShadowVertexShader)
 
 real_compile_shader(real_engine
     SOURCE render/shaders/tone_map.hlsl

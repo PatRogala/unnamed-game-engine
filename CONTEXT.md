@@ -250,8 +250,8 @@ the camera are sharper than far ones.
 _Avoid_: Split (which is the distance between two cascades), level, LOD
 
 **Shadow distance**:
-How far from the camera shadows reach. Beyond it, everything is lit as if nothing blocked the
-directional light.
+How far in front of the camera shadows reach, measured along its line of sight. Beyond it,
+everything is lit as if nothing blocked the directional light.
 _Avoid_: Shadow range, far plane (which belongs to the camera)
 
 **Shadow acne**:
