@@ -28,6 +28,8 @@ ADR-0006 deliberately, or undo the change.
 | Far plane             | None: an infinite perspective projection                       |
 | Matrix names          | Destination from source: `clipFromView * viewFromWorld`        |
 | Front face            | Corners counterclockwise on screen; back faces are culled      |
+| Panorama              | Middle column looks along −Z, right half towards +X            |
+| Cubemap faces         | Direct3D's, sampled with directions in world space             |
 
 ## Axes and units
 
@@ -168,3 +170,19 @@ The graphics API is Direct3D 12 with HLSL shaders
   which lives in a buffer rather than in root constants. The GPU test "A drawable
   appears where its transform and the camera put it" fails if the matrix arrives transposed. See
   [ADR-0014](adr/0014-camera-and-transforms-on-the-gpu.md).
+- **Environment panoramas and cubemaps.** An environment
+  ([ADR-0029](adr/0029-image-based-lighting-from-an-hdr-environment.md)) is made from an
+  equirectangular panorama. With u running from 0 at its left edge to 1 at its right one and v from
+  0 at its top to 1 at its bottom, the pixel at (u, v) sees the direction at angle θ = v·π from +Y
+  and turned by φ = (u − 0.5)·2π about +Y from −Z towards +X:
+  `(sin θ sin φ, cos θ, −sin θ cos φ)`. So the middle column looks along −Z, where a camera with no
+  rotation looks, and the panorama is not mirrored: the columns to its right turn towards +X, the
+  camera's right. The quarter columns look along +X and −X, and the left and right edges meet
+  behind the camera, along +Z. The top row looks straight up and the bottom row straight down. This
+  is how a panorama looks from inside, as Poly Haven's and most others are stored. The
+  environment's cubemaps follow Direct3D's convention for faces, +X, −X, +Y, −Y, +Z, −Z as array
+  slices 0 to 5, and for which way each face's texels run, which `src/render/shaders/environment.hlsl`
+  sets out; sampling one with a direction in world space finds what the environment shows in that
+  direction. `real::render::upwardIlluminance` weights each row by its angles, and the GPU test "A
+  panorama lit only towards +X lights only the source cubemap's +X face, where Direct3D puts it"
+  checks the mapping and the faces together.

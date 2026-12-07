@@ -10,6 +10,7 @@
 // SIGGRAPH 2013. tests/shading_reference.hpp integrates the same way on the CPU.
 
 #include "brdf.hlsl"
+#include "importance_sampling.hlsl"
 
 // The root constants. Must match BrdfLookupTableConstants in renderer.cpp byte for byte.
 struct BrdfLookupTableConstants {
@@ -22,23 +23,6 @@ ConstantBuffer<BrdfLookupTableConstants> constants : register(b0);
 // How many half vectors each texel's integral is estimated from. Must match kBrdfSampleCount in
 // tests/shading_reference.hpp.
 static const uint kSampleCount = 1024;
-
-// The i-th of count points of the Hammersley set, spread evenly over the unit square.
-float2 hammersley(uint i, uint count) {
-    // Reversing the bits mirrors i's binary digits about the point: the van der Corput sequence.
-    return float2(float(i) / float(count), float(reversebits(i)) * 2.3283064365386963e-10);
-}
-
-// A half vector drawn with probability density D(N·H) × N·H, in the space where the normal is
-// +Z.
-float3 importanceSampleGgx(float2 xi, float alpha) {
-    const float phi = 2.0 * kPi * xi.x;
-    const float alphaSquared = alpha * alpha;
-    const float cosTheta = sqrt((1.0 - xi.y) / (1.0 + (alphaSquared - 1.0) * xi.y));
-    // Where alpha is tiny, rounding can leave cos θ a little above 1; sin θ is then 0, not NaN.
-    const float sinTheta = sqrt(saturate(1.0 - cosTheta * cosTheta));
-    return float3(sinTheta * cos(phi), sinTheta * sin(phi), cosTheta);
-}
 
 // One thread per texel: the table's width runs over N·V and its height over roughness, each from
 // 0 to 1, sampled at the texels' centres.

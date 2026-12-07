@@ -5,11 +5,14 @@
 #include "real/platform/window.hpp"
 #include "real/render/adapter.hpp"
 #include "real/render/camera.hpp"
+#include "real/render/panorama.hpp"
 #include "real/render/shadow_fitting.hpp"
 
 #include <glm/common.hpp>
 #include <glm/geometric.hpp>
+#include <glm/gtc/packing.hpp>
 #include <glm/gtc/quaternion.hpp>
+#include <glm/gtc/type_ptr.hpp>
 #include <glm/mat3x4.hpp>
 #include <glm/mat4x4.hpp>
 #include <glm/matrix.hpp>
@@ -82,8 +85,16 @@ constexpr DXGI_FORMAT kShadowMapShaderFormat = DXGI_FORMAT_R32_FLOAT;
 // (docs/adr/0029-image-based-lighting-from-an-hdr-environment.md).
 constexpr DXGI_FORMAT kBrdfLookupTableFormat = DXGI_FORMAT_R16G16_FLOAT;
 constexpr auto kBrdfLookupTableSide = static_cast<UINT>(detail::kBrdfLookupTableSize);
-static_assert(kBrdfLookupTableSide % detail::kBrdfLookupTableGroupSize == 0,
+static_assert(kBrdfLookupTableSide % detail::kComputeGroupSize == 0,
               "the table's thread groups must cover it exactly");
+// An environment's cubemaps (docs/adr/0029-image-based-lighting-from-an-hdr-environment.md): six
+// faces, each an array slice, of four 16-bit floats per texel, which hold up to 65 504.
+constexpr DXGI_FORMAT kEnvironmentFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
+constexpr UINT kCubeFaceCount = 6;
+constexpr float kLargestHalf = 65'504.0F;
+// The panorama is copied to the GPU as four 32-bit floats per pixel, which every GPU filters, and
+// kept only while the environment is made from it.
+constexpr DXGI_FORMAT kPanoramaFormat = DXGI_FORMAT_R32G32B32A32_FLOAT;
 // The DSV heap holds the camera's depth buffer's view, then one view of each cascade's layer of the
 // shadow map, nearest first.
 constexpr UINT kDepthBufferViewIndex = 0;
@@ -215,10 +226,11 @@ static_assert(static_cast<std::uint32_t>(ToneMapper::PbrNeutral) == 0);
 static_assert(static_cast<std::uint32_t>(ToneMapper::AgX) == 1);
 static_assert(static_cast<std::uint32_t>(ToneMapper::None) == 2);
 
-// How many descriptors of the shader heap are kept for meshes and textures, after the tool UI's.
-// Each mesh and texture holds one from its creation until the GPU is done with it, and the default
-// textures, the high dynamic range target, the shadow map and the BRDF lookup table each hold one
-// for as long as the renderer exists.
+// How many descriptors of the shader heap are kept for meshes, textures and environments, after the
+// tool UI's. Each mesh and texture holds one from its creation until the GPU is done with it, each
+// environment three, and the default textures, the high dynamic range target, the shadow map and
+// the BRDF lookup table each hold one for as long as the renderer exists. Making an environment or
+// the table borrows more for a moment.
 constexpr UINT kResourceDescriptorCount = 4096;
 
 // A texture of sRGB-encoded colour is sampled through an sRGB format, which decodes it to linear
@@ -263,6 +275,23 @@ struct FrameSlot {
     UINT64 fenceValue = 0;
     // Whether the slot's previous frame wrote timestamps that have not been read yet.
     bool hasTimestamps = false;
+};
+
+// GPU memory a mesh, texture or environment holds, and the index in the shader heap of the view
+// shaders read it through.
+struct HeldResource {
+    ComPtr<ID3D12Resource> resource;
+    UINT descriptor = 0;
+};
+
+// What an environment holds on the GPU
+// (docs/adr/0029-image-based-lighting-from-an-hdr-environment.md): each cubemap, indexed by
+// EnvironmentCube, in the shader-resource layout from creation on, and the cube view shaders sample
+// it through.
+struct EnvironmentState {
+    // The renderer that made the environment, which frees what it holds.
+    RendererState* owner = nullptr;
+    std::array<HeldResource, 3> cubes;
 };
 
 // What a texture holds on the GPU (docs/adr/0022-meshes-materials-and-textures-on-the-gpu.md).
@@ -401,15 +430,17 @@ struct RendererState {
     // a normal along the mesh's own. Held like the white texture.
     std::unique_ptr<TextureState> flatNormalTexture;
 
-    // How many meshes and textures this renderer made still exist. Each one points back at this
-    // state.
+    // How many meshes, textures and environments this renderer made still exist. Each one points
+    // back at this state.
     std::size_t liveResourceCount = 0;
-    // How many meshes and textures this renderer has made, to name each one's GPU memory.
+    // How many meshes, textures and environments this renderer has made, to name each one's GPU
+    // memory.
     std::uint64_t meshesCreated = 0;
     std::uint64_t texturesCreated = 0;
-    // A mesh's or texture's GPU memory and descriptor after the application has destroyed it, kept
-    // until the GPU has finished every frame that may draw with it: those that were submitted
-    // before the fence was told to signal fenceValue.
+    std::uint64_t environmentsCreated = 0;
+    // GPU memory and a descriptor of a mesh, texture or environment after the application has
+    // destroyed it, kept until the GPU has finished every frame that may draw with it: those that
+    // were submitted before the fence was told to signal fenceValue.
     struct Retired {
         ComPtr<ID3D12Resource> resource;
         UINT descriptor = 0;
@@ -417,19 +448,21 @@ struct RendererState {
     };
     std::vector<Retired> retired;
 
-    // Takes back a destroyed mesh's or texture's GPU memory and descriptor, to free once the GPU
-    // is done with them.
-    void retire(ComPtr<ID3D12Resource> resource, UINT descriptor) noexcept {
+    // Takes back what a destroyed mesh, texture or environment held, to free once the GPU is done
+    // with it.
+    void retire(std::span<HeldResource> held) noexcept {
         REAL_ASSERT(liveResourceCount > 0);
         --liveResourceCount;
         // Every frame that may draw with it was submitted before its destructor could run.
-        retired.push_back({.resource = std::move(resource),
-                           .descriptor = descriptor,
-                           .fenceValue = lastFenceValue});
+        for (HeldResource& piece : held) {
+            retired.push_back({.resource = std::move(piece.resource),
+                               .descriptor = piece.descriptor,
+                               .fenceValue = lastFenceValue});
+        }
     }
 
-    // Frees the retired meshes and textures the GPU has finished with, handing their descriptors
-    // back.
+    // Frees the retired meshes, textures and environments the GPU has finished with, handing their
+    // descriptors back.
     void freeFinishedResources() {
         const UINT64 completed = fence->GetCompletedValue();
         const auto finished = std::ranges::partition(
@@ -449,10 +482,10 @@ struct RendererState {
 // undefined behaviour. Signalling the fence after all submitted work and waiting for it ensures
 // the GPU is done.
 RendererState::~RendererState() {
-    // A mesh or texture that outlived its renderer would hand its memory back to a renderer that
-    // is gone.
-    REAL_ASSERT(liveResourceCount == 0,
-                "every mesh and texture must be destroyed before the renderer that made it");
+    // A mesh, texture or environment that outlived its renderer would hand its memory back to a
+    // renderer that is gone.
+    REAL_ASSERT(liveResourceCount == 0, "every mesh, texture and environment must be destroyed "
+                                        "before the renderer that made it");
     if (queue != nullptr && fence != nullptr) {
         ++lastFenceValue;
         if (const HRESULT result = queue->Signal(fence.Get(), lastFenceValue); FAILED(result)) {
@@ -1428,13 +1461,15 @@ std::expected<void, Error> finishUpload(detail::RendererState& state) {
     return {};
 }
 
-// Whether a descriptor of the shader heap is free for one more mesh or texture, after freeing
-// what the GPU has finished with. Logs it if not.
-bool hasFreeDescriptor(detail::RendererState& state) {
+// Whether the given number of descriptors of the shader heap are free, after freeing what the GPU
+// has finished with. Logs it if not.
+bool hasFreeDescriptors(detail::RendererState& state, std::size_t count = 1) {
     state.freeFinishedResources();
-    if (state.freeDescriptors.empty()) {
-        REAL_LOG_ERROR(Render, "no descriptor left: all {} are held by meshes and textures",
-                       kResourceDescriptorCount);
+    if (state.freeDescriptors.size() < count) {
+        REAL_LOG_ERROR(Render,
+                       "too few descriptors left: {} needed, {} free of the {} kept for meshes, "
+                       "textures and environments",
+                       count, state.freeDescriptors.size(), kResourceDescriptorCount);
         return false;
     }
     return true;
@@ -1453,7 +1488,7 @@ UINT takeDescriptor(detail::RendererState& state) {
 std::expected<std::unique_ptr<detail::MeshState>, Error>
 uploadMesh(detail::RendererState& state, std::span<const Vertex> vertices,
            std::span<const std::uint32_t> indices) {
-    if (!hasFreeDescriptor(state)) {
+    if (!hasFreeDescriptors(state)) {
         return std::unexpected(Error::ResourceCreationFailed);
     }
 
@@ -1524,13 +1559,13 @@ uploadMesh(detail::RendererState& state, std::span<const Vertex> vertices,
     return mesh;
 }
 
-// Creates a texture in GPU memory with all of its mip levels, in the given layout: by default
-// ready to be copied into.
+// Creates a texture, or an array of arraySize textures such as a cubemap's faces, in GPU memory
+// with all of its mip levels, in the given layout: by default ready to be copied into.
 std::expected<ComPtr<ID3D12Resource>, HRESULT>
 createTextureResource(detail::RendererState& state, glm::ivec2 size, std::size_t mipLevels,
                       DXGI_FORMAT format,
                       D3D12_BARRIER_LAYOUT layout = D3D12_BARRIER_LAYOUT_COPY_DEST,
-                      D3D12_RESOURCE_FLAGS flags = D3D12_RESOURCE_FLAG_NONE) {
+                      D3D12_RESOURCE_FLAGS flags = D3D12_RESOURCE_FLAG_NONE, UINT16 arraySize = 1) {
     // Enhanced Barriers' creation call, which takes a layout rather than a legacy state
     // (docs/adr/0007-direct3d-12-on-windows.md).
     ComPtr<ID3D12Device10> device10;
@@ -1549,7 +1584,7 @@ createTextureResource(detail::RendererState& state, glm::ivec2 size, std::size_t
         .Alignment = 0,
         .Width = static_cast<UINT64>(size.x),
         .Height = static_cast<UINT>(size.y),
-        .DepthOrArraySize = 1,
+        .DepthOrArraySize = arraySize,
         .MipLevels = static_cast<UINT16>(mipLevels),
         .Format = format,
         .SampleDesc = {.Count = 1, .Quality = 0},
@@ -1600,7 +1635,7 @@ void recordCopiedToShaderResource(ID3D12GraphicsCommandList7& list, ID3D12Resour
 // creates the view the pixel shader samples it through. The description has been checked.
 std::expected<std::unique_ptr<detail::TextureState>, Error>
 uploadTexture(detail::RendererState& state, const TextureDesc& desc) {
-    if (!hasFreeDescriptor(state)) {
+    if (!hasFreeDescriptors(state)) {
         return std::unexpected(Error::ResourceCreationFailed);
     }
 
@@ -1732,12 +1767,20 @@ std::expected<void, Error> createDefaultTextures(detail::RendererState& state) {
     return {};
 }
 
-// The compute shader writes the BRDF lookup table through an unordered-access view.
-constexpr TextureUse kComputingTable{.sync = D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+// A compute shader writes the texture, or reads it, through an unordered-access view.
+constexpr TextureUse kComputeWriting{.sync = D3D12_BARRIER_SYNC_COMPUTE_SHADING,
                                      .access = D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
                                      .layout = D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS};
-// Once computed, the table waits in the layout the mesh pipeline samples it in. The frames that do
-// are submitted after the GPU has finished computing it.
+// A compute shader samples the texture.
+constexpr TextureUse kComputeReading{.sync = D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+                                     .access = D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
+                                     .layout = D3D12_BARRIER_LAYOUT_SHADER_RESOURCE};
+// A copy has just written the texture.
+constexpr TextureUse kCopiedInto{.sync = D3D12_BARRIER_SYNC_COPY,
+                                 .access = D3D12_BARRIER_ACCESS_COPY_DEST,
+                                 .layout = D3D12_BARRIER_LAYOUT_COPY_DEST};
+// Once computed, the BRDF lookup table and an environment's cubemaps wait in the layout shaders
+// sample them in. The frames that do are submitted after the GPU has finished computing them.
 constexpr TextureUse kWaitingToBeSampled{.sync = D3D12_BARRIER_SYNC_NONE,
                                          .access = D3D12_BARRIER_ACCESS_NO_ACCESS,
                                          .layout = D3D12_BARRIER_LAYOUT_SHADER_RESOURCE};
@@ -1760,14 +1803,14 @@ std::expected<void, Error> createBrdfLookupTable(detail::RendererState& state) {
     if (!rootSignature) {
         return std::unexpected(rootSignature.error());
     }
-    auto pipeline =
-        detail::createBrdfLookupTablePipeline(*state.device.Get(), *rootSignature->Get());
+    auto pipeline = detail::createComputePipeline(*state.device.Get(), *rootSignature->Get(),
+                                                  detail::ComputeShader::BrdfLookupTable);
     if (!pipeline) {
         return std::unexpected(pipeline.error());
     }
     auto table = createTextureResource(
         state, {detail::kBrdfLookupTableSize, detail::kBrdfLookupTableSize}, 1,
-        kBrdfLookupTableFormat, kComputingTable.layout, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        kBrdfLookupTableFormat, kComputeWriting.layout, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
     if (!table) {
         REAL_LOG_ERROR(Render, "could not create the BRDF lookup table: {}",
                        describe(table.error()));
@@ -1797,9 +1840,9 @@ std::expected<void, Error> createBrdfLookupTable(detail::RendererState& state) {
     const BrdfLookupTableConstants constants{.tableIndex = writeDescriptor};
     (*list)->SetComputeRoot32BitConstants(detail::kComputeConstantsParameter,
                                           sizeof(constants) / sizeof(std::uint32_t), &constants, 0);
-    constexpr UINT kGroupCount = kBrdfLookupTableSide / detail::kBrdfLookupTableGroupSize;
+    constexpr UINT kGroupCount = kBrdfLookupTableSide / detail::kComputeGroupSize;
     (*list)->Dispatch(kGroupCount, kGroupCount, 1);
-    recordBarrier(**list, *table->Get(), kComputingTable, kWaitingToBeSampled);
+    recordBarrier(**list, *table->Get(), kComputeWriting, kWaitingToBeSampled);
     if (auto computed = finishUpload(state); !computed) {
         return std::unexpected(Error::PipelineCreationFailed);
     }
@@ -1820,6 +1863,506 @@ std::expected<void, Error> createBrdfLookupTable(detail::RendererState& state) {
         table->Get(), &readView, shaderDescriptorAt(state, state.brdfLookupTableDescriptor));
     state.brdfLookupTable = std::move(*table);
     return {};
+}
+
+// The root constants of the environment's compute shaders, which they read as their own
+// EnvironmentConstants (src/render/shaders/environment.hlsl).
+struct EnvironmentConstants {
+    std::uint32_t sourceIndex = 0;
+    std::uint32_t destinationIndex = 0;
+    float roughness = 0.0F;
+};
+static_assert(std::is_trivially_copyable_v<EnvironmentConstants>);
+static_assert(offsetof(EnvironmentConstants, destinationIndex) == sizeof(std::uint32_t));
+static_assert(offsetof(EnvironmentConstants, roughness) == 2 * sizeof(std::uint32_t));
+static_assert(sizeof(EnvironmentConstants) / sizeof(std::uint32_t) <=
+              detail::kComputeConstantCount);
+
+// The specular cubemap's most detailed level, for roughness 0, is a copy of the source's level of
+// the same size.
+constexpr auto kSpecularSourceLevel = static_cast<UINT>(std::countr_zero(
+    static_cast<unsigned int>(detail::kEnvironmentSourceSize / detail::kEnvironmentSpecularSize)));
+static_assert((detail::kEnvironmentSourceSize >> kSpecularSourceLevel) ==
+                  detail::kEnvironmentSpecularSize,
+              "the specular cubemap must be as large as one of the source's levels");
+// How many views of an environment's cubemaps it keeps, one for each, in EnvironmentCube's order.
+constexpr std::size_t kEnvironmentCubeCount = 3;
+static_assert(static_cast<std::size_t>(detail::EnvironmentCube::Irradiance) + 1 ==
+              kEnvironmentCubeCount);
+
+// Descriptors borrowed for views that are needed only while the GPU makes something. They are
+// handed back when this goes out of scope: once the GPU has finished with them, or without its
+// having used them.
+class ScratchDescriptors {
+  public:
+    explicit ScratchDescriptors(detail::RendererState& state) noexcept : m_state(&state) {}
+    ScratchDescriptors(const ScratchDescriptors&) = delete;
+    ScratchDescriptors& operator=(const ScratchDescriptors&) = delete;
+    ScratchDescriptors(ScratchDescriptors&&) = delete;
+    ScratchDescriptors& operator=(ScratchDescriptors&&) = delete;
+    ~ScratchDescriptors() {
+        // The free list held every one of them before, so it has room for them again.
+        m_state->freeDescriptors.insert(m_state->freeDescriptors.end(), m_taken.begin(),
+                                        m_taken.end());
+    }
+
+    // Takes a free descriptor; hasFreeDescriptors() must have found enough.
+    UINT take() {
+        m_taken.push_back(takeDescriptor(*m_state));
+        return m_taken.back();
+    }
+
+  private:
+    detail::RendererState* m_state;
+    std::vector<UINT> m_taken;
+};
+
+// What making an environment needs besides its cubemaps, created for each one and let go once it
+// is made: the environment is made rarely, and these would otherwise be kept for nothing.
+struct EnvironmentPasses {
+    ComPtr<ID3D12RootSignature> rootSignature;
+    ComPtr<ID3D12PipelineState> panoramaToCube;
+    ComPtr<ID3D12PipelineState> downsample;
+    ComPtr<ID3D12PipelineState> copy;
+    ComPtr<ID3D12PipelineState> specular;
+    ComPtr<ID3D12PipelineState> irradiance;
+};
+
+std::expected<EnvironmentPasses, Error> createEnvironmentPasses(ID3D12Device& device) {
+    auto rootSignature = detail::createComputeRootSignature(device);
+    if (!rootSignature) {
+        return std::unexpected(rootSignature.error());
+    }
+    EnvironmentPasses passes;
+    passes.rootSignature = std::move(*rootSignature);
+    const std::array pipelines{
+        std::pair{std::addressof(passes.panoramaToCube), detail::ComputeShader::PanoramaToCube},
+        std::pair{std::addressof(passes.downsample), detail::ComputeShader::DownsampleCube},
+        std::pair{std::addressof(passes.copy), detail::ComputeShader::CopyCube},
+        std::pair{std::addressof(passes.specular), detail::ComputeShader::PrefilterSpecular},
+        std::pair{std::addressof(passes.irradiance), detail::ComputeShader::ConvolveIrradiance},
+    };
+    for (const auto& [pipeline, shader] : pipelines) {
+        auto created = detail::createComputePipeline(device, *passes.rootSignature.Get(), shader);
+        if (!created) {
+            return std::unexpected(created.error());
+        }
+        *pipeline = std::move(*created);
+    }
+    return passes;
+}
+
+// The panorama's texture, and the upload buffer filled with its pixels to copy into it.
+struct StagedPanorama {
+    ComPtr<ID3D12Resource> texture;
+    ComPtr<ID3D12Resource> upload;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+};
+
+// Creates the panorama's texture, and fills an upload buffer with its pixels as Direct3D lays the
+// texture out, each multiplied by scale. A pixel whose brightest channel would then be more than
+// the environment's 16-bit floats hold is dimmed until it fits, keeping its hue, and how many were
+// is logged.
+std::expected<StagedPanorama, Error> stagePanorama(detail::RendererState& state, glm::ivec2 size,
+                                                   std::span<const float> pixels, float scale) {
+    auto texture = createTextureResource(state, size, 1, kPanoramaFormat);
+    if (!texture) {
+        return std::unexpected(failure(state, "CreateCommittedResource3", texture.error(),
+                                       Error::ResourceCreationFailed));
+    }
+    const D3D12_RESOURCE_DESC textureDesc = (*texture)->GetDesc();
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+    UINT rowCount = 0;
+    UINT64 rowSize = 0;
+    UINT64 uploadSize = 0;
+    state.device->GetCopyableFootprints(&textureDesc, 0, 1, 0, &footprint, &rowCount, &rowSize,
+                                        &uploadSize);
+    // A buffer in an upload heap must be created readable by the GPU, and stays that way.
+    auto upload =
+        createBuffer(state, D3D12_HEAP_TYPE_UPLOAD, uploadSize, D3D12_RESOURCE_STATE_GENERIC_READ);
+    if (!upload) {
+        return std::unexpected(failure(state, "CreateCommittedResource", upload.error(),
+                                       Error::ResourceCreationFailed));
+    }
+
+    // An empty read range tells Direct3D the CPU will not read the buffer, only write it.
+    const D3D12_RANGE readRange{.Begin = 0, .End = 0};
+    void* mapped = nullptr;
+    if (const HRESULT result = (*upload)->Map(0, &readRange, &mapped); FAILED(result)) {
+        return std::unexpected(
+            failure(state, "ID3D12Resource::Map", result, Error::ResourceCreationFailed));
+    }
+    const std::span destination{static_cast<std::byte*>(mapped),
+                                static_cast<std::size_t>(uploadSize)};
+    const auto width = static_cast<std::size_t>(size.x);
+    std::size_t dimmed = 0;
+    for (std::size_t row = 0; row < rowCount; ++row) {
+        const std::size_t rowStart =
+            static_cast<std::size_t>(footprint.Offset) + (row * footprint.Footprint.RowPitch);
+        for (std::size_t column = 0; column < width; ++column) {
+            const std::size_t pixel = (row * width) + column;
+            glm::vec3 color = glm::make_vec3(pixels.subspan(pixel * 3, 3).data()) * scale;
+            if (const float brightest = std::max({color.x, color.y, color.z});
+                brightest > kLargestHalf) {
+                color *= kLargestHalf / brightest;
+                ++dimmed;
+            }
+            const glm::vec4 texel{color, 1.0F};
+            std::memcpy(
+                destination.subspan(rowStart + (column * sizeof(texel)), sizeof(texel)).data(),
+                &texel, sizeof(texel));
+        }
+    }
+    // A null written range tells Direct3D the CPU may have written all of it.
+    (*upload)->Unmap(0, nullptr);
+    if (dimmed > 0) {
+        REAL_LOG_WARN(Render,
+                      "{} of the panorama's pixels were brighter than an environment holds and "
+                      "were dimmed to {} nits; a lower luminance ceiling or illuminance keeps them",
+                      dimmed, kLargestHalf);
+    }
+    return StagedPanorama{
+        .texture = std::move(*texture), .upload = std::move(*upload), .footprint = footprint};
+}
+
+// Two timestamp queries around the commands that make an environment, and the buffer they are
+// resolved into, to log the GPU time it took.
+struct CreationTimer {
+    ComPtr<ID3D12QueryHeap> queries;
+    ComPtr<ID3D12Resource> readback;
+};
+
+constexpr UINT kCreationTimestampCount = 2;
+
+std::expected<CreationTimer, Error> createCreationTimer(detail::RendererState& state) {
+    CreationTimer timer;
+    const D3D12_QUERY_HEAP_DESC heapDesc{
+        .Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
+        .Count = kCreationTimestampCount,
+        .NodeMask = 0,
+    };
+    if (const HRESULT result =
+            state.device->CreateQueryHeap(&heapDesc, IID_PPV_ARGS(&timer.queries));
+        FAILED(result)) {
+        return std::unexpected(
+            failure(state, "CreateQueryHeap", result, Error::ResourceCreationFailed));
+    }
+    // A buffer in a readback heap must be created ready to be copied into.
+    auto readback =
+        createBuffer(state, D3D12_HEAP_TYPE_READBACK, sizeof(UINT64) * kCreationTimestampCount,
+                     D3D12_RESOURCE_STATE_COPY_DEST);
+    if (!readback) {
+        return std::unexpected(failure(state, "CreateCommittedResource", readback.error(),
+                                       Error::ResourceCreationFailed));
+    }
+    timer.readback = std::move(*readback);
+    return timer;
+}
+
+// The time between the two timestamps, once the GPU has resolved them; empty if they are
+// meaningless, as after device loss.
+std::optional<std::chrono::duration<double, std::milli>> elapsed(const detail::RendererState& state,
+                                                                 const CreationTimer& timer) {
+    const D3D12_RANGE readRange{.Begin = 0, .End = sizeof(UINT64) * kCreationTimestampCount};
+    void* mapped = nullptr;
+    if (FAILED(timer.readback->Map(0, &readRange, &mapped))) {
+        return std::nullopt;
+    }
+    std::array<UINT64, kCreationTimestampCount> ticks{};
+    std::memcpy(ticks.data(), mapped, sizeof(ticks));
+    // An empty written range tells Direct3D the CPU wrote nothing.
+    const D3D12_RANGE writtenRange{.Begin = 0, .End = 0};
+    timer.readback->Unmap(0, &writtenRange);
+    if (ticks.at(1) < ticks.at(0) || state.timestampFrequency == 0) {
+        return std::nullopt;
+    }
+    return std::chrono::duration<double>(static_cast<double>(ticks.at(1) - ticks.at(0)) /
+                                         static_cast<double>(state.timestampFrequency));
+}
+
+// Writes an unordered-access view of one mip level of all six faces of a cubemap, which the
+// environment's shaders read and write as an array of six textures.
+void createCubeLevelView(detail::RendererState& state, ID3D12Resource& cube, UINT mipLevel,
+                         UINT descriptor) {
+    const D3D12_UNORDERED_ACCESS_VIEW_DESC view{
+        .Format = kEnvironmentFormat,
+        .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY,
+        .Texture2DArray = {.MipSlice = mipLevel,
+                           .FirstArraySlice = 0,
+                           .ArraySize = kCubeFaceCount,
+                           .PlaneSlice = 0},
+    };
+    state.device->CreateUnorderedAccessView(&cube, nullptr, &view,
+                                            shaderDescriptorAt(state, descriptor));
+}
+
+// Writes the view shaders sample a whole cubemap through, with a direction, every level of it.
+void createCubeView(detail::RendererState& state, ID3D12Resource& cube, UINT descriptor) {
+    const D3D12_SHADER_RESOURCE_VIEW_DESC view{
+        .Format = kEnvironmentFormat,
+        .ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE,
+        .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        .TextureCube = {.MostDetailedMip = 0,
+                        .MipLevels = cube.GetDesc().MipLevels,
+                        .ResourceMinLODClamp = 0.0F},
+    };
+    state.device->CreateShaderResourceView(&cube, &view, shaderDescriptorAt(state, descriptor));
+}
+
+// Records one pass of the environment's compute shaders over every face of a level of the given
+// size: one thread per texel, in square groups that may reach beyond the level's edge.
+void recordPass(ID3D12GraphicsCommandList7& list, ID3D12PipelineState& pipeline,
+                const EnvironmentConstants& constants, int size) {
+    list.SetPipelineState(&pipeline);
+    list.SetComputeRoot32BitConstants(detail::kComputeConstantsParameter,
+                                      sizeof(constants) / sizeof(std::uint32_t), &constants, 0);
+    const UINT groups =
+        (static_cast<UINT>(size) + detail::kComputeGroupSize - 1) / detail::kComputeGroupSize;
+    list.Dispatch(groups, groups, kCubeFaceCount);
+}
+
+// Makes an environment's cubemaps from the panorama, its pixels multiplied by scale, and returns
+// once the GPU has finished, with the views shaders sample them through.
+std::expected<std::unique_ptr<detail::EnvironmentState>, Error>
+buildEnvironment(detail::RendererState& state, glm::ivec2 size, std::span<const float> pixels,
+                 float scale) {
+    constexpr int kSourceSize = detail::kEnvironmentSourceSize;
+    constexpr int kSpecularSize = detail::kEnvironmentSpecularSize;
+    constexpr auto kSpecularLevels = static_cast<UINT>(detail::kEnvironmentSpecularMipCount);
+    const auto sourceLevels = static_cast<UINT>(mipCount({kSourceSize, kSourceSize}));
+    // While it is made: a view of the panorama, of each level the passes write, and of the whole
+    // source; afterwards, one of each cubemap.
+    const std::size_t descriptorCount =
+        1 + sourceLevels + kSpecularLevels + 1 + 1 + kEnvironmentCubeCount;
+    if (!hasFreeDescriptors(state, descriptorCount)) {
+        return std::unexpected(Error::ResourceCreationFailed);
+    }
+
+    auto passes = createEnvironmentPasses(*state.device.Get());
+    if (!passes) {
+        return std::unexpected(passes.error());
+    }
+    auto panorama = stagePanorama(state, size, pixels, scale);
+    if (!panorama) {
+        return std::unexpected(panorama.error());
+    }
+    auto timer = createCreationTimer(state);
+    if (!timer) {
+        return std::unexpected(timer.error());
+    }
+
+    auto environment = std::make_unique<detail::EnvironmentState>();
+    environment->owner = &state;
+    // Each cubemap is created where the passes write it.
+    const std::array<std::tuple<int, UINT, const wchar_t*>, kEnvironmentCubeCount> cubes{{
+        {kSourceSize, sourceLevels, L"source"},
+        {kSpecularSize, kSpecularLevels, L"specular"},
+        {detail::kEnvironmentIrradianceSize, 1, L"irradiance"},
+    }};
+    for (auto&& [held, cube] : std::views::zip(environment->cubes, cubes)) {
+        const auto& [side, levels, name] = cube;
+        auto resource = createTextureResource(
+            state, {side, side}, levels, kEnvironmentFormat, kComputeWriting.layout,
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, static_cast<UINT16>(kCubeFaceCount));
+        if (!resource) {
+            return std::unexpected(failure(state, "CreateCommittedResource3", resource.error(),
+                                           Error::ResourceCreationFailed));
+        }
+        (*resource)->SetName(
+            std::format(L"environment {} {}", state.environmentsCreated, name).c_str());
+        held.resource = std::move(*resource);
+    }
+    panorama->texture->SetName(
+        std::format(L"environment {} panorama", state.environmentsCreated).c_str());
+    ++state.environmentsCreated;
+    ID3D12Resource& source =
+        *environment->cubes.at(static_cast<std::size_t>(detail::EnvironmentCube::Source))
+             .resource.Get();
+    ID3D12Resource& specular =
+        *environment->cubes.at(static_cast<std::size_t>(detail::EnvironmentCube::Specular))
+             .resource.Get();
+    ID3D12Resource& irradiance =
+        *environment->cubes.at(static_cast<std::size_t>(detail::EnvironmentCube::Irradiance))
+             .resource.Get();
+
+    ScratchDescriptors scratch{state};
+    const UINT panoramaView = scratch.take();
+    const D3D12_SHADER_RESOURCE_VIEW_DESC panoramaViewDesc{
+        .Format = kPanoramaFormat,
+        .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+        .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        .Texture2D = {.MostDetailedMip = 0,
+                      .MipLevels = 1,
+                      .PlaneSlice = 0,
+                      .ResourceMinLODClamp = 0.0F},
+    };
+    state.device->CreateShaderResourceView(panorama->texture.Get(), &panoramaViewDesc,
+                                           shaderDescriptorAt(state, panoramaView));
+    std::vector<UINT> sourceLevelViews;
+    for (UINT level = 0; level < sourceLevels; ++level) {
+        sourceLevelViews.push_back(scratch.take());
+        createCubeLevelView(state, source, level, sourceLevelViews.back());
+    }
+    std::vector<UINT> specularLevelViews;
+    for (UINT level = 0; level < kSpecularLevels; ++level) {
+        specularLevelViews.push_back(scratch.take());
+        createCubeLevelView(state, specular, level, specularLevelViews.back());
+    }
+    const UINT irradianceLevelView = scratch.take();
+    createCubeLevelView(state, irradiance, 0, irradianceLevelView);
+    const UINT sourceView = scratch.take();
+    createCubeView(state, source, sourceView);
+
+    const auto commands = beginUpload(state);
+    if (!commands) {
+        return std::unexpected(commands.error());
+    }
+    ID3D12GraphicsCommandList7& list = **commands;
+    // The heap must be set before a root signature that indexes it directly.
+    const std::array<ID3D12DescriptorHeap*, 1> heaps{state.shaderHeap.Get()};
+    list.SetDescriptorHeaps(static_cast<UINT>(heaps.size()), heaps.data());
+    list.SetComputeRootSignature(passes->rootSignature.Get());
+    list.EndQuery(timer->queries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
+
+    const D3D12_TEXTURE_COPY_LOCATION panoramaTarget{
+        .pResource = panorama->texture.Get(),
+        .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+        .SubresourceIndex = 0,
+    };
+    const D3D12_TEXTURE_COPY_LOCATION panoramaSource{
+        .pResource = panorama->upload.Get(),
+        .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+        .PlacedFootprint = panorama->footprint,
+    };
+    list.CopyTextureRegion(&panoramaTarget, 0, 0, 0, &panoramaSource, nullptr);
+    recordBarrier(list, *panorama->texture.Get(), kCopiedInto, kComputeReading);
+
+    recordPass(list, *passes->panoramaToCube.Get(),
+               {.sourceIndex = panoramaView, .destinationIndex = sourceLevelViews.front()},
+               kSourceSize);
+    // Each level is averaged from the one before, which must be written first.
+    for (UINT level = 1; level < sourceLevels; ++level) {
+        recordBarrier(list, source, kComputeWriting, kComputeWriting);
+        recordPass(list, *passes->downsample.Get(),
+                   {.sourceIndex = sourceLevelViews.at(level - 1),
+                    .destinationIndex = sourceLevelViews.at(level)},
+                   std::max(kSourceSize >> level, 1));
+    }
+    recordBarrier(list, source, kComputeWriting, kComputeWriting);
+    recordPass(list, *passes->copy.Get(),
+               {.sourceIndex = sourceLevelViews.at(kSpecularSourceLevel),
+                .destinationIndex = specularLevelViews.front()},
+               kSpecularSize);
+    recordBarrier(list, source, kComputeWriting, kComputeReading);
+    for (UINT level = 1; level < kSpecularLevels; ++level) {
+        const float roughness = static_cast<float>(level) / static_cast<float>(kSpecularLevels - 1);
+        recordPass(list, *passes->specular.Get(),
+                   {.sourceIndex = sourceView,
+                    .destinationIndex = specularLevelViews.at(level),
+                    .roughness = roughness},
+                   kSpecularSize >> level);
+    }
+    recordPass(list, *passes->irradiance.Get(),
+               {.sourceIndex = sourceView, .destinationIndex = irradianceLevelView},
+               detail::kEnvironmentIrradianceSize);
+    recordBarrier(list, source, kComputeReading, kWaitingToBeSampled);
+    recordBarrier(list, specular, kComputeWriting, kWaitingToBeSampled);
+    recordBarrier(list, irradiance, kComputeWriting, kWaitingToBeSampled);
+
+    list.EndQuery(timer->queries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
+    list.ResolveQueryData(timer->queries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0,
+                          kCreationTimestampCount, timer->readback.Get(), 0);
+    if (auto made = finishUpload(state); !made) {
+        return std::unexpected(made.error());
+    }
+    if (const auto time = elapsed(state, *timer)) {
+        REAL_LOG_INFO(Render,
+                      "made an environment from a {} x {} panorama in {:.1f} ms of GPU time",
+                      size.x, size.y, time->count());
+    }
+
+    for (detail::HeldResource& held : environment->cubes) {
+        held.descriptor = takeDescriptor(state);
+        createCubeView(state, *held.resource.Get(), held.descriptor);
+    }
+    return environment;
+}
+
+// Copies subresources of a texture that waits to be sampled back to the CPU, and returns each
+// one's rows one after another, without the padding copies need between them. Returns once the GPU
+// has finished every frame submitted before.
+std::expected<std::vector<std::byte>, Error> readSubresources(detail::RendererState& state,
+                                                              ID3D12Resource& texture,
+                                                              std::span<const UINT> subresources) {
+    const D3D12_RESOURCE_DESC textureDesc = texture.GetDesc();
+    std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints(subresources.size());
+    std::vector<UINT> rowCounts(subresources.size());
+    std::vector<UINT64> rowSizes(subresources.size());
+    UINT64 size = 0;
+    for (auto&& [subresource, footprint, rowCount, rowSize] :
+         std::views::zip(subresources, footprints, rowCounts, rowSizes)) {
+        // Each subresource starts at a multiple of 512 bytes, as copies into buffers need.
+        size = (size + D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1) /
+               D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT * D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT;
+        UINT64 subresourceSize = 0;
+        state.device->GetCopyableFootprints(&textureDesc, subresource, 1, size, &footprint,
+                                            &rowCount, &rowSize, &subresourceSize);
+        size += subresourceSize;
+    }
+    // A buffer in a readback heap must be created ready to be copied into.
+    auto readback =
+        createBuffer(state, D3D12_HEAP_TYPE_READBACK, size, D3D12_RESOURCE_STATE_COPY_DEST);
+    if (!readback) {
+        return std::unexpected(failure(state, "CreateCommittedResource", readback.error(),
+                                       Error::ResourceCreationFailed));
+    }
+    (*readback)->SetName(L"texture readback");
+
+    const auto list = beginUpload(state);
+    if (!list) {
+        return std::unexpected(list.error());
+    }
+    recordBarrier(**list, texture, kWaitingToBeSampled, kCopying);
+    for (const auto& [subresource, footprint] : std::views::zip(subresources, footprints)) {
+        const D3D12_TEXTURE_COPY_LOCATION destination{
+            .pResource = readback->Get(),
+            .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            .PlacedFootprint = footprint,
+        };
+        const D3D12_TEXTURE_COPY_LOCATION source{
+            .pResource = &texture,
+            .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+            .SubresourceIndex = subresource,
+        };
+        (*list)->CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
+    }
+    recordBarrier(**list, texture, kCopying, kWaitingToBeSampled);
+    if (auto copied = finishUpload(state); !copied) {
+        return std::unexpected(copied.error());
+    }
+
+    const D3D12_RANGE readRange{.Begin = 0, .End = static_cast<SIZE_T>(size)};
+    void* mapped = nullptr;
+    if (const HRESULT result = (*readback)->Map(0, &readRange, &mapped); FAILED(result)) {
+        return std::unexpected(
+            failure(state, "ID3D12Resource::Map", result, Error::ResourceCreationFailed));
+    }
+    const std::span bytes{static_cast<const std::byte*>(mapped), static_cast<std::size_t>(size)};
+    std::vector<std::byte> texels;
+    for (const auto& [footprint, rowCount, rowSize] :
+         std::views::zip(footprints, rowCounts, rowSizes)) {
+        for (UINT row = 0; row < rowCount; ++row) {
+            const std::size_t rowStart =
+                static_cast<std::size_t>(footprint.Offset) +
+                (static_cast<std::size_t>(row) * footprint.Footprint.RowPitch);
+            const auto rowBytes = bytes.subspan(rowStart, static_cast<std::size_t>(rowSize));
+            texels.insert(texels.end(), rowBytes.begin(), rowBytes.end());
+        }
+    }
+    // An empty written range tells Direct3D the CPU wrote nothing.
+    const D3D12_RANGE writtenRange{.Begin = 0, .End = 0};
+    (*readback)->Unmap(0, &writtenRange);
+    return texels;
 }
 
 // The back buffer's width divided by its height, which the camera's view is fitted to, so that
@@ -2498,6 +3041,54 @@ std::expected<Texture, Error> Renderer::createTexture(const TextureDesc& desc) {
     });
 }
 
+std::expected<Environment, Error> Renderer::createEnvironment(const EnvironmentDesc& desc) {
+    REAL_ASSERT(m_state != nullptr, "createEnvironment on a moved-from renderer");
+    REAL_ASSERT(desc.size.x >= 1 && desc.size.y >= 1 &&
+                    desc.size.x <= D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION &&
+                    desc.size.y <= D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION,
+                "a panorama's width and height must each be from 1 to 16384 pixels");
+    REAL_ASSERT(desc.pixels.size() == static_cast<std::size_t>(desc.size.x) *
+                                          static_cast<std::size_t>(desc.size.y) * 3,
+                "a panorama has three floats for each of its pixels");
+    REAL_ASSERT(desc.illuminance > 0.0F && std::isfinite(desc.illuminance),
+                "an environment's illuminance must be positive");
+    REAL_ASSERT(desc.luminanceCeiling > 0.0F, "the luminance ceiling must be positive");
+    std::vector<float> pixels(desc.pixels.begin(), desc.pixels.end());
+    clampLuminance(pixels, desc.luminanceCeiling);
+    const float measured = upwardIlluminance(desc.size, pixels);
+    REAL_ASSERT(measured > 0.0F, "a panorama must give a surface facing up some light");
+    detail::RendererState& state = *m_state;
+    return buildEnvironment(state, desc.size, pixels, desc.illuminance / measured)
+        .transform([&state](auto environment) {
+            ++state.liveResourceCount;
+            return Environment{std::move(environment)};
+        });
+}
+
+Environment::Environment(std::unique_ptr<detail::EnvironmentState> state) noexcept
+    : m_state(std::move(state)) {}
+
+Environment::Environment(Environment&& other) noexcept = default;
+
+Environment& Environment::operator=(Environment&& other) noexcept {
+    if (this != &other) {
+        release();
+        m_state = std::move(other.m_state);
+    }
+    return *this;
+}
+
+Environment::~Environment() {
+    release();
+}
+
+void Environment::release() noexcept {
+    if (m_state != nullptr) {
+        m_state->owner->retire(m_state->cubes);
+        m_state.reset();
+    }
+}
+
 Mesh::Mesh(std::unique_ptr<detail::MeshState> state) noexcept : m_state(std::move(state)) {}
 
 Mesh::Mesh(Mesh&& other) noexcept = default;
@@ -2516,7 +3107,9 @@ Mesh::~Mesh() {
 
 void Mesh::release() noexcept {
     if (m_state != nullptr) {
-        m_state->owner->retire(std::move(m_state->buffer), m_state->vertexDescriptor);
+        std::array held{detail::HeldResource{.resource = std::move(m_state->buffer),
+                                             .descriptor = m_state->vertexDescriptor}};
+        m_state->owner->retire(held);
         m_state.reset();
     }
 }
@@ -2545,7 +3138,9 @@ Texture::~Texture() {
 
 void Texture::release() noexcept {
     if (m_state != nullptr) {
-        m_state->owner->retire(std::move(m_state->texture), m_state->descriptor);
+        std::array held{detail::HeldResource{.resource = std::move(m_state->texture),
+                                             .descriptor = m_state->descriptor}};
+        m_state->owner->retire(held);
         m_state.reset();
     }
 }
@@ -2553,68 +3148,52 @@ void Texture::release() noexcept {
 std::expected<std::vector<glm::vec2>, Error> detail::readBrdfLookupTable(Renderer& renderer) {
     REAL_ASSERT(renderer.m_state != nullptr, "readBrdfLookupTable on a moved-from renderer");
     RendererState& state = *renderer.m_state;
-    const D3D12_RESOURCE_DESC tableDesc = state.brdfLookupTable->GetDesc();
-    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
-    UINT rowCount = 0;
-    UINT64 rowSize = 0;
-    UINT64 size = 0;
-    state.device->GetCopyableFootprints(&tableDesc, 0, 1, 0, &footprint, &rowCount, &rowSize,
-                                        &size);
-    // A buffer in a readback heap must be created ready to be copied into.
-    auto readback =
-        createBuffer(state, D3D12_HEAP_TYPE_READBACK, size, D3D12_RESOURCE_STATE_COPY_DEST);
-    if (!readback) {
-        return std::unexpected(failure(state, "CreateCommittedResource", readback.error(),
-                                       Error::ResourceCreationFailed));
-    }
-    (*readback)->SetName(L"BRDF lookup table readback");
+    constexpr std::array<UINT, 1> kSubresources{0};
+    return readSubresources(state, *state.brdfLookupTable.Get(), kSubresources)
+        .transform([](const std::vector<std::byte>& bytes) {
+            std::vector<glm::vec2> texels;
+            texels.reserve(bytes.size() / sizeof(std::uint32_t));
+            for (std::size_t offset = 0; offset < bytes.size(); offset += sizeof(std::uint32_t)) {
+                // Each texel is two 16-bit floats, red in the lower half.
+                std::uint32_t packed = 0;
+                std::memcpy(&packed, std::span{bytes}.subspan(offset, sizeof(packed)).data(),
+                            sizeof(packed));
+                texels.push_back(glm::unpackHalf2x16(packed));
+            }
+            return texels;
+        });
+}
 
-    const auto list = beginUpload(state);
-    if (!list) {
-        return std::unexpected(list.error());
+std::expected<std::vector<glm::vec4>, Error>
+detail::readEnvironmentCube(Renderer& renderer, const Environment& environment,
+                            EnvironmentCube cube, int mipLevel) {
+    REAL_ASSERT(renderer.m_state != nullptr, "readEnvironmentCube on a moved-from renderer");
+    REAL_ASSERT(environment.m_state != nullptr, "a moved-from environment cannot be read");
+    RendererState& state = *renderer.m_state;
+    REAL_ASSERT(environment.m_state->owner == &state, "the environment must be this renderer's");
+    ID3D12Resource& texture =
+        *environment.m_state->cubes.at(static_cast<std::size_t>(cube)).resource.Get();
+    const UINT mipLevels = texture.GetDesc().MipLevels;
+    REAL_ASSERT(mipLevel >= 0 && std::cmp_less(mipLevel, mipLevels),
+                "the cubemap has no such mip level");
+    std::array<UINT, kCubeFaceCount> subresources{};
+    for (UINT face = 0; face < kCubeFaceCount; ++face) {
+        // Subresources count every level of the first face, then of the next.
+        subresources.at(face) = static_cast<UINT>(mipLevel) + (face * mipLevels);
     }
-    recordBarrier(**list, *state.brdfLookupTable.Get(), kWaitingToBeSampled, kCopying);
-    const D3D12_TEXTURE_COPY_LOCATION destination{
-        .pResource = readback->Get(),
-        .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-        .PlacedFootprint = footprint,
-    };
-    const D3D12_TEXTURE_COPY_LOCATION source{
-        .pResource = state.brdfLookupTable.Get(),
-        .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-        .SubresourceIndex = 0,
-    };
-    (*list)->CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
-    recordBarrier(**list, *state.brdfLookupTable.Get(), kCopying, kWaitingToBeSampled);
-    if (auto copied = finishUpload(state); !copied) {
-        return std::unexpected(copied.error());
-    }
-
-    const D3D12_RANGE readRange{.Begin = 0, .End = static_cast<SIZE_T>(size)};
-    void* mapped = nullptr;
-    if (const HRESULT result = (*readback)->Map(0, &readRange, &mapped); FAILED(result)) {
-        return std::unexpected(
-            failure(state, "ID3D12Resource::Map", result, Error::ResourceCreationFailed));
-    }
-    const std::span bytes{static_cast<const std::byte*>(mapped), static_cast<std::size_t>(size)};
-    std::vector<glm::vec2> texels;
-    texels.reserve(static_cast<std::size_t>(rowCount) * static_cast<std::size_t>(rowSize) /
-                   sizeof(std::uint32_t));
-    for (UINT row = 0; row < rowCount; ++row) {
-        const std::size_t rowStart = static_cast<std::size_t>(footprint.Offset) +
-                                     (static_cast<std::size_t>(row) * footprint.Footprint.RowPitch);
-        for (std::size_t offset = 0; offset < rowSize; offset += sizeof(std::uint32_t)) {
-            // Each texel is two 16-bit floats, red in the lower half.
-            std::uint32_t packed = 0;
-            std::memcpy(&packed, bytes.subspan(rowStart + offset, sizeof(packed)).data(),
-                        sizeof(packed));
-            texels.push_back(glm::unpackHalf2x16(packed));
-        }
-    }
-    // An empty written range tells Direct3D the CPU wrote nothing.
-    const D3D12_RANGE writtenRange{.Begin = 0, .End = 0};
-    (*readback)->Unmap(0, &writtenRange);
-    return texels;
+    return readSubresources(state, texture, subresources)
+        .transform([](const std::vector<std::byte>& bytes) {
+            std::vector<glm::vec4> texels;
+            texels.reserve(bytes.size() / sizeof(std::uint64_t));
+            for (std::size_t offset = 0; offset < bytes.size(); offset += sizeof(std::uint64_t)) {
+                // Each texel is four 16-bit floats, red in the lowest bits.
+                std::uint64_t packed = 0;
+                std::memcpy(&packed, std::span{bytes}.subspan(offset, sizeof(packed)).data(),
+                            sizeof(packed));
+                texels.push_back(glm::unpackHalf4x16(packed));
+            }
+            return texels;
+        });
 }
 
 const detail::TextureState& detail::textureState(const Texture& texture) noexcept {

@@ -11,8 +11,13 @@
 #include <string_view>
 
 #include "shaders/kBrdfLookupTableShader.h"
+#include "shaders/kConvolveIrradianceShader.h"
+#include "shaders/kCopyCubeShader.h"
+#include "shaders/kDownsampleCubeShader.h"
 #include "shaders/kMeshPixelShader.h"
 #include "shaders/kMeshVertexShader.h"
+#include "shaders/kPanoramaToCubeShader.h"
+#include "shaders/kPrefilterSpecularShader.h"
 #include "shaders/kShadowVertexShader.h"
 #include "shaders/kToneMapPixelShader.h"
 #include "shaders/kToneMapVertexShader.h"
@@ -223,12 +228,29 @@ std::expected<ComPtr<ID3D12RootSignature>, Error> createComputeRootSignature(ID3
         // A compute pipeline has only the one stage.
         .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL,
     };
+    const D3D12_STATIC_SAMPLER_DESC sampler{
+        .Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+        .AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+        .AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+        .AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+        .MipLODBias = 0.0F,
+        .MaxAnisotropy = 1,
+        // Used only by comparison filters.
+        .ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER,
+        // Used only by the border address mode.
+        .BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK,
+        .MinLOD = 0.0F,
+        .MaxLOD = D3D12_FLOAT32_MAX,
+        .ShaderRegister = 0,
+        .RegisterSpace = 0,
+        .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL,
+    };
     const D3D12_VERSIONED_ROOT_SIGNATURE_DESC desc{
         .Version = D3D_ROOT_SIGNATURE_VERSION_1_1,
         .Desc_1_1 = {.NumParameters = 1,
                      .pParameters = &parameter,
-                     .NumStaticSamplers = 0,
-                     .pStaticSamplers = nullptr,
+                     .NumStaticSamplers = 1,
+                     .pStaticSamplers = &sampler,
                      .Flags = D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED},
     };
     static_assert(kComputeConstantsParameter == 0, "the compute constants are the only parameter");
@@ -307,10 +329,40 @@ createToneMapPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
 }
 
 std::expected<ComPtr<ID3D12PipelineState>, Error>
-createBrdfLookupTablePipeline(ID3D12Device& device, ID3D12RootSignature& computeRootSignature) {
+createComputePipeline(ID3D12Device& device, ID3D12RootSignature& computeRootSignature,
+                      ComputeShader shader) {
+    std::span<const unsigned char> code;
+    const wchar_t* name = nullptr;
+    switch (shader) {
+    case ComputeShader::BrdfLookupTable:
+        code = kBrdfLookupTableShader;
+        name = L"BRDF lookup table pipeline";
+        break;
+    case ComputeShader::PanoramaToCube:
+        code = kPanoramaToCubeShader;
+        name = L"panorama to cube pipeline";
+        break;
+    case ComputeShader::DownsampleCube:
+        code = kDownsampleCubeShader;
+        name = L"downsample cube pipeline";
+        break;
+    case ComputeShader::CopyCube:
+        code = kCopyCubeShader;
+        name = L"copy cube pipeline";
+        break;
+    case ComputeShader::PrefilterSpecular:
+        code = kPrefilterSpecularShader;
+        name = L"prefilter specular pipeline";
+        break;
+    case ComputeShader::ConvolveIrradiance:
+        code = kConvolveIrradianceShader;
+        name = L"convolve irradiance pipeline";
+        break;
+    }
+    REAL_ASSERT(name != nullptr, "every compute shader is named above");
     const D3D12_COMPUTE_PIPELINE_STATE_DESC desc{
         .pRootSignature = &computeRootSignature,
-        .CS = bytecode(kBrdfLookupTableShader),
+        .CS = bytecode(code),
         .NodeMask = 0,
         .CachedPSO = {.pCachedBlob = nullptr, .CachedBlobSizeInBytes = 0},
         .Flags = D3D12_PIPELINE_STATE_FLAG_NONE,
@@ -321,7 +373,7 @@ createBrdfLookupTablePipeline(ID3D12Device& device, ID3D12RootSignature& compute
         REAL_LOG_ERROR(Render, "CreateComputePipelineState failed: {}", describe(result));
         return std::unexpected(Error::PipelineCreationFailed);
     }
-    pipeline->SetName(L"BRDF lookup table pipeline");
+    pipeline->SetName(name);
     return pipeline;
 }
 
