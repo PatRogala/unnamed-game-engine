@@ -189,4 +189,5 @@ The graphics API is Direct3D 12 with HLSL shaders
   about +Y by the rotation rule above, so that at +π/2 what it showed towards +X it shows towards
   −Z; the GPU test "An environment bright only towards +X shows on the right of a camera looking
   along -Z, and a positive quarter turn of yaw brings it in front" checks the background and the
-  sign together.
+  sign together, and "A smooth metal mirror shows an environment's bright spot where the
+  reflection points, and a rough one spreads it wider" checks that lighting turns with it.

@@ -2338,7 +2338,8 @@ TEST_CASE("An environment still reads back after it and its renderer are moved, 
     // The renderer is destroyed last; one that outlived an environment would fail an assertion.
 }
 
-TEST_CASE("Making an environment passes GPU-based validation", "[render][gpu][environment]") {
+TEST_CASE("Making an environment, drawing it and lighting with it pass GPU-based validation",
+          "[render][gpu][environment]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
     const auto window = platform->createWindow({.title = "environment test", .hidden = true});
@@ -2347,9 +2348,15 @@ TEST_CASE("Making an environment passes GPU-based validation", "[render][gpu][en
     REQUIRE(renderer.has_value());
 
     // Any message from the debug layer fails an assertion, drawing the environment behind the
-    // scene included.
+    // scene and sampling its cubemaps to light a drawable included.
     const real::render::Environment made = uniformEnvironment(*renderer);
-    REQUIRE(renderer->renderFrame({.environment = &made}).has_value());
+    const real::render::Mesh triangle = counterclockwiseTriangle(*renderer);
+    const std::array drawables{
+        drawableOf(triangle, {0.8F, 0.1F, 0.1F, 1.0F}, translation(kTriangleOffset))};
+    REQUIRE(renderer
+                ->renderFrame(
+                    {.camera = rightAngleCamera(), .drawables = drawables, .environment = &made})
+                .has_value());
 }
 
 TEST_CASE("An environment made from the sunny 2K panorama gives a surface facing up the "
@@ -2444,9 +2451,14 @@ TEST_CASE("A uniform environment fills every pixel no drawable covers with its e
     const std::array drawables{
         drawableOf(triangle, {0.8F, 0.1F, 0.1F, 1.0F}, translation(kTriangleOffset))};
 
-    real::render::FrameDesc frame{.camera = backgroundCamera(), .drawables = drawables};
+    // The environment lights the triangle whether it is shown or not, so the frame without the
+    // background still has it.
+    real::render::FrameDesc frame{.camera = backgroundCamera(),
+                                  .drawables = drawables,
+                                  .environment = &made,
+                                  .showEnvironment = false};
     const auto without = renderer->captureFrame(frame);
-    frame.environment = &made;
+    frame.showEnvironment = true;
     const auto with = renderer->captureFrame(frame);
     REQUIRE(without.has_value());
     REQUIRE(with.has_value());
@@ -2549,4 +2561,190 @@ TEST_CASE("With the environment hidden, the clear colour shows where no drawable
                                                  .showEnvironment = false});
     REQUIRE(capture.has_value());
     CHECK(everyPixelIs(*capture, expectedBytes(clearColor)));
+}
+
+namespace {
+
+// The environment lighting tests' camera: rightAngleCamera(), stopped down so that the scaled
+// uniform environment, about (165, 330, 659) nits, is exposed to about (0.13, 0.27, 0.54), below
+// 1 where the back buffer would clip it.
+real::render::Camera environmentLitCamera() {
+    real::render::Camera camera = rightAngleCamera();
+    camera.ev100 = 10.0F;
+    return camera;
+}
+
+// A panorama of the given size that is 1 within 5 degrees of a direction and 0 everywhere else.
+std::vector<float> spotPanorama(glm::ivec2 size, glm::vec3 towardsSpot) {
+    std::vector<float> pixels;
+    pixels.reserve(static_cast<std::size_t>(size.x) * static_cast<std::size_t>(size.y) * 3);
+    for (int row = 0; row < size.y; ++row) {
+        for (int column = 0; column < size.x; ++column) {
+            const bool lit = glm::dot(panoramaDirection(size, column, row),
+                                      glm::normalize(towardsSpot)) > std::cos(glm::radians(5.0F));
+            const float value = lit ? 1.0F : 0.0F;
+            pixels.insert(pixels.end(), {value, value, value});
+        }
+    }
+    return pixels;
+}
+
+// Where the light in a capture falls, in NDC: the average of every pixel's place weighted by the
+// sum of its bytes, and how far, as the root of the weighted mean square distance, the light
+// spreads around it.
+struct LightSpot {
+    glm::dvec2 centre{0.0, 0.0};
+    double spread = 0.0;
+};
+
+LightSpot lightSpotOf(const real::render::FrameCapture& capture) {
+    const auto ndc = [&capture](std::size_t x, std::size_t y) {
+        const glm::dvec2 fraction =
+            (glm::dvec2{static_cast<double>(x), static_cast<double>(y)} + 0.5) /
+            glm::dvec2{capture.pixelSize};
+        // Rows run from the top of the window down, and NDC y up it.
+        return glm::dvec2{(fraction.x * 2.0) - 1.0, 1.0 - (fraction.y * 2.0)};
+    };
+    const auto width = static_cast<std::size_t>(capture.pixelSize.x);
+    const auto height = static_cast<std::size_t>(capture.pixelSize.y);
+    const auto weightAt = [&capture, width](std::size_t x, std::size_t y) {
+        const std::size_t offset = ((y * width) + x) * 4;
+        return static_cast<double>(capture.pixels.at(offset) + capture.pixels.at(offset + 1) +
+                                   capture.pixels.at(offset + 2));
+    };
+    double total = 0.0;
+    glm::dvec2 weighted{0.0, 0.0};
+    for (std::size_t y = 0; y < height; ++y) {
+        for (std::size_t x = 0; x < width; ++x) {
+            total += weightAt(x, y);
+            weighted += weightAt(x, y) * ndc(x, y);
+        }
+    }
+    REQUIRE(total > 0.0);
+    LightSpot spot{.centre = weighted / total};
+    double squared = 0.0;
+    for (std::size_t y = 0; y < height; ++y) {
+        for (std::size_t x = 0; x < width; ++x) {
+            const glm::dvec2 offset = ndc(x, y) - spot.centre;
+            squared += weightAt(x, y) * glm::dot(offset, offset);
+        }
+    }
+    spot.spread = std::sqrt(squared / total);
+    return spot;
+}
+
+// What a white metal mirror of the given roughness, filling the view of a camera at the origin
+// looking along -Z one metre in front of it and facing it, shows of an environment that is bright
+// only within 5 degrees of a direction, turned by the yaw, with no other light.
+real::render::FrameCapture mirrorOfSpot(real::render::Renderer& renderer, glm::vec3 towardsSpot,
+                                        float yaw, float roughness) {
+    const glm::ivec2 size{512, 256};
+    const std::vector<float> pixels = spotPanorama(size, towardsSpot);
+    // Bright enough that, with the camera's exposure, the spot comes to about 0.9 in a mirror.
+    auto made = renderer.createEnvironment(
+        {.size = size, .pixels = pixels, .illuminance = 10.0F, .luminanceCeiling = 1.0e9F});
+    REQUIRE(made.has_value());
+    const real::render::Mesh square = smallSquare(renderer);
+    const std::array drawables{real::render::Drawable{
+        .mesh = &square,
+        .material = {.baseColor = {1.0F, 1.0F, 1.0F, 1.0F},
+                     .metallic = 1.0F,
+                     .roughness = roughness},
+        .transform = glm::scale(translation({0.0F, 0.0F, -1.0F}), glm::vec3{50.0F, 50.0F, 1.0F})}};
+    real::render::Camera camera = rightAngleCamera();
+    camera.ev100 = 11.0F;
+    auto capture = renderer.captureFrame({.camera = camera,
+                                          .drawables = drawables,
+                                          .light = {.illuminance = 0.0F},
+                                          .environment = &*made,
+                                          .environmentYaw = yaw,
+                                          .showEnvironment = false,
+                                          .shadows = {.enabled = false},
+                                          .toneMapper = real::render::ToneMapper::None});
+    REQUIRE(capture.has_value());
+    return std::move(*capture);
+}
+
+} // namespace
+
+TEST_CASE("A rough white dielectric under a uniform environment of L nits shows L times the "
+          "exposure, whatever the ambient light",
+          "[render][gpu][environment][lighting]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "environment light test", .hidden = true});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+    const real::render::Environment made = uniformEnvironment(*renderer);
+
+    const glm::vec3 centre{0.0F, 0.0F, -1.0F};
+    const real::render::Material white = matte({1.0F, 1.0F, 1.0F, 1.0F});
+    const real::render::Mesh square = smallSquare(*renderer);
+    const std::array drawables{real::render::Drawable{
+        .mesh = &square, .material = white, .transform = translation(centre)}};
+    const real::render::Camera camera = environmentLitCamera();
+    // The default ambient light, thousands of nits, would show far brighter if it were added. The
+    // environment lights the square even when it is not shown behind it.
+    const auto capture = renderer->captureFrame({.camera = camera,
+                                                 .drawables = drawables,
+                                                 .light = {.illuminance = 0.0F},
+                                                 .environment = &made,
+                                                 .showEnvironment = false,
+                                                 .shadows = {.enabled = false},
+                                                 .toneMapper = real::render::ToneMapper::None});
+    REQUIRE(capture.has_value());
+
+    // Its diffuse is L itself; on top of it comes the little a rough dielectric reflects as
+    // specular, as it does under an ambient light of L from the sky and the ground alike.
+    const glm::vec3 luminance = scaledUniformColor();
+    const shading::Shading reference =
+        referenceAt(white, kFacingCamera, centre, {.illuminance = 0.0F},
+                    {.sky = luminance, .ground = luminance});
+    REQUIRE(glm::all(glm::epsilonEqual(reference.ambientDiffuse, luminance, 1e-3F)));
+    const glm::vec3 expected = reference.total() * real::render::exposureMultiplier(camera);
+    CAPTURE(expected);
+    // 16-bit floats in the cubemaps and the high dynamic range target.
+    CHECK(within(pixelAt(*capture, ndcOf(centre, *capture)), bytesOf(expected), 2));
+}
+
+TEST_CASE("A smooth metal mirror shows an environment's bright spot where the reflection points, "
+          "and a rough one spreads it wider",
+          "[render][gpu][environment][lighting]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "environment light test", .hidden = true});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    // A mirror facing +Z reflects a camera's ray through (x, y, −1) towards (x, y, 1), so a spot
+    // towards (0.3, 0.2, 1) shows where the camera sees (0.3, 0.2, −1).
+    const glm::vec3 towardsSpot{0.3F, 0.2F, 1.0F};
+    const auto smooth = mirrorOfSpot(*renderer, towardsSpot, 0.0F, 0.0F);
+    const glm::dvec2 expected{ndcOf({towardsSpot.x, towardsSpot.y, -1.0F}, smooth)};
+    const LightSpot sharp = lightSpotOf(smooth);
+    CAPTURE(expected, sharp.centre, sharp.spread);
+
+    SECTION("a smooth mirror shows the spot where the reflection points") {
+        CHECK_THAT(sharp.centre.x, Catch::Matchers::WithinAbs(expected.x, 0.02));
+        CHECK_THAT(sharp.centre.y, Catch::Matchers::WithinAbs(expected.y, 0.02));
+    }
+
+    SECTION("turned by the yaw, the spot reflects where the turned direction points") {
+        // A quarter turn counterclockwise seen from above takes (−1, 0.2, 0.3) to (0.3, 0.2, 1).
+        const auto turned =
+            mirrorOfSpot(*renderer, {-1.0F, 0.2F, 0.3F}, std::numbers::pi_v<float> / 2.0F, 0.0F);
+        const LightSpot spot = lightSpotOf(turned);
+        CAPTURE(spot.centre);
+        CHECK_THAT(spot.centre.x, Catch::Matchers::WithinAbs(expected.x, 0.02));
+        CHECK_THAT(spot.centre.y, Catch::Matchers::WithinAbs(expected.y, 0.02));
+    }
+
+    SECTION("a rough mirror spreads the spot wider around about the same place") {
+        const LightSpot blurred = lightSpotOf(mirrorOfSpot(*renderer, towardsSpot, 0.0F, 0.5F));
+        CAPTURE(blurred.centre, blurred.spread);
+        CHECK(blurred.spread > 2.0 * sharp.spread);
+        CHECK(glm::distance(blurred.centre, expected) < 0.1);
+    }
 }

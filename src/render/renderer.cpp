@@ -184,6 +184,12 @@ struct FrameConstants {
     std::uint32_t shadowMapIndex = 0;
     float shadowFilterSpacing = 0.0F;
     std::uint32_t brdfLookupTableIndex = 0;
+    // 1 if the environment lights the frame instead of the hemisphere ambient light, 0 if not.
+    std::uint32_t environmentLights = 0;
+    std::uint32_t environmentSpecularIndex = 0;
+    std::uint32_t environmentIrradianceIndex = 0;
+    // The cosine and the sine of the environment's yaw.
+    glm::vec2 environmentYaw{1.0F, 0.0F};
 };
 // The cascades' ends and normal offsets each fill one float4.
 static_assert(kCascadeCount == 4);
@@ -203,7 +209,11 @@ static_assert(offsetof(FrameConstants, shadowsEnabled) == 95 * sizeof(float));
 static_assert(offsetof(FrameConstants, shadowMapIndex) == 96 * sizeof(float));
 static_assert(offsetof(FrameConstants, shadowFilterSpacing) == 97 * sizeof(float));
 static_assert(offsetof(FrameConstants, brdfLookupTableIndex) == 98 * sizeof(float));
-static_assert(sizeof(FrameConstants) == 99 * sizeof(float));
+static_assert(offsetof(FrameConstants, environmentLights) == 99 * sizeof(float));
+static_assert(offsetof(FrameConstants, environmentSpecularIndex) == 100 * sizeof(float));
+static_assert(offsetof(FrameConstants, environmentIrradianceIndex) == 101 * sizeof(float));
+static_assert(offsetof(FrameConstants, environmentYaw) == 102 * sizeof(float));
+static_assert(sizeof(FrameConstants) == 104 * sizeof(float));
 // Each frame slot's constants start at a multiple of 256 bytes, as a constant buffer view needs.
 constexpr UINT64 kFrameConstantsStride =
     (sizeof(FrameConstants) + D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT - 1) /
@@ -2422,8 +2432,20 @@ std::expected<void, Error> createFrameConstants(detail::RendererState& state) {
     return {};
 }
 
+// The frame's environment, checked to be one this renderer made; nothing if it has none.
+const detail::EnvironmentState* frameEnvironment(const detail::RendererState& state,
+                                                 const FrameDesc& frame) {
+    if (frame.environment == nullptr) {
+        return nullptr;
+    }
+    const detail::EnvironmentState& environment = detail::environmentState(*frame.environment);
+    REAL_ASSERT(environment.owner == &state,
+                "a frame's environment must be made by the renderer that draws it");
+    return &environment;
+}
+
 // What the pixel shader needs to know about the frame, the shadow map's place included if the
-// frame draws one.
+// frame draws one, and the environment's cubemaps if it has one.
 FrameConstants frameConstants(const detail::RendererState& state, const FrameDesc& frame,
                               bool drawsShadows) {
     REAL_ASSERT(glm::dot(frame.light.direction, frame.light.direction) > 0.0F,
@@ -2469,6 +2491,16 @@ FrameConstants frameConstants(const detail::RendererState& state, const FrameDes
         // Texture coordinates run from 0 to 1 across each layer.
         constants.shadowFilterSpacing =
             frame.shadows.filterRadius / static_cast<float>(state.shadowMapSize);
+    }
+    if (const detail::EnvironmentState* environment = frameEnvironment(state, frame)) {
+        REAL_ASSERT(std::isfinite(frame.environmentYaw), "the environment's yaw must be finite");
+        const auto cube = [environment](detail::EnvironmentCube which) {
+            return environment->cubes.at(static_cast<std::size_t>(which)).descriptor;
+        };
+        constants.environmentLights = 1;
+        constants.environmentSpecularIndex = cube(detail::EnvironmentCube::Specular);
+        constants.environmentIrradianceIndex = cube(detail::EnvironmentCube::Irradiance);
+        constants.environmentYaw = {std::cos(frame.environmentYaw), std::sin(frame.environmentYaw)};
     }
     return constants;
 }
@@ -2668,17 +2700,10 @@ void recordDrawables(detail::RendererState& state, const FrameDesc& frame) {
     }
 }
 
-// The environment the frame shows behind the scene, checked to be one this renderer made; nothing
-// if it shows none.
+// The environment the frame shows behind the scene, if it has one and shows it.
 const detail::EnvironmentState* shownEnvironment(const detail::RendererState& state,
                                                  const FrameDesc& frame) {
-    if (frame.environment == nullptr || !frame.showEnvironment) {
-        return nullptr;
-    }
-    const detail::EnvironmentState& environment = detail::environmentState(*frame.environment);
-    REAL_ASSERT(environment.owner == &state,
-                "a frame's environment must be made by the renderer that draws it");
-    return &environment;
+    return frame.showEnvironment ? frameEnvironment(state, frame) : nullptr;
 }
 
 // Maps a point in the camera's clip space to the direction the environment is sampled in for it:

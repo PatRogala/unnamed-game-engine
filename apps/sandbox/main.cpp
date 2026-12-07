@@ -793,12 +793,47 @@ constexpr std::array kEnvironmentChoices{
     EnvironmentChoice{.name = "Studio", .file = "studio_small_09_2k.hdr"},
 };
 
-// One environment per choice, made at start-up with the renderer's default illuminance and
-// luminance ceiling; empty where the panorama could not be loaded or the environment made.
-using Environments =
-    std::array<std::optional<real::render::Environment>, kEnvironmentChoices.size()>;
+// How bright an environment is made, as EnvironmentDesc takes it: the illuminance in lux it gives
+// a surface facing up, and the luminance ceiling its panorama's sun is clamped to.
+struct EnvironmentBrightness {
+    float illuminance = real::render::EnvironmentDesc{}.illuminance;
+    float luminanceCeiling = real::render::EnvironmentDesc{}.luminanceCeiling;
 
-// Makes the environments, logging why any could not be made. The renderer must outlive them.
+    bool operator==(const EnvironmentBrightness&) const = default;
+};
+
+// An environment, the panorama it was made from and how bright it was made, so that it can be made
+// again at another brightness without reading the file again. A 2K panorama keeps 24 MiB of floats.
+struct LoadedEnvironment {
+    real::asset::HdrImage panorama;
+    real::render::Environment environment;
+    EnvironmentBrightness brightness;
+};
+
+// One environment per choice, made at start-up at the default brightness; empty where the panorama
+// could not be loaded or the environment made.
+using Environments = std::array<std::optional<LoadedEnvironment>, kEnvironmentChoices.size()>;
+
+// Makes an environment of the panorama as bright as asked, logging why it could not be made.
+std::optional<real::render::Environment> makeEnvironment(real::render::Renderer& renderer,
+                                                         const real::asset::HdrImage& panorama,
+                                                         EnvironmentBrightness brightness,
+                                                         std::string_view name) {
+    auto environment =
+        renderer.createEnvironment({.size = panorama.size,
+                                    .pixels = panorama.pixels,
+                                    .illuminance = brightness.illuminance,
+                                    .luminanceCeiling = brightness.luminanceCeiling});
+    if (!environment) {
+        REAL_LOG_ERROR(Application, "could not make an environment of '{}': {}", name,
+                       real::render::toString(environment.error()));
+        return std::nullopt;
+    }
+    return std::move(*environment);
+}
+
+// Makes the environments at the default brightness, logging why any could not be made. The
+// renderer must outlive them.
 Environments createEnvironments(real::render::Renderer& renderer) {
     Environments environments;
     const auto directory = real::platform::executableDirectory();
@@ -809,20 +844,20 @@ Environments createEnvironments(real::render::Renderer& renderer) {
     }
     for (auto&& [made, choice] : std::views::zip(environments, kEnvironmentChoices)) {
         const std::filesystem::path path = *directory / "assets" / choice.file;
-        const auto panorama = real::asset::loadHdrImage(path);
+        auto panorama = real::asset::loadHdrImage(path);
         if (!panorama) {
             REAL_LOG_ERROR(Application, "could not load the panorama '{}': {}", path.string(),
                            real::asset::toString(panorama.error()));
             continue;
         }
-        auto environment =
-            renderer.createEnvironment({.size = panorama->size, .pixels = panorama->pixels});
+        const EnvironmentBrightness brightness;
+        auto environment = makeEnvironment(renderer, *panorama, brightness, path.string());
         if (!environment) {
-            REAL_LOG_ERROR(Application, "could not make an environment of '{}': {}", path.string(),
-                           real::render::toString(environment.error()));
             continue;
         }
-        made = std::move(*environment);
+        made.emplace(LoadedEnvironment{.panorama = std::move(*panorama),
+                                       .environment = std::move(*environment),
+                                       .brightness = brightness});
     }
     return environments;
 }
@@ -834,29 +869,64 @@ struct EnvironmentSettings {
     // In radians; positive turns the environment counterclockwise seen from above.
     float yaw = 0.0F;
     bool shown = true;
+    // How bright the chosen environment is to be made.
+    EnvironmentBrightness brightness;
+    // What the brightness sliders show. It becomes the brightness once a slider is let go, rather
+    // than on every step of a drag, since making an environment takes a while.
+    EnvironmentBrightness editedBrightness;
 };
 
 // The first environment that could be made, shown as the background.
 EnvironmentSettings defaultEnvironmentSettings(const Environments& environments) {
     const auto made = std::ranges::find_if(
         environments, [](const auto& environment) { return environment.has_value(); });
-    return {.choice = made != environments.end()
-                          ? std::optional{static_cast<std::size_t>(made - environments.begin())}
-                          : std::nullopt};
+    EnvironmentSettings settings;
+    if (made != environments.end()) {
+        settings.choice = static_cast<std::size_t>(made - environments.begin());
+    }
+    return settings;
 }
 
 // The environment the settings pick, if it could be made.
 const real::render::Environment* chosenEnvironment(const Environments& environments,
                                                    const EnvironmentSettings& settings) {
-    if (!settings.choice || !environments.at(*settings.choice)) {
+    if (!settings.choice) {
         return nullptr;
     }
-    return &*environments.at(*settings.choice);
+    const std::optional<LoadedEnvironment>& loaded = environments.at(*settings.choice);
+    return loaded ? &loaded->environment : nullptr;
 }
 
-// The Lighting panel's environment controls: which environment, if any, its yaw in degrees, and
-// whether it is shown behind the scene. A choice whose environment could not be made is greyed
-// out.
+// Makes the chosen environment again if it was made at another brightness than the settings ask
+// for. The old one is destroyed right away; the renderer frees its GPU memory once no frame in
+// flight still uses it. If the new one cannot be made, the old one stays, and the settings go back
+// to its brightness.
+void matchBrightness(real::render::Renderer& renderer, Environments& environments,
+                     EnvironmentSettings& settings) {
+    if (!settings.choice) {
+        return;
+    }
+    std::optional<LoadedEnvironment>& chosen = environments.at(*settings.choice);
+    if (!chosen || chosen->brightness == settings.brightness) {
+        return;
+    }
+    LoadedEnvironment& loaded = *chosen;
+    const char* const name = kEnvironmentChoices.at(*settings.choice).name;
+    auto remade = makeEnvironment(renderer, loaded.panorama, settings.brightness, name);
+    if (!remade) {
+        settings.brightness = loaded.brightness;
+        settings.editedBrightness = loaded.brightness;
+        return;
+    }
+    loaded.environment = std::move(*remade);
+    loaded.brightness = settings.brightness;
+    REAL_LOG_INFO(Application, "environment {} made again at {:.0f} lux, clamped at {}", name,
+                  settings.brightness.illuminance, settings.brightness.luminanceCeiling);
+}
+
+// The Lighting panel's environment controls: which environment, if any, its yaw in degrees,
+// whether it is shown behind the scene, and how bright it is made. A choice whose environment
+// could not be made is greyed out.
 void showEnvironmentControls(EnvironmentSettings& settings, const Environments& environments) {
     const char* const current =
         settings.choice ? kEnvironmentChoices.at(*settings.choice).name : "None";
@@ -891,6 +961,33 @@ void showEnvironmentControls(EnvironmentSettings& settings, const Environments& 
         ImGui::EndTooltip();
     }
     ImGui::Checkbox("Show as background", &settings.shown);
+
+    // Logarithmic, as the panel's other light strengths are. Neither may reach 0.
+    constexpr ImGuiSliderFlags kLogarithmic =
+        ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp;
+    const auto applyWhenLetGo = [](float edited, float& applied) {
+        if (ImGui::IsItemDeactivatedAfterEdit() && std::isfinite(edited)) {
+            applied = edited;
+        }
+    };
+    ImGui::SliderFloat("Env. illuminance", &settings.editedBrightness.illuminance, 100.0F,
+                       150'000.0F, "%.0f lux", kLogarithmic);
+    applyWhenLetGo(settings.editedBrightness.illuminance, settings.brightness.illuminance);
+    if (ImGui::BeginItemTooltip()) {
+        ImGui::TextUnformatted("What the environment gives a surface facing up, once its sun is\n"
+                               "clamped away. A clear sky gives about 16 000 lux.");
+        ImGui::EndTooltip();
+    }
+    ImGui::SliderFloat("Clamp ceiling", &settings.editedBrightness.luminanceCeiling, 0.1F,
+                       1'000'000.0F, "%.2f", kLogarithmic);
+    applyWhenLetGo(settings.editedBrightness.luminanceCeiling,
+                   settings.brightness.luminanceCeiling);
+    if (ImGui::BeginItemTooltip()) {
+        ImGui::TextUnformatted(
+            "The luminance, in the panorama's own units, above which its pixels\n"
+            "are dimmed, to keep its sun from lighting the scene a second time");
+        ImGui::EndTooltip();
+    }
 }
 
 // The Lighting panel: the light's elevation and azimuth in degrees, its colour and illuminance in
@@ -900,7 +997,8 @@ void showEnvironmentControls(EnvironmentSettings& settings, const Environments& 
 // docs/adr/0028-directional-light-shadows.md). Each preset button sets all of them and
 // editorCamera's exposure. Below them, the environment's controls
 // (docs/adr/0029-image-based-lighting-from-an-hdr-environment.md), which the presets leave alone.
-// Call it between the tool UI's beginFrame() and endFrame().
+// While an environment is chosen it lights the scene instead of the ambient light, whose controls
+// are then greyed out. Call it between the tool UI's beginFrame() and endFrame().
 void showLightingPanel(Lighting& lighting, real::editor::EditorCamera& editorCamera,
                        EnvironmentSettings& environment, const Environments& environments) {
     const ImGuiViewport& viewport = *ImGui::GetMainViewport();
@@ -968,8 +1066,14 @@ void showLightingPanel(Lighting& lighting, real::editor::EditorCamera& editorCam
             light.strength = strength;
         }
     };
+    const bool environmentLights = chosenEnvironment(environments, environment) != nullptr;
+    ImGui::BeginDisabled(environmentLights);
     editTintedStrength("Sky colour", "Sky luminance", lighting.sky);
     editTintedStrength("Ground colour", "Ground luminance", lighting.ground);
+    if (environmentLights) {
+        ImGui::TextUnformatted("The environment lights the scene instead");
+    }
+    ImGui::EndDisabled();
 
     for (const LightingPreset& preset : kLightingPresets) {
         if (&preset != kLightingPresets.data()) {
@@ -1298,7 +1402,7 @@ bool run(const Options& options) {
 
     // Failing to make one leaves it out of the Lighting panel. Like the scene, created after the
     // renderer, so that they are destroyed before it.
-    const Environments environments = createEnvironments(*renderer);
+    Environments environments = createEnvironments(*renderer);
     EnvironmentSettings environmentSettings = defaultEnvironmentSettings(environments);
 
     const auto [startingView, startingPivotDistance] =
@@ -1353,6 +1457,7 @@ bool run(const Options& options) {
         showCameraPanel(editorCamera, startingView, startingPivotDistance);
         showRenderingPanel(vsync, toneMapper, normalMapping, shadows);
         showLightingPanel(lighting, editorCamera, environmentSettings, environments);
+        matchBrightness(*renderer, environments, environmentSettings);
         showMaterialPanel(cubeSurface);
         showStatsOverlay(stats.latest(), vsync);
 
