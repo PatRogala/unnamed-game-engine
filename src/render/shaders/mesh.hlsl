@@ -2,7 +2,7 @@
 // (docs/adr/0014-camera-and-transforms-on-the-gpu.md), in its material's base colour times its
 // base colour texture (docs/adr/0022-meshes-materials-and-textures-on-the-gpu.md), shaded with
 // glTF's metallic-roughness BRDF, lit by the frame's directional light and ambient light in
-// physical units and exposed by the camera
+// physical units, plus the light the material gives off itself, and exposed by the camera
 // (docs/adr/0026-physically-based-shading-in-physical-light-units.md). There is no input layout:
 // the vertex shader reads its vertex from the mesh's structured buffer, which it finds in the
 // descriptor heap at the index the renderer passes as a root constant, and the pixel shader finds
@@ -37,6 +37,15 @@ struct DrawConstants {
     // Where the material's metallic-roughness texture's view is, or the white one's: roughness in
     // green, metallic in blue, linear.
     uint metallicRoughnessTextureIndex;
+    // Where the material's emissive texture's view is, or the white one's: sRGB colour.
+    uint emissiveTextureIndex;
+    // Where the material's occlusion texture's view is, or the white one's: occlusion in red,
+    // linear.
+    uint occlusionTextureIndex;
+    // How far the occlusion texture darkens the ambient light, from 0 to 1.
+    float occlusionStrength;
+    // The material's emissive luminance, in nits, linear. It starts a 16-byte row of its own.
+    float3 emissive;
 };
 
 // The root constants, set once per frame. Must match FrameConstants in renderer.cpp byte for byte.
@@ -166,13 +175,17 @@ float3 hemisphereLuminance(float3 direction) {
 // illuminance of π × L, which the Lambert BRDF's 1/π cancels, so the ambient diffuse term is
 // diffuseColor × L. Its specular term looks the hemisphere up in the direction of the mirror
 // reflection and scales it by the environment BRDF, which is rough but costs no lookup table.
+// Occlusion darkens both ambient terms, as glTF asks, but not the directional light: it stands for
+// how much of the sky and the ground a point sees, and a directional light comes from one way only,
+// where shadows rather than occlusion would hide it. The light the material gives off is added
+// last; it is a luminance in nits already, so it needs no BRDF.
 //
 // The result is exposed before it is written (pre-exposure), so the high dynamic range target
 // holds small values that fit its 16-bit floats; the tone map pass then turns them into the back
 // buffer's colours. Every surface is drawn opaque, so alpha is written as 1: the target is
 // cleared to an alpha of 0, and the tone map pass shows the clear colour where nothing was drawn.
-// The base colour texture's sRGB view decodes its texels to linear before they are filtered; the
-// metallic-roughness texture's view leaves them as they are.
+// The base colour and emissive textures' sRGB views decode their texels to linear before they are
+// filtered; the metallic-roughness and occlusion textures' views leave them as they are.
 float4 pixelMain(Interpolated input) : SV_Target {
     const Texture2D<float4> baseColorTexture = ResourceDescriptorHeap[draw.baseColorTextureIndex];
     const float4 baseColor = draw.baseColor * baseColorTexture.Sample(textureSampler, input.uv);
@@ -206,7 +219,15 @@ float4 pixelMain(Interpolated input) : SV_Target {
     }
 
     const float3 reflected = reflect(-towardsView, normal);
-    const float3 ambient = diffuseColor * hemisphereLuminance(normal) +
-                           hemisphereLuminance(reflected) * environmentBrdf(f0, roughness, nDotV);
-    return float4((direct + ambient) * frame.exposure, 1.0);
+    const Texture2D<float4> occlusionTexture = ResourceDescriptorHeap[draw.occlusionTextureIndex];
+    const float occlusion =
+        lerp(1.0, occlusionTexture.Sample(textureSampler, input.uv).r, draw.occlusionStrength);
+    const float3 ambient = (diffuseColor * hemisphereLuminance(normal) +
+                            hemisphereLuminance(reflected) * environmentBrdf(f0, roughness, nDotV)) *
+                           occlusion;
+
+    const Texture2D<float4> emissiveTexture = ResourceDescriptorHeap[draw.emissiveTextureIndex];
+    const float3 emitted = draw.emissive * emissiveTexture.Sample(textureSampler, input.uv).rgb;
+
+    return float4((direct + ambient + emitted) * frame.exposure, 1.0);
 }

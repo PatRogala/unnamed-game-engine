@@ -42,6 +42,10 @@ namespace {
 
 constexpr std::size_t kMaxIndex = std::numeric_limits<std::uint32_t>::max();
 
+// The glTF extensions loadModel() reads; noteIgnoredModelFeatures() lists the others a file uses.
+constexpr fastgltf::Extensions kSupportedExtensions =
+    fastgltf::Extensions::KHR_materials_emissive_strength;
+
 // Everything loadModel() leaves out of a model, each named once, so that one warning lists it all.
 class Omissions {
   public:
@@ -334,13 +338,6 @@ void noteIgnoredMaterialProperties(const fastgltf::Material& material, Omissions
     if (material.normalTexture.has_value()) {
         omissions.add("normal textures");
     }
-    if (material.occlusionTexture.has_value()) {
-        omissions.add("occlusion textures");
-    }
-    if (material.emissiveTexture.has_value() ||
-        material.emissiveFactor != fastgltf::math::nvec3(0)) {
-        omissions.add("emission");
-    }
     if (material.alphaMode != fastgltf::AlphaMode::Opaque) {
         omissions.add("alpha modes other than opaque");
     }
@@ -405,12 +402,20 @@ std::expected<void, Error> convertMaterials(const fastgltf::Asset& asset,
         noteIgnoredMaterialProperties(gltfMaterial, omissions);
         const fastgltf::PBRData& pbr = gltfMaterial.pbrData;
         const fastgltf::math::nvec4& factor = pbr.baseColorFactor;
+        // glTF's emissive factor is a unitless colour: kEmissiveLuminance turns it into nits, and
+        // KHR_materials_emissive_strength, 1 when the file does not use it, scales it beyond 1.
+        const fastgltf::math::nvec3& emissive = gltfMaterial.emissiveFactor;
         Material& material = model.materials.emplace_back(
             Material{.baseColor = {factor.x(), factor.y(), factor.z(), factor.w()},
                      .baseColorImage = {},
                      .metallic = pbr.metallicFactor,
                      .roughness = pbr.roughnessFactor,
-                     .metallicRoughnessImage = {}});
+                     .metallicRoughnessImage = {},
+                     .emissive = glm::vec3{emissive.x(), emissive.y(), emissive.z()} *
+                                 kEmissiveLuminance * gltfMaterial.emissiveStrength,
+                     .emissiveImage = {},
+                     .occlusionImage = {},
+                     .occlusionStrength = 1.0F});
 
         if (pbr.baseColorTexture.has_value()) {
             auto image =
@@ -427,6 +432,26 @@ std::expected<void, Error> convertMaterials(const fastgltf::Asset& asset,
                 return std::unexpected(image.error());
             }
             material.metallicRoughnessImage = *image;
+        }
+
+        if (gltfMaterial.emissiveTexture.has_value()) {
+            auto image = decoder.textureImage(*gltfMaterial.emissiveTexture, ColorEncoding::Srgb,
+                                              model, omissions);
+            if (!image) {
+                return std::unexpected(image.error());
+            }
+            material.emissiveImage = *image;
+        }
+        if (gltfMaterial.occlusionTexture.has_value()) {
+            auto image = decoder.textureImage(*gltfMaterial.occlusionTexture, ColorEncoding::Linear,
+                                              model, omissions);
+            if (!image) {
+                return std::unexpected(image.error());
+            }
+            material.occlusionImage = *image;
+            // glTF allows only 0 to 1; a file outside it is held to that range.
+            material.occlusionStrength =
+                std::clamp(gltfMaterial.occlusionTexture->strength, 0.0F, 1.0F);
         }
     }
     return {};
@@ -502,10 +527,13 @@ void noteIgnoredModelFeatures(const fastgltf::Asset& asset, Omissions& omissions
     if (!asset.animations.empty()) {
         omissions.add("animations");
     }
-    // The parser enables no extensions, so whatever an extension adds, such as lights from
-    // KHR_lights_punctual, is not even read. A file that requires one fails to parse instead.
+    // The parser enables only kSupportedExtensions, so whatever another extension adds, such as
+    // lights from KHR_lights_punctual, is not even read. A file that requires one fails to parse
+    // instead.
     for (const std::string& extension : asset.extensionsUsed) {
-        omissions.add("extension " + extension);
+        if (extension != fastgltf::extensions::KHR_materials_emissive_strength) {
+            omissions.add("extension " + extension);
+        }
     }
 }
 
@@ -524,7 +552,7 @@ std::expected<fastgltf::Asset, Error> parse(const std::filesystem::path& path,
     if (directory.empty()) {
         directory = ".";
     }
-    fastgltf::Parser parser;
+    fastgltf::Parser parser{kSupportedExtensions};
     auto asset = parser.loadGltf(data.get(), directory, fastgltf::Options::LoadExternalBuffers);
     if (asset.error() == fastgltf::Error::None) {
         // Checks what parsing does not, such as indices of one part into another being in range.

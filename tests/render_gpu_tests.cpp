@@ -3,7 +3,9 @@
 #include "real/render/renderer.hpp"
 #include "real/tool_ui/context.hpp"
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <glm/common.hpp>
 #include <glm/ext/matrix_transform.hpp>
 #include <glm/ext/quaternion_float.hpp>
@@ -1281,5 +1283,138 @@ TEST_CASE("A metallic-roughness texture multiplies roughness by its green and me
 
     CHECK(closeTo(
         pixel, bytesOf(referenceAt(expected, kFacingCamera, kSquareCentre, kHeadOnLight, kNoAmbient)
+                           .total())));
+}
+
+namespace {
+
+// What the reference gives the small square at kSquareCentre, facing the camera, with the
+// material's factors, the given part of the ambient light reaching it, and the given emissive
+// luminance after its texture.
+shading::Shading referenceWith(const real::render::Material& material, float occlusion,
+                               glm::vec3 emissive, const real::render::DirectionalLight& light,
+                               const real::render::AmbientLight& ambient) {
+    return shading::shade({.baseColor = glm::vec3{material.baseColor},
+                           .metallic = material.metallic,
+                           .roughness = material.roughness,
+                           .normal = kFacingCamera,
+                           .towardsView = glm::normalize(-kSquareCentre),
+                           .occlusion = occlusion,
+                           .emissive = emissive},
+                          light, ambient);
+}
+
+const real::render::DirectionalLight kLightOff{.direction = {0.0F, 0.0F, -1.0F},
+                                               .illuminance = 0.0F};
+
+} // namespace
+
+TEST_CASE("An emissive surface with the lights off shows its luminance times the exposure",
+          "[render][gpu][lighting][emissive]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "emissive test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    // One EV100 step above the unit exposure lets half of the light through, so that the result
+    // shows that the emission is exposed like any other light.
+    real::render::Camera camera = rightAngleCamera();
+    camera.ev100 += 1.0F;
+    const glm::vec3 emissive{1.2F, 0.8F, 0.4F};
+    real::render::Material material = matte(kLitBaseColor);
+    material.emissive = emissive;
+
+    const glm::ivec4 pixel = litSquareCentre(*renderer, material, translation(kSquareCentre),
+                                             kLightOff, kNoAmbient, camera);
+
+    REQUIRE(real::render::exposureMultiplier(camera) == Catch::Approx(0.5F));
+    CHECK(closeTo(pixel, bytesOf(emissive * real::render::exposureMultiplier(camera))));
+}
+
+TEST_CASE("An emissive texture multiplies the emissive luminance by its decoded colour",
+          "[render][gpu][lighting][emissive][texture]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "emissive test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    constexpr Texel kOrange{255, 128, 64, 255};
+    const real::render::Texture texture = plainTexture(*renderer, kOrange);
+    const glm::vec3 emissive{0.9F, 0.9F, 0.9F};
+    real::render::Material material = matte(kLitBaseColor);
+    material.emissive = emissive;
+    material.emissiveTexture = &texture;
+
+    const glm::ivec4 pixel =
+        litSquareCentre(*renderer, material, translation(kSquareCentre), kLightOff, kNoAmbient);
+
+    // Read as linear numbers, green and blue would be about 0.5 and 0.25 rather than 0.22 and 0.05.
+    CHECK(closeTo(pixel, bytesOf(emissive * glm::vec3{decoded(kOrange)})));
+}
+
+TEST_CASE("An occlusion of 0 removes the ambient light but leaves the directional light",
+          "[render][gpu][lighting][occlusion]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "occlusion test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    // Occlusion is read from red alone; the other channels are set to what would show if they
+    // were read.
+    constexpr Texel kFullyOccluded{0, 255, 255, 255};
+    const real::render::Texture texture =
+        plainTexture(*renderer, kFullyOccluded, real::render::ColorEncoding::Linear);
+    real::render::Material material = matte(kLitBaseColor);
+    material.occlusionTexture = &texture;
+    const real::render::DirectionalLight light{
+        .direction = {0.0F, 0.0F, -1.0F}, .color = kLitLightColor, .illuminance = kLitIlluminance};
+
+    const shading::Shading occluded =
+        referenceWith(material, 0.0F, glm::vec3{0.0F}, light, kLitAmbientLight);
+    const shading::Shading open =
+        referenceWith(material, 1.0F, glm::vec3{0.0F}, light, kLitAmbientLight);
+    REQUIRE(occluded.ambientDiffuse + occluded.ambientSpecular == glm::vec3{0.0F});
+    REQUIRE(glm::all(glm::greaterThan(occluded.directDiffuse, glm::vec3{0.1F})));
+
+    const glm::ivec4 pixel =
+        litSquareCentre(*renderer, material, translation(kSquareCentre), light, kLitAmbientLight);
+
+    CHECK(closeTo(pixel, bytesOf(occluded.total())));
+    CHECK_FALSE(within(pixel, bytesOf(open.total()), 3));
+}
+
+TEST_CASE("Occlusion strength blends between no occlusion and the occlusion texture's",
+          "[render][gpu][lighting][occlusion]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "occlusion test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    constexpr Texel kFullyOccluded{0, 0, 0, 255};
+    const real::render::Texture texture =
+        plainTexture(*renderer, kFullyOccluded, real::render::ColorEncoding::Linear);
+    const float strength = GENERATE(0.0F, 0.25F, 1.0F);
+    real::render::Material material = matte(kLitBaseColor);
+    material.occlusionTexture = &texture;
+    material.occlusionStrength = strength;
+    // Only ambient light, bright enough that a quarter of it is several steps.
+    const real::render::AmbientLight ambient{.sky = {0.6F, 0.5F, 0.4F},
+                                             .ground = {0.6F, 0.5F, 0.4F}};
+
+    const glm::ivec4 pixel =
+        litSquareCentre(*renderer, material, translation(kSquareCentre), kLightOff, ambient);
+
+    // mix(1, 0, strength) of the ambient light reaches the surface.
+    CAPTURE(strength);
+    CHECK(closeTo(
+        pixel, bytesOf(referenceWith(material, 1.0F - strength, glm::vec3{0.0F}, kLightOff, ambient)
                            .total())));
 }

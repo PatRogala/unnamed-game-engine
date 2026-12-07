@@ -55,7 +55,26 @@ struct Material {
     // blue channel multiplies metallic, sampled with the vertices' uv. Its encoding is
     // ColorEncoding::Linear.
     std::optional<std::size_t> metallicRoughnessImage;
+    // The light the surface gives off itself: a luminance in nits (cd/m²), linear, not
+    // sRGB-encoded. glTF's emissive factor has no unit, so loadModel() multiplies it by
+    // kEmissiveLuminance and by the file's KHR_materials_emissive_strength, if it has one.
+    glm::vec3 emissive{0.0F, 0.0F, 0.0F};
+    // Index into Model::images of the image whose colour multiplies the emissive luminance,
+    // sampled with the vertices' uv. Its encoding is ColorEncoding::Srgb.
+    std::optional<std::size_t> emissiveImage;
+    // Index into Model::images of the image whose red channel says how much of the ambient light
+    // reaches each point, sampled with the vertices' uv. Its encoding is ColorEncoding::Linear.
+    std::optional<std::size_t> occlusionImage;
+    // How far the occlusion image darkens, from 0, not at all, to 1, fully.
+    float occlusionStrength = 1.0F;
 };
+
+// The luminance in nits that an emissive factor of 1 stands for. glTF gives the factor no unit,
+// while the engine's light is in physical units
+// (docs/adr/0026-physically-based-shading-in-physical-light-units.md); a few hundred nits is a lit
+// screen or a backlit sign, what emissive parts of a model most often are. Against a sunny day's
+// exposure it is faint, as a screen is in the sun.
+inline constexpr float kEmissiveLuminance = 300.0F;
 
 // A mesh placed relative to the model's origin.
 struct Placement {
@@ -79,9 +98,10 @@ struct Model {
 // Reads a glTF 2.0 model from a .gltf file, with its external buffers and images resolved relative
 // to the file's folder, or from a .glb file. Each glTF primitive becomes one mesh, and the nodes of
 // the default scene (or of the first, if none is the default) become placements. Missing normals
-// become flat normals, missing texture coordinates (0, 0). What the engine cannot draw yet, such
-// as points and lines, skins, cameras and material properties other than the base colour,
-// metallic and roughness, is left out, and one warning lists all of it.
+// become flat normals, missing texture coordinates (0, 0). Of glTF's extensions, only
+// KHR_materials_emissive_strength is read. What the engine cannot draw yet, such as points and
+// lines, skins, cameras, other extensions and material properties other than the base colour,
+// metallic, roughness, emission and occlusion, is left out, and one warning lists all of it.
 //
 //   SourceMissing       the file does not exist
 //   SourceUnreadable    the file exists but could not be read

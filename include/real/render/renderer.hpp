@@ -161,6 +161,23 @@ struct Material {
     // out, sampled like the base colour texture. Without one, the two are used as they are.
     // Borrowed like the base colour texture; it must have been made with ColorEncoding::Linear.
     const Texture* metallicRoughnessTexture = nullptr;
+    // Light the surface gives off itself, added after it is lit and shown even in the dark: a
+    // luminance in nits (cd/m²), linear, not sRGB-encoded, and not negative. A lit phone screen
+    // is a few hundred nits; most surfaces give off none.
+    glm::vec3 emissive{0.0F, 0.0F, 0.0F};
+    // Multiplies the emissive luminance by its colour, sampled like the base colour texture.
+    // Without one, the luminance is used as it is. Borrowed like the base colour texture; it must
+    // have been made with ColorEncoding::Srgb.
+    const Texture* emissiveTexture = nullptr;
+    // How much of the ambient light reaches each point, in its red channel, from 0, none, to 1,
+    // all: crevices and corners that the sky and the ground can hardly see are darker. It darkens
+    // only the ambient light, never the directional one. Sampled like the base colour texture;
+    // borrowed like it; it must have been made with ColorEncoding::Linear.
+    const Texture* occlusionTexture = nullptr;
+    // How far the occlusion texture darkens, from 0, not at all, to 1, fully: the ambient light
+    // is multiplied by mix(1, occlusion, occlusionStrength). A value outside 0 to 1 is a
+    // programmer error. Without a texture it changes nothing.
+    float occlusionStrength = 1.0F;
 };
 
 // A mesh drawn with a material where a transform places it, for one frame (see "drawable" in
@@ -240,10 +257,12 @@ struct FrameDesc {
     //   F = F0 + (1 − F0)(1 − V·H)^5, Schlick's Fresnel
     //   D = GGX distribution of N·H with α = roughness², Vis = height-correlated Smith visibility
     //   direct  = ((1 − F) × c / π + F × D × Vis) × light.color × light.illuminance × max(0, N·L)
-    //   ambient = c × sky(N) + sky(R) × envBRDF(F0, roughness, N·V)
-    // where sky(X) = mix(ambient.ground, ambient.sky, X.y × 0.5 + 0.5) and envBRDF is Karis's
-    // analytic fit of the specular a uniform environment reflects. The sum is multiplied by the
-    // camera's exposureMultiplier() and then tone mapped.
+    //   ambient = (c × sky(N) + sky(R) × envBRDF(F0, roughness, N·V)) × occlusion
+    //   emitted = emissive
+    // where sky(X) = mix(ambient.ground, ambient.sky, X.y × 0.5 + 0.5), envBRDF is Karis's
+    // analytic fit of the specular a uniform environment reflects, and occlusion is
+    // mix(1, occlusionTexture.r, occlusionStrength). The sum direct + ambient + emitted is
+    // multiplied by the camera's exposureMultiplier() and then tone mapped.
     DirectionalLight light{};
     AmbientLight ambient{};
     // How the exposed scene becomes the back buffer's colours. It may change on any frame.

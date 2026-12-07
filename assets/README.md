@@ -10,6 +10,15 @@ From the Khronos [glTF Sample Assets](https://github.com/KhronosGroup/glTF-Sampl
 [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/legalcode) (SPDX: `CC0-1.0`).
 Unchanged. The sandbox shows it by default.
 
+## BoomBox.glb
+
+From the Khronos [glTF Sample Assets](https://github.com/KhronosGroup/glTF-Sample-Assets)
+(`Models/BoomBox/glTF-Binary/BoomBox.glb`). © 2017 Microsoft, dedicated to the public domain under
+[CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/legalcode) (SPDX: `CC0-1.0`).
+Unchanged. A portable stereo whose dials and display glow through an emissive texture, with
+occlusion packed into its metallic-roughness texture's red channel; the asset tests check that
+both are imported, and it is the sample to check emission and occlusion on by eye.
+
 ## Box.glb
 
 From the Khronos [glTF Sample Assets](https://github.com/KhronosGroup/glTF-Sample-Assets)

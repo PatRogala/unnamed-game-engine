@@ -253,7 +253,9 @@ frame time:
 A path given on the command line, absolute or relative to the working directory, loads that
 model instead, such as `real_sandbox.exe assets\BoxTextured.glb` from the repository's root, or
 `assets\MetalRoughSpheres.glb`, whose spheres run from dielectric to metal one way and from
-smooth to rough the other. The
+smooth to rough the other, or `assets\BoomBox.glb`, whose dials glow with emission and whose
+crevices are darkened by occlusion. Emission is in nits, so against *Noon*'s exposure it is as
+faint as a screen in the sun; *Sunset*, or a lower exposure, shows it. The
 build copies `assets/` next to the executable and the default model is found there, wherever the
 sandbox is started from. A model that cannot be loaded is logged as an error, and the sandbox runs
 on without it, with the camera above and behind the cubes.
