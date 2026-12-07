@@ -65,3 +65,20 @@ by Ed Mackey, dedicated to the public domain under
 [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/legalcode) (SPDX:
 `CC0-1.0`). Unchanged. The same spheres as NormalTangentMirrorTest without tangents in the file, so
 that the importer generates them with MikkTSpace; the asset tests check that it does.
+
+## qwantani_noon_puresky_2k.hdr
+
+From [Poly Haven](https://polyhaven.com/a/qwantani_noon_puresky)
+(`HDRIs/hdr/2k/qwantani_noon_puresky_2k.hdr`). Photographed by Greg Zaal and processed by Jarod
+Guest, dedicated to the public domain under
+[CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/legalcode) (SPDX: `CC0-1.0`).
+Unchanged. An equirectangular panorama of a clear sky at noon with the sun in view, 2048 × 1024; the
+asset tests check that the sun is far brighter than 1. The sandbox's outdoor environment.
+
+## studio_small_09_2k.hdr
+
+From [Poly Haven](https://polyhaven.com/a/studio_small_09) (`HDRIs/hdr/2k/studio_small_09_2k.hdr`).
+By Sergej Majboroda, dedicated to the public domain under
+[CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/legalcode) (SPDX: `CC0-1.0`).
+Unchanged. An equirectangular panorama of a small photo studio lit by softboxes and umbrellas,
+2048 × 1024. The sandbox's indoor environment.

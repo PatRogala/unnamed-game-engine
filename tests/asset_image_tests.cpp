@@ -1,10 +1,13 @@
 #include "real/asset/error.hpp"
+#include "real/asset/hdr_image.hpp"
 #include "real/asset/image.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <glm/ext/vector_int2.hpp>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -14,12 +17,14 @@
 #include <random>
 #include <span>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
 // Test images are encoded here, so each test states its pixels exactly instead of relying on a
 // committed file. stb_image_write comes with the stb package the engine already uses.
-#define STBI_WRITE_NO_STDIO
+// STBI_WRITE_NO_STDIO is not defined, although nothing here writes files: stb_image_write keeps
+// its Radiance HDR encoder, stbi_write_hdr_to_func() included, behind that macro.
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include <stb_image_write.h>
 
@@ -281,6 +286,134 @@ TEST_CASE("loadImage reports a missing file as a missing source", "[asset][image
 
 TEST_CASE("loadImage reports a path it cannot read as an unreadable source", "[asset][image]") {
     CHECK(real::asset::loadImage(std::filesystem::temp_directory_path()).error() ==
+          real::asset::Error::SourceUnreadable);
+}
+
+namespace {
+
+using namespace std::string_view_literals;
+
+const std::filesystem::path kAssets{REAL_ASSETS_DIR};
+
+// Encodes `rgbPixels`, three floats per pixel, row by row from the top, as a Radiance HDR file.
+std::vector<std::byte> encodeHdr(glm::ivec2 size, std::span<const float> rgbPixels) {
+    std::vector<std::byte> bytes;
+    const int written =
+        stbi_write_hdr_to_func(appendTo, &bytes, size.x, size.y, 3, rgbPixels.data());
+    REQUIRE(written != 0);
+    return bytes;
+}
+
+void checkIsPanorama(const real::asset::HdrImage& image) {
+    CHECK(image.size.x == 2 * image.size.y);
+    REQUIRE(image.pixels.size() ==
+            static_cast<std::size_t>(image.size.x) * static_cast<std::size_t>(image.size.y) * 3);
+    CHECK(std::ranges::all_of(image.pixels,
+                              [](float value) { return std::isfinite(value) && value >= 0.0F; }));
+}
+
+} // namespace
+
+TEST_CASE("a Radiance HDR image decodes to its size and linear float pixels", "[asset][hdr]") {
+    // Radiance HDR stores an 8-bit mantissa per channel with an exponent shared by the pixel, so
+    // these values, each a small multiple of a power of two no smaller than 1/128 of the pixel's
+    // largest, survive exactly. Values above 1 are the point of the format.
+    constexpr std::array<float, 18> kPixels{
+        1.0F,   0.5F,    0.25F, /**/ 4.0F,  2.0F, 0.0F, /**/ 0.0F, 0.0F, 0.0F, //
+        0.125F, 0.0625F, 1.0F,  /**/ 96.0F, 3.0F, 1.5F, /**/ 0.5F, 0.5F, 0.5F,
+    };
+
+    const auto image = real::asset::decodeHdrImage(encodeHdr({3, 2}, kPixels));
+
+    REQUIRE(image.has_value());
+    CHECK(image->size == glm::ivec2(3, 2));
+    CHECK(image->pixels == std::vector<float>(kPixels.begin(), kPixels.end()));
+}
+
+TEST_CASE("a wide Radiance HDR image, stored run-length encoded, decodes row by row from the top",
+          "[asset][hdr]") {
+    // Rows 8 to 32767 pixels wide are stored run-length encoded, as real panoramas are.
+    constexpr glm::ivec2 kSize{16, 2};
+    std::vector<float> pixels;
+    for (int y = 0; y < kSize.y; ++y) {
+        for (int x = 0; x < kSize.x; ++x) {
+            const float value = y == 0 ? static_cast<float>(x) : 1000.0F;
+            pixels.insert(pixels.end(), {value, value, value});
+        }
+    }
+
+    const auto image = real::asset::decodeHdrImage(encodeHdr(kSize, pixels));
+
+    REQUIRE(image.has_value());
+    CHECK(image->size == kSize);
+    CHECK(image->pixels == pixels);
+}
+
+TEST_CASE("the sample panoramas are 2:1 with finite, non-negative pixels", "[asset][hdr]") {
+    for (const char* const name : {"qwantani_noon_puresky_2k.hdr", "studio_small_09_2k.hdr"}) {
+        CAPTURE(name);
+        const auto image = real::asset::loadHdrImage(kAssets / name);
+
+        REQUIRE(image.has_value());
+        checkIsPanorama(*image);
+    }
+}
+
+TEST_CASE("the sunny panorama's sun is far brighter than 1", "[asset][hdr]") {
+    const auto image = real::asset::loadHdrImage(kAssets / "qwantani_noon_puresky_2k.hdr");
+
+    REQUIRE(image.has_value());
+    CHECK(std::ranges::max(image->pixels) > 1000.0F);
+}
+
+TEST_CASE("bytes that are not a Radiance HDR image are an invalid image", "[asset][hdr]") {
+    constexpr std::array<std::byte, 6> kGarbage{std::byte{0x12}, std::byte{0x34}, std::byte{0x56},
+                                                std::byte{0x78}, std::byte{0x9a}, std::byte{0xbc}};
+
+    CHECK(real::asset::decodeHdrImage(kGarbage).error() == real::asset::Error::InvalidImage);
+    CHECK(real::asset::decodeHdrImage({}).error() == real::asset::Error::InvalidImage);
+}
+
+TEST_CASE("a Radiance HDR image with corrupt run-length data is an invalid image", "[asset][hdr]") {
+    // A run-length encoded row of 8 pixels whose first run has a length of 0.
+    constexpr std::string_view kFile =
+        "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 8\n\x02\x02\x00\x08\x00"sv;
+    const auto bytes = std::as_bytes(std::span(kFile));
+
+    CHECK(real::asset::decodeHdrImage(bytes).error() == real::asset::Error::InvalidImage);
+}
+
+TEST_CASE("a Radiance HDR header with a format other than RGBE is an invalid image",
+          "[asset][hdr]") {
+    constexpr std::string_view kFile =
+        "#?RADIANCE\nFORMAT=32-bit_rle_xyze\n\n-Y 1 +X 1\n\x80\x80\x80\x81";
+    const auto bytes = std::as_bytes(std::span(kFile));
+
+    CHECK(real::asset::decodeHdrImage(bytes).error() == real::asset::Error::InvalidImage);
+}
+
+TEST_CASE("a PNG is not a Radiance HDR image", "[asset][hdr]") {
+    constexpr std::array<std::uint8_t, 4> kPixel{255, 255, 255, 255};
+
+    CHECK(real::asset::decodeHdrImage(encodePng({1, 1}, 4, kPixel)).error() ==
+          real::asset::Error::InvalidImage);
+}
+
+TEST_CASE("a Radiance HDR image is not a PNG or JPEG image", "[asset][hdr]") {
+    constexpr std::array<float, 3> kPixel{2.0F, 1.0F, 0.5F};
+
+    CHECK(real::asset::decodeImage(encodeHdr({1, 1}, kPixel)).error() ==
+          real::asset::Error::InvalidImage);
+}
+
+TEST_CASE("loadHdrImage reports a missing file as a missing source", "[asset][hdr]") {
+    const TemporaryFilePath missing;
+
+    CHECK(real::asset::loadHdrImage(missing.path()).error() == real::asset::Error::SourceMissing);
+}
+
+TEST_CASE("loadHdrImage reports a path it cannot read as an unreadable source", "[asset][hdr]") {
+    CHECK(real::asset::loadHdrImage(std::filesystem::temp_directory_path()).error() ==
           real::asset::Error::SourceUnreadable);
 }
 
