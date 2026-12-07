@@ -39,13 +39,22 @@ struct Mesh {
     std::size_t material = 0;
 };
 
-// How a surface looks (see "material" in CONTEXT.md).
+// How a surface looks (see "material" in CONTEXT.md), in glTF's metallic-roughness terms, with
+// glTF's defaults.
 struct Material {
     // Linear, not sRGB-encoded.
     glm::vec4 baseColor{1.0F, 1.0F, 1.0F, 1.0F};
     // Index into Model::images of the image that multiplies the base colour, sampled with the
-    // vertices' uv.
+    // vertices' uv. Its encoding is ColorEncoding::Srgb.
     std::optional<std::size_t> baseColorImage;
+    // From 0, a dielectric, to 1, a metal.
+    float metallic = 1.0F;
+    // From 0, smooth, to 1, rough.
+    float roughness = 1.0F;
+    // Index into Model::images of the image whose green channel multiplies roughness and whose
+    // blue channel multiplies metallic, sampled with the vertices' uv. Its encoding is
+    // ColorEncoding::Linear.
+    std::optional<std::size_t> metallicRoughnessImage;
 };
 
 // A mesh placed relative to the model's origin.
@@ -58,7 +67,8 @@ struct Placement {
 
 // Everything loaded from one model file (see "model" in CONTEXT.md), as plain CPU-side data. Every
 // index one part holds into another is in range. A mesh may be placed more than once, or not at
-// all.
+// all. A file's image that materials use both as colour and as numbers is in images twice, once
+// with each encoding.
 struct Model {
     std::vector<Mesh> meshes;
     std::vector<Material> materials;
@@ -70,8 +80,8 @@ struct Model {
 // to the file's folder, or from a .glb file. Each glTF primitive becomes one mesh, and the nodes of
 // the default scene (or of the first, if none is the default) become placements. Missing normals
 // become flat normals, missing texture coordinates (0, 0). What the engine cannot draw yet, such
-// as points and lines, skins, cameras and most material properties, is left out, and one warning
-// lists all of it.
+// as points and lines, skins, cameras and material properties other than the base colour,
+// metallic and roughness, is left out, and one warning lists all of it.
 //
 //   SourceMissing       the file does not exist
 //   SourceUnreadable    the file exists but could not be read

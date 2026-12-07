@@ -30,6 +30,7 @@
 #include <utility>
 #include <vector>
 
+#include "shading_reference.hpp"
 #include <imgui.h>
 
 // These tests present to a real window on the desktop and need a GPU that meets the engine's
@@ -37,6 +38,8 @@
 // leaves out.
 
 namespace {
+
+namespace shading = real::tests::shading;
 
 // The bytes a linear colour should become in the back buffer: sRGB-encoded by the back buffer's
 // view (docs/adr/0011-presenting-to-the-window.md). GLM's encoding stands in for the GPU's.
@@ -163,14 +166,33 @@ real::render::Mesh smallSquare(real::render::Renderer& renderer) {
     return makeMesh(renderer, corners, kIndices);
 }
 
+// The material the tests that are not about lighting draw with: a dielectric as rough as can be,
+// with the given base colour and texture.
+real::render::Material matte(glm::vec4 baseColor,
+                             const real::render::Texture* baseColorTexture = nullptr) {
+    return {.baseColor = baseColor,
+            .baseColorTexture = baseColorTexture,
+            .metallic = 0.0F,
+            .roughness = 1.0F};
+}
+
 real::render::Drawable drawableOf(const real::render::Mesh& mesh, glm::vec4 baseColor,
                                   glm::mat4 transform) {
-    return {.mesh = &mesh, .material = {.baseColor = baseColor}, .transform = transform};
+    return {.mesh = &mesh, .material = matte(baseColor), .transform = transform};
+}
+
+// What a matte() surface shows in an unlitFrame(): its base colour, from the ambient light's
+// diffuse, plus the little a rough dielectric reflects as specular. No glTF material reflects
+// nothing, but at a roughness of 1 that little is the same from every direction, so a whole
+// surface still shows one colour.
+glm::vec4 unlit(glm::vec4 baseColor) {
+    const glm::vec3 specular = shading::environmentBrdf(shading::kDielectricF0, 1.0F, 1.0F);
+    return {glm::vec3{baseColor} + specular, baseColor.w};
 }
 
 // A frame seen by rightAngleCamera() in which the light adds nothing, the ambient light is 1 nit
-// from every direction and nothing is tone mapped, so that every surface shows exactly its base
-// colour, for the tests that are not about lighting.
+// from every direction and nothing is tone mapped, so that every matte() surface shows unlit()
+// of its base colour, for the tests that are not about lighting.
 real::render::FrameDesc unlitFrame(std::span<const real::render::Drawable> drawables,
                                    glm::vec4 clearColor = {0.0F, 0.0F, 0.0F, 1.0F}) {
     return {.clearColor = clearColor,
@@ -179,19 +201,6 @@ real::render::FrameDesc unlitFrame(std::span<const real::render::Drawable> drawa
             .light = {.direction = {0.0F, -1.0F, 0.0F}, .illuminance = 0.0F},
             .ambient = {.sky = {1.0F, 1.0F, 1.0F}, .ground = {1.0F, 1.0F, 1.0F}},
             .toneMapper = real::render::ToneMapper::None};
-}
-
-// The colour Lambert shading in physical units gives a surface seen with an exposure multiplier
-// of 1 (docs/adr/0026-physically-based-shading-in-physical-light-units.md): the ambient luminance
-// it sees times the base colour, plus the base colour over pi times the light's colour and
-// illuminance times the cosine of the angle between the surface's normal and the way towards the
-// light.
-glm::vec4 lambert(glm::vec4 baseColor, glm::vec3 ambientLuminance,
-                  const real::render::DirectionalLight& light, float cosine) {
-    const glm::vec3 base{baseColor};
-    const glm::vec3 direct =
-        base / std::numbers::pi_v<float> * light.color * light.illuminance * glm::max(cosine, 0.0F);
-    return {(base * ambientLuminance) + direct, baseColor.w};
 }
 
 } // namespace
@@ -315,7 +324,8 @@ TEST_CASE("A mesh covers its pixels with its base colour and leaves the rest cle
         static_cast<float>(capture->pixelSize.x) / static_cast<float>(capture->pixelSize.y);
     // Near the window's top left corner, above the triangle's top.
     const glm::vec3 outsideTriangle{-0.95F * aspect, 0.95F, -1.0F};
-    CHECK(closeTo(pixelAt(*capture, ndcOf(kTriangleCentroid, *capture)), expectedBytes(baseColor)));
+    CHECK(closeTo(pixelAt(*capture, ndcOf(kTriangleCentroid, *capture)),
+                  expectedBytes(unlit(baseColor))));
     CHECK(closeTo(pixelAt(*capture, ndcOf(outsideTriangle, *capture)), expectedBytes(clearColor)));
 }
 
@@ -359,8 +369,10 @@ TEST_CASE("A drawable appears where its transform and the camera put it", "[rend
     // that both are drawn from the right indices.
     const glm::vec3 inLowerRight = centre + glm::vec3{0.05F, -0.05F, 0.0F};
     const glm::vec3 inUpperLeft = centre + glm::vec3{-0.05F, 0.05F, 0.0F};
-    CHECK(closeTo(pixelAt(*capture, ndcOf(inLowerRight, *capture)), expectedBytes(squareColor)));
-    CHECK(closeTo(pixelAt(*capture, ndcOf(inUpperLeft, *capture)), expectedBytes(squareColor)));
+    CHECK(closeTo(pixelAt(*capture, ndcOf(inLowerRight, *capture)),
+                  expectedBytes(unlit(squareColor))));
+    CHECK(closeTo(pixelAt(*capture, ndcOf(inUpperLeft, *capture)),
+                  expectedBytes(unlit(squareColor))));
     const glm::vec3 mirroredInX{-centre.x, centre.y, centre.z};
     const glm::vec3 mirroredInY{centre.x, -centre.y, centre.z};
     CHECK(closeTo(pixelAt(*capture, ndcOf(mirroredInX, *capture)), expectedBytes(clearColor)));
@@ -389,8 +401,8 @@ TEST_CASE("Drawables sharing one mesh each draw it with their own transform and 
     const auto capture = renderer->captureFrame(unlitFrame(drawables, clearColor));
 
     REQUIRE(capture.has_value());
-    CHECK(closeTo(pixelAt(*capture, ndcOf(left, *capture)), expectedBytes(red)));
-    CHECK(closeTo(pixelAt(*capture, ndcOf(right, *capture)), expectedBytes(green)));
+    CHECK(closeTo(pixelAt(*capture, ndcOf(left, *capture)), expectedBytes(unlit(red))));
+    CHECK(closeTo(pixelAt(*capture, ndcOf(right, *capture)), expectedBytes(unlit(green))));
     CHECK(closeTo(pixelAt(*capture, ndcOf({0.0F, 0.0F, -1.0F}, *capture)),
                   expectedBytes(clearColor)));
 }
@@ -429,7 +441,8 @@ TEST_CASE("A mesh destroyed right after a frame that drew it does not disturb la
     const auto capture = renderer->captureFrame(unlitFrame(drawables));
 
     REQUIRE(capture.has_value());
-    CHECK(closeTo(pixelAt(*capture, ndcOf(kTriangleOffset, *capture)), expectedBytes(green)));
+    CHECK(
+        closeTo(pixelAt(*capture, ndcOf(kTriangleOffset, *capture)), expectedBytes(unlit(green))));
     // Inside where the triangle was, outside the square.
     CHECK(closeTo(pixelAt(*capture, ndcOf(kTriangleCentroid, *capture)),
                   expectedBytes(glm::vec4{0.0F, 0.0F, 0.0F, 1.0F})));
@@ -454,7 +467,8 @@ TEST_CASE("A mesh still draws after it and its renderer have been moved", "[rend
     const auto capture = renderer->captureFrame(unlitFrame(drawables));
 
     REQUIRE(capture.has_value());
-    CHECK(closeTo(pixelAt(*capture, ndcOf(kTriangleCentroid, *capture)), expectedBytes(baseColor)));
+    CHECK(closeTo(pixelAt(*capture, ndcOf(kTriangleCentroid, *capture)),
+                  expectedBytes(unlit(baseColor))));
 }
 
 TEST_CASE("The nearer of two overlapping drawables covers the overlap, whatever their order",
@@ -488,8 +502,9 @@ TEST_CASE("The nearer of two overlapping drawables covers the overlap, whatever 
         const auto capture = renderer->captureFrame(unlitFrame(drawables));
 
         REQUIRE(capture.has_value());
-        CHECK(closeTo(pixelAt(*capture, ndcOf(nearCentre, *capture)), expectedBytes(nearColor)));
-        CHECK(closeTo(pixelAt(*capture, ndcOf(farOnly, *capture)), expectedBytes(farColor)));
+        CHECK(closeTo(pixelAt(*capture, ndcOf(nearCentre, *capture)),
+                      expectedBytes(unlit(nearColor))));
+        CHECK(closeTo(pixelAt(*capture, ndcOf(farOnly, *capture)), expectedBytes(unlit(farColor))));
     }
 }
 
@@ -561,9 +576,11 @@ TEST_CASE("The tool UI is drawn over the scene with its sRGB colours as they are
 namespace {
 
 // The lighting tests draw one small square, which faces +Z in its local space, in front of
-// rightAngleCamera() and read the pixel at its centre, with nothing tone mapped. Their colours and
-// light strengths keep every result below 1, where the back buffer would clip it. Their ambient
-// light has the same sky and ground, so it does not depend on the way the square faces.
+// rightAngleCamera() and read the pixel at its centre, with nothing tone mapped, and check it
+// against what the CPU reference of the shader computes (tests/shading_reference.hpp). Their
+// colours and light strengths keep every result below 1, where the back buffer would clip it.
+// Their ambient light has the same sky and ground, so it does not depend on the way the square
+// faces.
 const glm::vec4 kLitBaseColor{0.5F, 0.4F, 0.3F, 1.0F};
 const glm::vec3 kLitAmbient{0.2F, 0.15F, 0.1F};
 const glm::vec3 kLitLightColor{0.6F, 0.7F, 0.8F};
@@ -571,22 +588,44 @@ const glm::vec3 kLitLightColor{0.6F, 0.7F, 0.8F};
 // colour from it.
 constexpr float kLitIlluminance = 1.5F;
 
-// The pixel at the centre of the small square, placed by transform, lit by light and seen through
-// camera.
-glm::ivec4 litSquareCentre(real::render::Renderer& renderer, glm::mat4 transform,
-                           const real::render::DirectionalLight& light,
+const real::render::AmbientLight kLitAmbientLight{.sky = kLitAmbient, .ground = kLitAmbient};
+
+// The pixel at the centre of the small square, drawn with material, placed by transform, lit by
+// light and ambient, and seen through camera.
+glm::ivec4 litSquareCentre(real::render::Renderer& renderer, const real::render::Material& material,
+                           glm::mat4 transform, const real::render::DirectionalLight& light,
+                           const real::render::AmbientLight& ambient = kLitAmbientLight,
                            const real::render::Camera& camera = rightAngleCamera()) {
     const real::render::Mesh square = smallSquare(renderer);
-    const std::array drawables{drawableOf(square, kLitBaseColor, transform)};
-    const auto capture =
-        renderer.captureFrame({.camera = camera,
-                               .drawables = drawables,
-                               .light = light,
-                               .ambient = {.sky = kLitAmbient, .ground = kLitAmbient},
-                               .toneMapper = real::render::ToneMapper::None});
+    const std::array drawables{
+        real::render::Drawable{.mesh = &square, .material = material, .transform = transform}};
+    const auto capture = renderer.captureFrame({.camera = camera,
+                                                .drawables = drawables,
+                                                .light = light,
+                                                .ambient = ambient,
+                                                .toneMapper = real::render::ToneMapper::None});
     REQUIRE(capture.has_value());
     return pixelAt(*capture, ndcOf(glm::vec3{transform[3]}, *capture));
 }
+
+// What the reference gives a surface with the material's factors, facing normal, at centre, seen
+// from rightAngleCamera() at the origin, with an exposure multiplier of 1.
+shading::Shading referenceAt(const real::render::Material& material, glm::vec3 normal,
+                             glm::vec3 centre, const real::render::DirectionalLight& light,
+                             const real::render::AmbientLight& ambient = kLitAmbientLight) {
+    return shading::shade({.baseColor = glm::vec3{material.baseColor},
+                           .metallic = material.metallic,
+                           .roughness = material.roughness,
+                           .normal = normal,
+                           .towardsView = glm::normalize(-centre)},
+                          light, ambient);
+}
+
+glm::ivec4 bytesOf(glm::vec3 linear) {
+    return expectedBytes(glm::vec4{linear, 1.0F});
+}
+
+const glm::vec3 kFacingCamera{0.0F, 0.0F, 1.0F};
 
 } // namespace
 
@@ -603,8 +642,10 @@ TEST_CASE("A surface facing the light gets the ambient light and all of the ligh
     const real::render::DirectionalLight light{
         .direction = {0.0F, 0.0F, -3.0F}, .color = kLitLightColor, .illuminance = kLitIlluminance};
 
-    CHECK(closeTo(litSquareCentre(*renderer, translation({0.0F, 0.0F, -1.0F}), light),
-                  expectedBytes(lambert(kLitBaseColor, kLitAmbient, light, 1.0F))));
+    const glm::vec3 centre{0.0F, 0.0F, -1.0F};
+    const real::render::Material material = matte(kLitBaseColor);
+    CHECK(closeTo(litSquareCentre(*renderer, material, translation(centre), light),
+                  bytesOf(referenceAt(material, kFacingCamera, centre, light).total())));
 }
 
 TEST_CASE("A surface facing away from the light gets only the ambient light",
@@ -620,11 +661,16 @@ TEST_CASE("A surface facing away from the light gets only the ambient light",
     const real::render::DirectionalLight light{
         .direction = {0.0F, 0.0F, 1.0F}, .color = kLitLightColor, .illuminance = kLitIlluminance};
 
-    CHECK(closeTo(litSquareCentre(*renderer, translation({0.0F, 0.0F, -1.0F}), light),
-                  expectedBytes(glm::vec4{glm::vec3{kLitBaseColor} * kLitAmbient, 1.0F})));
+    const glm::vec3 centre{0.0F, 0.0F, -1.0F};
+    const real::render::Material material = matte(kLitBaseColor);
+    const shading::Shading reference = referenceAt(material, kFacingCamera, centre, light);
+    REQUIRE(reference.directDiffuse + reference.directSpecular == glm::vec3{0.0F});
+    CHECK(closeTo(litSquareCentre(*renderer, material, translation(centre), light),
+                  bytesOf(reference.total())));
 }
 
-TEST_CASE("A surface at 60 degrees to the light gets half of it", "[render][gpu][lighting]") {
+TEST_CASE("A surface at 60 degrees to the light is shaded as the reference says",
+          "[render][gpu][lighting]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
     const auto window = platform->createWindow({.title = "lighting test"});
@@ -639,8 +685,10 @@ TEST_CASE("A surface at 60 degrees to the light gets half of it", "[render][gpu]
         .color = kLitLightColor,
         .illuminance = kLitIlluminance};
 
-    CHECK(closeTo(litSquareCentre(*renderer, translation({0.0F, 0.0F, -1.0F}), light),
-                  expectedBytes(lambert(kLitBaseColor, kLitAmbient, light, 0.5F))));
+    const glm::vec3 centre{0.0F, 0.0F, -1.0F};
+    const real::render::Material material = matte(kLitBaseColor);
+    CHECK(closeTo(litSquareCentre(*renderer, material, translation(centre), light),
+                  bytesOf(referenceAt(material, kFacingCamera, centre, light).total())));
 }
 
 TEST_CASE("A turned and unevenly stretched surface is lit by the way it truly faces",
@@ -665,8 +713,9 @@ TEST_CASE("A turned and unevenly stretched surface is lit by the way it truly fa
     const real::render::DirectionalLight light{
         .direction = -facing, .color = kLitLightColor, .illuminance = kLitIlluminance};
 
-    CHECK(closeTo(litSquareCentre(*renderer, transform, light),
-                  expectedBytes(lambert(kLitBaseColor, kLitAmbient, light, 1.0F))));
+    const real::render::Material material = matte(kLitBaseColor);
+    CHECK(closeTo(litSquareCentre(*renderer, material, transform, light),
+                  bytesOf(referenceAt(material, facing, glm::vec3{transform[3]}, light).total())));
 }
 
 TEST_CASE("Each EV100 step up halves the light that reaches the back buffer",
@@ -698,8 +747,9 @@ TEST_CASE("Each EV100 step up halves the light that reaches the back buffer",
 
     const real::render::DirectionalLight unscaled{
         .direction = light.direction, .color = kLitLightColor, .illuminance = kLitIlluminance};
-    CHECK(closeTo(pixelAt(*capture, ndcOf(centre, *capture)),
-                  expectedBytes(lambert(kLitBaseColor, kLitAmbient, unscaled, 1.0F))));
+    CHECK(closeTo(
+        pixelAt(*capture, ndcOf(centre, *capture)),
+        bytesOf(referenceAt(matte(kLitBaseColor), kFacingCamera, centre, unscaled).total())));
 }
 
 namespace {
@@ -733,13 +783,23 @@ glm::ivec4 ambientLitSquareCentre(real::render::Renderer& renderer, glm::quat fa
     return pixelAt(*capture, {0.0F, 0.0F});
 }
 
-// What the hemisphere tests expect: the base colour times the given ambient luminance times the
-// camera's exposure.
-glm::ivec4 ambientLit(glm::vec3 luminance) {
+// What the hemisphere tests expect of a square turned by facing and seen head-on: the base colour
+// times the ambient luminance its normal sees, which the test passes so that it states it, plus
+// the little a rough dielectric reflects of the luminance in its mirror direction, which is the
+// same one; all times the camera's exposure.
+glm::ivec4 ambientLit(glm::quat facing, glm::vec3 luminance) {
+    const glm::vec3 normal = facing * glm::vec3{0.0F, 0.0F, 1.0F};
+    const shading::Shading reference =
+        shading::shade({.baseColor = glm::vec3{kLitBaseColor},
+                        .metallic = 0.0F,
+                        .roughness = 1.0F,
+                        .normal = normal,
+                        .towardsView = normal},
+                       {.direction = {0.0F, -1.0F, 0.0F}, .illuminance = 0.0F}, kHemisphereAmbient);
+    REQUIRE(glm::all(
+        glm::epsilonEqual(reference.ambientDiffuse, glm::vec3{kLitBaseColor} * luminance, 1e-5F)));
     const real::render::Camera camera{.ev100 = kHemisphereEv100};
-    const glm::vec3 exposed =
-        glm::vec3{kLitBaseColor} * luminance * real::render::exposureMultiplier(camera);
-    return expectedBytes(glm::vec4{exposed, 1.0F});
+    return bytesOf(reference.total() * real::render::exposureMultiplier(camera));
 }
 
 // The small square faces +Z; turning it a right angle about X makes it face up or down.
@@ -760,7 +820,8 @@ TEST_CASE("A surface facing up gets the sky's ambient light", "[render][gpu][lig
     REQUIRE(glm::all(glm::epsilonEqual(facingUp * glm::vec3{0.0F, 0.0F, 1.0F},
                                        glm::vec3{0.0F, 1.0F, 0.0F}, 1e-6F)));
 
-    CHECK(closeTo(ambientLitSquareCentre(*renderer, facingUp), ambientLit(kHemisphereAmbient.sky)));
+    CHECK(closeTo(ambientLitSquareCentre(*renderer, facingUp),
+                  ambientLit(facingUp, kHemisphereAmbient.sky)));
 }
 
 TEST_CASE("A surface facing down gets the ground's ambient light", "[render][gpu][lighting]") {
@@ -776,7 +837,7 @@ TEST_CASE("A surface facing down gets the ground's ambient light", "[render][gpu
                                        glm::vec3{0.0F, -1.0F, 0.0F}, 1e-6F)));
 
     CHECK(closeTo(ambientLitSquareCentre(*renderer, facingDown),
-                  ambientLit(kHemisphereAmbient.ground)));
+                  ambientLit(facingDown, kHemisphereAmbient.ground)));
 }
 
 TEST_CASE("A surface facing sideways gets the average of the sky's and the ground's ambient light",
@@ -791,8 +852,9 @@ TEST_CASE("A surface facing sideways gets the average of the sky's and the groun
     // Unturned, the square faces +Z, level with the horizon.
     const glm::quat facingSideways{1.0F, 0.0F, 0.0F, 0.0F};
 
-    CHECK(closeTo(ambientLitSquareCentre(*renderer, facingSideways),
-                  ambientLit((kHemisphereAmbient.sky + kHemisphereAmbient.ground) / 2.0F)));
+    CHECK(closeTo(
+        ambientLitSquareCentre(*renderer, facingSideways),
+        ambientLit(facingSideways, (kHemisphereAmbient.sky + kHemisphereAmbient.ground) / 2.0F)));
 }
 
 namespace {
@@ -817,13 +879,22 @@ glm::vec3 pbrNeutral(glm::vec3 color) {
 }
 
 // The pixel at the centre of a small square lit only by an ambient light of 1 nit and seen
-// with an exposure multiplier of 1, so that the high dynamic range target holds exactly its base
-// colour, then tone mapped with the given tone mapper.
-glm::ivec4 toneMappedSquareCentre(real::render::Renderer& renderer, glm::vec4 baseColor,
+// with an exposure multiplier of 1, so that the high dynamic range target holds exactly the given
+// colour, then tone mapped with the given tone mapper. The square is a metal as rough as can be,
+// whose only light is the specular it reflects of the ambient light: base colour × A + B, with A
+// and B from the environment BRDF. Its base colour is worked back from the colour wanted, which
+// keeps it positive even for black.
+glm::ivec4 toneMappedSquareCentre(real::render::Renderer& renderer, glm::vec4 hdrColor,
                                   real::render::ToneMapper toneMapper) {
+    const glm::vec3 b = shading::environmentBrdf(glm::vec3{0.0F}, 1.0F, 1.0F);
+    const glm::vec3 a = shading::environmentBrdf(glm::vec3{1.0F}, 1.0F, 1.0F) - b;
+    const glm::vec4 baseColor{(glm::vec3{hdrColor} - b) / a, hdrColor.w};
     const real::render::Mesh square = smallSquare(renderer);
     const glm::vec3 centre{0.0F, 0.0F, -1.0F};
-    const std::array drawables{drawableOf(square, baseColor, translation(centre))};
+    const std::array drawables{real::render::Drawable{
+        .mesh = &square,
+        .material = {.baseColor = baseColor, .metallic = 1.0F, .roughness = 1.0F},
+        .transform = translation(centre)}};
     real::render::FrameDesc frame = unlitFrame(drawables);
     frame.toneMapper = toneMapper;
     const auto capture = renderer.captureFrame(frame);
@@ -916,13 +987,16 @@ TEST_CASE("AgX keeps a very bright colour below 1 and black black", "[render][gp
 
 namespace {
 
-// One texel's bytes as TextureDesc takes them: the colour sRGB-encoded, then alpha.
+// One texel's bytes as TextureDesc takes them: red, green, blue, alpha, encoded as the texture
+// says.
 using Texel = std::array<std::uint8_t, 4>;
 
 // A texture made through REQUIRE from its mip levels, largest first, each one's texels row by row
 // from the top.
-real::render::Texture makeTexture(real::render::Renderer& renderer, glm::ivec2 size,
-                                  std::span<const std::vector<Texel>> levels) {
+real::render::Texture
+makeTexture(real::render::Renderer& renderer, glm::ivec2 size,
+            std::span<const std::vector<Texel>> levels,
+            real::render::ColorEncoding encoding = real::render::ColorEncoding::Srgb) {
     std::vector<std::vector<std::byte>> bytes;
     bytes.reserve(levels.size());
     for (const std::vector<Texel>& level : levels) {
@@ -930,15 +1004,17 @@ real::render::Texture makeTexture(real::render::Renderer& renderer, glm::ivec2 s
         bytes.emplace_back(levelBytes.begin(), levelBytes.end());
     }
     const std::vector<std::span<const std::byte>> mips(bytes.begin(), bytes.end());
-    auto texture = renderer.createTexture({.size = size, .mips = mips});
+    auto texture = renderer.createTexture({.size = size, .mips = mips, .encoding = encoding});
     REQUIRE(texture.has_value());
     return std::move(*texture);
 }
 
 // A 1x1 texture: wherever it is sampled, it gives its one texel.
-real::render::Texture plainTexture(real::render::Renderer& renderer, Texel texel) {
+real::render::Texture
+plainTexture(real::render::Renderer& renderer, Texel texel,
+             real::render::ColorEncoding encoding = real::render::ColorEncoding::Srgb) {
     const std::array levels{std::vector{texel}};
-    return makeTexture(renderer, {1, 1}, levels);
+    return makeTexture(renderer, {1, 1}, levels, encoding);
 }
 
 // The linear colour the sampler decodes a texel to. GLM's decoding stands in for the GPU's.
@@ -981,7 +1057,7 @@ TEST_CASE("A texture's top left texel is at texture coordinate (0, 0)", "[render
     constexpr std::array<std::uint32_t, 6> kIndices{0, 1, 2, 0, 2, 3};
     const real::render::Mesh square = makeMesh(*renderer, corners, kIndices);
     const std::array drawables{real::render::Drawable{.mesh = &square,
-                                                      .material = {.baseColorTexture = &texture},
+                                                      .material = matte(glm::vec4{1.0F}, &texture),
                                                       .transform = translation(kTriangleOffset)}};
     const auto capture = renderer->captureFrame(unlitFrame(drawables));
     REQUIRE(capture.has_value());
@@ -994,10 +1070,10 @@ TEST_CASE("A texture's top left texel is at texture coordinate (0, 0)", "[render
     const auto quadrant = [&capture](glm::vec2 offset) {
         return pixelAt(*capture, ndcOf(kTriangleOffset + glm::vec3{offset, 0.0F}, *capture));
     };
-    CHECK(within(quadrant({-0.25F, 0.25F}), expectedBytes(decoded(kRed)), kSteps));
-    CHECK(within(quadrant({0.25F, 0.25F}), expectedBytes(decoded(kGreen)), kSteps));
-    CHECK(within(quadrant({-0.25F, -0.25F}), expectedBytes(decoded(kBlue)), kSteps));
-    CHECK(within(quadrant({0.25F, -0.25F}), expectedBytes(decoded(kWhite)), kSteps));
+    CHECK(within(quadrant({-0.25F, 0.25F}), expectedBytes(unlit(decoded(kRed))), kSteps));
+    CHECK(within(quadrant({0.25F, 0.25F}), expectedBytes(unlit(decoded(kGreen))), kSteps));
+    CHECK(within(quadrant({-0.25F, -0.25F}), expectedBytes(unlit(decoded(kBlue))), kSteps));
+    CHECK(within(quadrant({0.25F, -0.25F}), expectedBytes(unlit(decoded(kWhite))), kSteps));
 }
 
 TEST_CASE("A material without a texture shows its plain base colour beside a textured one",
@@ -1016,15 +1092,15 @@ TEST_CASE("A material without a texture shows its plain base colour beside a tex
     const glm::vec3 right{0.3F, 0.0F, -1.0F};
     // The textured one first, so the plain one is drawn after a texture was in use.
     const std::array drawables{real::render::Drawable{.mesh = &square,
-                                                      .material = {.baseColorTexture = &texture},
+                                                      .material = matte(glm::vec4{1.0F}, &texture),
                                                       .transform = translation(left)},
                                drawableOf(square, baseColor, translation(right))};
     const auto capture = renderer->captureFrame(unlitFrame(drawables));
 
     REQUIRE(capture.has_value());
     CHECK(closeTo(pixelAt(*capture, ndcOf(left, *capture)),
-                  expectedBytes(decoded({40, 200, 90, 255}))));
-    CHECK(closeTo(pixelAt(*capture, ndcOf(right, *capture)), expectedBytes(baseColor)));
+                  expectedBytes(unlit(decoded({40, 200, 90, 255})))));
+    CHECK(closeTo(pixelAt(*capture, ndcOf(right, *capture)), expectedBytes(unlit(baseColor))));
 }
 
 TEST_CASE("A texture multiplies its material's base colour", "[render][gpu][texture]") {
@@ -1039,18 +1115,18 @@ TEST_CASE("A texture multiplies its material's base colour", "[render][gpu][text
     const real::render::Texture texture = plainTexture(*renderer, kTexel);
     const real::render::Mesh square = smallSquare(*renderer);
     const glm::vec4 baseColor{0.5F, 1.0F, 0.25F, 1.0F};
-    const std::array drawables{
-        real::render::Drawable{.mesh = &square,
-                               .material = {.baseColor = baseColor, .baseColorTexture = &texture},
-                               .transform = translation(kTriangleOffset)}};
+    const std::array drawables{real::render::Drawable{.mesh = &square,
+                                                      .material = matte(baseColor, &texture),
+                                                      .transform = translation(kTriangleOffset)}};
     const auto capture = renderer->captureFrame(unlitFrame(drawables));
 
     REQUIRE(capture.has_value());
     CHECK(closeTo(pixelAt(*capture, ndcOf(kTriangleOffset, *capture)),
-                  expectedBytes(baseColor * decoded(kTexel))));
+                  expectedBytes(unlit(baseColor * decoded(kTexel)))));
 }
 
-TEST_CASE("A texel's sRGB value reaches the back buffer unchanged", "[render][gpu][texture]") {
+TEST_CASE("A texel's sRGB value is decoded to linear before it is shaded",
+          "[render][gpu][texture]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
     const auto window = platform->createWindow({.title = "texture test"});
@@ -1063,13 +1139,13 @@ TEST_CASE("A texel's sRGB value reaches the back buffer unchanged", "[render][gp
     const real::render::Texture texture = plainTexture(*renderer, kTexel);
     const real::render::Mesh square = smallSquare(*renderer);
     const std::array drawables{real::render::Drawable{.mesh = &square,
-                                                      .material = {.baseColorTexture = &texture},
+                                                      .material = matte(glm::vec4{1.0F}, &texture),
                                                       .transform = translation(kTriangleOffset)}};
     const auto capture = renderer->captureFrame(unlitFrame(drawables));
 
     REQUIRE(capture.has_value());
     CHECK(closeTo(pixelAt(*capture, ndcOf(kTriangleOffset, *capture)),
-                  glm::ivec4{kTexel.at(0), kTexel.at(1), kTexel.at(2), kTexel.at(3)}));
+                  expectedBytes(unlit(decoded(kTexel)))));
 }
 
 TEST_CASE("A texture destroyed right after a frame that drew with it does not disturb later frames",
@@ -1090,7 +1166,7 @@ TEST_CASE("A texture destroyed right after a frame that drew with it does not di
         const real::render::Texture red = plainTexture(*renderer, {255, 0, 0, 255});
         const real::render::Drawable drawable{
             .mesh = &triangle,
-            .material = {.baseColorTexture = &red},
+            .material = matte(glm::vec4{1.0F}, &red),
             .transform = glm::scale(translation(kTriangleOffset), glm::vec3{4.0F, 4.0F, 1.0F})};
         const std::vector drawables(4000, drawable);
         REQUIRE(renderer->renderFrame(unlitFrame(drawables)).has_value());
@@ -1103,11 +1179,107 @@ TEST_CASE("A texture destroyed right after a frame that drew with it does not di
     constexpr Texel kGreen{0, 255, 0, 255};
     const real::render::Texture green = plainTexture(*renderer, kGreen);
     const std::array drawables{real::render::Drawable{.mesh = &square,
-                                                      .material = {.baseColorTexture = &green},
+                                                      .material = matte(glm::vec4{1.0F}, &green),
                                                       .transform = translation(kTriangleOffset)}};
     const auto capture = renderer->captureFrame(unlitFrame(drawables));
 
     REQUIRE(capture.has_value());
     CHECK(closeTo(pixelAt(*capture, ndcOf(kTriangleOffset, *capture)),
-                  expectedBytes(decoded(kGreen))));
+                  expectedBytes(unlit(decoded(kGreen)))));
+}
+
+namespace {
+
+// The metallic-roughness tests' light: head-on, from behind the camera, bright enough that a
+// rough highlight shows clearly, with no ambient light, so that only the direct BRDF is seen.
+const real::render::DirectionalLight kHeadOnLight{
+    .direction = {0.0F, 0.0F, -1.0F}, .color = {1.0F, 1.0F, 1.0F}, .illuminance = 1.5F};
+const real::render::AmbientLight kNoAmbient{.sky = {0.0F, 0.0F, 0.0F},
+                                            .ground = {0.0F, 0.0F, 0.0F}};
+const glm::vec3 kSquareCentre{0.0F, 0.0F, -1.0F};
+
+} // namespace
+
+TEST_CASE("A rough dielectric facing the light shows its diffuse and specular as the formula gives",
+          "[render][gpu][lighting][metallic_roughness]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "metallic-roughness test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const real::render::Material material{
+        .baseColor = kLitBaseColor, .metallic = 0.0F, .roughness = 0.6F};
+    const shading::Shading reference =
+        referenceAt(material, kFacingCamera, kSquareCentre, kHeadOnLight, kNoAmbient);
+    // Both parts are there, and the highlight is large enough to tell apart from diffuse alone.
+    REQUIRE(glm::all(glm::greaterThan(reference.directDiffuse, glm::vec3{0.1F})));
+    REQUIRE(glm::all(glm::greaterThan(reference.directSpecular, glm::vec3{0.02F})));
+
+    const glm::ivec4 pixel =
+        litSquareCentre(*renderer, material, translation(kSquareCentre), kHeadOnLight, kNoAmbient);
+
+    CHECK(closeTo(pixel, bytesOf(reference.directDiffuse + reference.directSpecular)));
+    CHECK_FALSE(within(pixel, bytesOf(reference.directDiffuse), 3));
+}
+
+TEST_CASE("A metal has no diffuse light, only specular in its base colour",
+          "[render][gpu][lighting][metallic_roughness]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "metallic-roughness test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const real::render::Material metal{
+        .baseColor = {0.9F, 0.6F, 0.3F, 1.0F}, .metallic = 1.0F, .roughness = 0.6F};
+    const shading::Shading reference =
+        referenceAt(metal, kFacingCamera, kSquareCentre, kHeadOnLight, kNoAmbient);
+    REQUIRE(reference.directDiffuse == glm::vec3{0.0F});
+
+    const glm::ivec4 pixel =
+        litSquareCentre(*renderer, metal, translation(kSquareCentre), kHeadOnLight, kNoAmbient);
+    CHECK(closeTo(pixel, bytesOf(reference.directSpecular)));
+
+    // A dielectric of the same colour would add its diffuse, far brighter than the 4 % it
+    // reflects head-on.
+    real::render::Material dielectric = metal;
+    dielectric.metallic = 0.0F;
+    const shading::Shading asDielectric =
+        referenceAt(dielectric, kFacingCamera, kSquareCentre, kHeadOnLight, kNoAmbient);
+    CHECK_FALSE(
+        within(pixel, bytesOf(asDielectric.directDiffuse + asDielectric.directSpecular), 3));
+}
+
+TEST_CASE("A metallic-roughness texture multiplies roughness by its green and metallic by its blue",
+          "[render][gpu][lighting][metallic_roughness]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "metallic-roughness test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    // Linear numbers: green 153 is roughness 0.6 and blue 64 metallic about 0.25. Red and alpha
+    // are not glTF's, so they are set to what would show if they were read.
+    constexpr Texel kTexel{255, 153, 64, 0};
+    const real::render::Texture texture =
+        plainTexture(*renderer, kTexel, real::render::ColorEncoding::Linear);
+    const real::render::Material textured{.baseColor = kLitBaseColor,
+                                          .metallic = 1.0F,
+                                          .roughness = 1.0F,
+                                          .metallicRoughnessTexture = &texture};
+    // What the factors become once the texture has multiplied them. Read through an sRGB view,
+    // green would decode to about 0.32 and blue to about 0.05, much darker numbers.
+    const real::render::Material expected{
+        .baseColor = kLitBaseColor, .metallic = 64.0F / 255.0F, .roughness = 153.0F / 255.0F};
+
+    const glm::ivec4 pixel =
+        litSquareCentre(*renderer, textured, translation(kSquareCentre), kHeadOnLight, kNoAmbient);
+
+    CHECK(closeTo(
+        pixel, bytesOf(referenceAt(expected, kFacingCamera, kSquareCentre, kHeadOnLight, kNoAmbient)
+                           .total())));
 }

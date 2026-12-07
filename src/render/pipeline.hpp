@@ -21,14 +21,15 @@ inline constexpr UINT kDrawConstantsParameter = 0;
 // ConstantBuffer<FrameConstants> at register b1, set once per frame.
 inline constexpr UINT kFrameConstantsParameter = 1;
 
-// How many 32-bit values the draw constants hold: the drawable's clipFromLocal matrix (16), the
-// matrix that turns its normals to world space (16), its material's base colour (4), and the
-// indices in the descriptor heap of its mesh's vertex buffer and of its base colour texture.
-inline constexpr UINT kDrawConstantCount = 38;
+// How many 32-bit values the draw constants hold: the drawable's clipFromLocal matrix (16), the top
+// three rows of its transform (12), its material's base colour (4), the indices in the descriptor
+// heap of its mesh's vertex buffer and of its base colour texture, its metallic and roughness, and
+// the index of its metallic-roughness texture.
+inline constexpr UINT kDrawConstantCount = 37;
 // How many 32-bit values the frame constants hold: the way towards the light, the light's
 // illuminance and the ambient light's sky and ground luminances, each padded to four, then the
-// camera's exposure.
-inline constexpr UINT kFrameConstantCount = 17;
+// camera's position and exposure.
+inline constexpr UINT kFrameConstantCount = 20;
 // How many 32-bit values the tone map pass sets in the draw constants' root parameter: the frame's
 // clear colour, the index in the descriptor heap of the high dynamic range target, and the tone
 // mapper.

@@ -170,7 +170,9 @@ loop until the window is closed or Escape is pressed, then shuts down, logging e
 scene to judge motion and depth by: a checkered ground of one-metre squares, 40 m along each side,
 drawn with a mipmapped texture so that its distant squares do not shimmer,
 and eight one-metre cubes with a different colour on each face, spread across about 20 m at
-different distances and heights, two of them turning about their vertical axes. Among them, a
+different distances and heights, two of them turning about their vertical axes. The ground is a
+matte dielectric and the cubes a painted one with soft highlights, all shaded with glTF's
+metallic-roughness model ([ADR-0026](docs/adr/0026-physically-based-shading-in-physical-light-units.md)). Among them, a
 glTF model stands on the ground, lit and textured: by default the Avocado sample from
 [`assets/`](assets/README.md), only about 6 cm tall. The camera starts framed on the model, looking
 down at it from above and behind with the pivot at its centre, and is steered as in the viewports
@@ -237,7 +239,9 @@ and the ambient light that lights the sides the directional light does not reach
 luminance in nits for surfaces facing up, and a ground colour and luminance for surfaces facing
 down. Its *Noon*, *Overcast* and *Sunset* buttons set the light, the ambient light and the
 camera's exposure together; *Noon* is the default
-([ADR-0026](docs/adr/0026-physically-based-shading-in-physical-light-units.md)). The
+([ADR-0026](docs/adr/0026-physically-based-shading-in-physical-light-units.md)). Halfway down
+the right edge, the Cube material panel sets every cube's metallic and roughness, from 0 to 1, to
+see the whole range of the shading on one scene. The
 renderer logs the adapter it chose, the swap chain, the Direct3D 12 runtime it loaded, and which
 validation is on under the `render` category. The last line before shutdown gives the number of frames, the run time, and the average
 frame time:
@@ -247,7 +251,9 @@ frame time:
 ```
 
 A path given on the command line, absolute or relative to the working directory, loads that
-model instead, such as `real_sandbox.exe assets\BoxTextured.glb` from the repository's root. The
+model instead, such as `real_sandbox.exe assets\BoxTextured.glb` from the repository's root, or
+`assets\MetalRoughSpheres.glb`, whose spheres run from dielectric to metal one way and from
+smooth to rough the other. The
 build copies `assets/` next to the executable and the default model is found there, wherever the
 sandbox is started from. A model that cannot be loaded is logged as an error, and the sandbox runs
 on without it, with the camera above and behind the cubes.
@@ -266,7 +272,8 @@ assertion. The `sandbox.gpu_validation` test runs the sandbox with it on.
 it.
 
 The `real_render_gpu_tests` executable holds the tests that create a renderer, such as checking a
-frame capture's pixels against the clear colour or a mesh's base colour. Like the sandbox tests, they need a real window
+frame capture's pixels against the clear colour or against what `tests/shading_reference.hpp`, a
+CPU copy of the shader's BRDF, says a surface should look like. Like the sandbox tests, they need a real window
 and a suitable GPU and have the `gpu` label.
 
 ## Inspecting the GPU

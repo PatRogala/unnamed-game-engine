@@ -220,8 +220,11 @@ std::optional<Scene> createScene(real::render::Renderer& renderer) {
     }
 
     scene.drawables.reserve(ground.size() + (kCubes.size() * cube.size()));
-    scene.drawables.push_back(
-        {.mesh = &scene.meshes.front(), .material = {.baseColorTexture = &scene.textures.front()}});
+    // The ground is a matte dielectric, like chalk on stone.
+    scene.drawables.push_back({.mesh = &scene.meshes.front(),
+                               .material = {.baseColorTexture = &scene.textures.front(),
+                                            .metallic = 0.0F,
+                                            .roughness = 1.0F}});
     for (std::size_t cubeIndex = 0; cubeIndex < kCubes.size(); ++cubeIndex) {
         for (std::size_t face = 0; face < cube.size(); ++face) {
             scene.drawables.push_back({.mesh = &scene.meshes.at(ground.size() + face),
@@ -229,6 +232,24 @@ std::optional<Scene> createScene(real::render::Renderer& renderer) {
         }
     }
     return scene;
+}
+
+// How the cubes' surfaces reflect, which the Material panel edits. The default is a painted
+// dielectric with soft highlights.
+struct CubeSurface {
+    float metallic = 0.0F;
+    float roughness = 0.5F;
+};
+
+// Gives every cube face the surface's metallic and roughness, keeping its own base colour.
+void surfaceCubes(Scene& scene, const CubeSurface& surface) {
+    constexpr std::size_t kGroundDrawables = 1;
+    constexpr std::size_t kFaces = 6;
+    for (std::size_t index = 0; index < kCubes.size() * kFaces; ++index) {
+        real::render::Material& material = scene.drawables.at(kGroundDrawables + index).material;
+        material.metallic = surface.metallic;
+        material.roughness = surface.roughness;
+    }
 }
 
 // Turns each cube's faces to where the cube stands the given number of seconds into the run.
@@ -304,7 +325,12 @@ std::optional<GpuModel> uploadModel(real::render::Renderer& renderer,
         for (const real::asset::MipLevel& level : image.mips) {
             mips.emplace_back(level.pixels);
         }
-        auto created = renderer.createTexture({.size = image.size, .mips = mips});
+        const real::render::ColorEncoding encoding =
+            image.encoding == real::asset::ColorEncoding::Srgb
+                ? real::render::ColorEncoding::Srgb
+                : real::render::ColorEncoding::Linear;
+        auto created =
+            renderer.createTexture({.size = image.size, .mips = mips, .encoding = encoding});
         if (!created) {
             REAL_LOG_ERROR(Application, "could not create a texture of the model: {}",
                            real::render::toString(created.error()));
@@ -340,8 +366,8 @@ std::optional<real::editor::Bounds> modelBounds(const real::asset::Model& model)
 }
 
 // One drawable for each of the model's placements, drawing its mesh with its material where
-// worldFromModel and the placement put it. The base colour is linear in both, so it is used as
-// given.
+// worldFromModel and the placement put it. The material's values mean the same in both, so they are
+// used as given.
 std::vector<real::render::Drawable> modelDrawables(const real::asset::Model& model,
                                                    const GpuModel& gpu,
                                                    const glm::mat4& worldFromModel) {
@@ -351,12 +377,16 @@ std::vector<real::render::Drawable> modelDrawables(const real::asset::Model& mod
         const std::optional<real::render::Mesh>& mesh = gpu.meshes.at(placement.mesh);
         const real::asset::Material& material =
             model.materials.at(model.meshes.at(placement.mesh).material);
+        const auto texture = [&gpu](const std::optional<std::size_t>& image) {
+            return image ? &gpu.textures.at(*image) : nullptr;
+        };
         drawables.push_back(
             {.mesh = mesh ? &*mesh : nullptr,
              .material = {.baseColor = material.baseColor,
-                          .baseColorTexture = material.baseColorImage
-                                                  ? &gpu.textures.at(*material.baseColorImage)
-                                                  : nullptr},
+                          .baseColorTexture = texture(material.baseColorImage),
+                          .metallic = material.metallic,
+                          .roughness = material.roughness,
+                          .metallicRoughnessTexture = texture(material.metallicRoughnessImage)},
              .transform = worldFromModel * placement.transform});
     }
     return drawables;
@@ -764,6 +794,36 @@ void showLightingPanel(Lighting& lighting, real::editor::EditorCamera& editorCam
     ImGui::End();
 }
 
+// The Material panel: the cubes' metallic and roughness, from 0 to 1, applied from this frame on,
+// to see how the BRDF looks across its range
+// (docs/adr/0026-physically-based-shading-in-physical-light-units.md). Call it between the tool
+// UI's beginFrame() and endFrame().
+void showMaterialPanel(CubeSurface& surface) {
+    const ImGuiViewport& viewport = *ImGui::GetMainViewport();
+    const float margin = ImGui::GetFontSize() / 2.0F;
+    // Halfway down the right edge, between the stats overlay and the lighting panel.
+    ImGui::SetNextWindowPos({viewport.WorkPos.x + viewport.WorkSize.x - margin,
+                             viewport.WorkPos.y + (viewport.WorkSize.y / 2.0F)},
+                            ImGuiCond_Always, {1.0F, 0.5F});
+    if (!ImGui::Begin("Cube material", nullptr, kPinnedPanelFlags)) {
+        ImGui::End();
+        return;
+    }
+    // As in the other panels, an edit typed as "inf" or "nan" is dropped.
+    constexpr ImGuiSliderFlags kClamp = ImGuiSliderFlags_AlwaysClamp;
+    float metallic = surface.metallic;
+    if (ImGui::SliderFloat("Metallic", &metallic, 0.0F, 1.0F, "%.2f", kClamp) &&
+        std::isfinite(metallic)) {
+        surface.metallic = metallic;
+    }
+    float roughness = surface.roughness;
+    if (ImGui::SliderFloat("Roughness", &roughness, 0.0F, 1.0F, "%.2f", kClamp) &&
+        std::isfinite(roughness)) {
+        surface.roughness = roughness;
+    }
+    ImGui::End();
+}
+
 // The ranges the camera panel offers, chosen only to keep its controls usable. EditorCamera itself
 // accepts any field of view between 0 and pi and any sensitivity greater than 0.
 constexpr float kMinFieldOfViewDegrees = 20.0F;
@@ -1042,6 +1102,7 @@ bool run(const Options& options) {
     real::editor::EditorCamera editorCamera{startingView, startingPivotDistance};
     real::editor::CameraDrag cameraDrag = real::editor::CameraDrag::None;
     Lighting lighting = defaultLighting();
+    CubeSurface cubeSurface;
     real::render::ToneMapper toneMapper = real::render::FrameDesc{}.toneMapper;
     bool vsync = options.vsync;
     if (!vsync) {
@@ -1086,10 +1147,12 @@ bool run(const Options& options) {
         showCameraPanel(editorCamera, startingView, startingPivotDistance);
         showRenderingPanel(vsync, toneMapper);
         showLightingPanel(lighting, editorCamera);
+        showMaterialPanel(cubeSurface);
         showStatsOverlay(stats.latest(), vsync);
 
         const float seconds = std::chrono::duration<float>(runTime).count();
         placeCubes(*scene, seconds);
+        surfaceCubes(*scene, cubeSurface);
         // Over a dark blue, in linear colour, that is easy to tell apart from a window nothing
         // was presented to.
         const real::render::FrameDesc frame{.clearColor = {0.01F, 0.02F, 0.08F, 1.0F},

@@ -8,7 +8,7 @@
 
 #include <glm/common.hpp>
 #include <glm/geometric.hpp>
-#include <glm/mat3x3.hpp>
+#include <glm/mat3x4.hpp>
 #include <glm/mat4x4.hpp>
 #include <glm/matrix.hpp>
 #include <glm/vec2.hpp>
@@ -83,34 +83,42 @@ static_assert(offsetof(Vertex, normal) == 3 * sizeof(float));
 static_assert(offsetof(Vertex, uv) == 6 * sizeof(float));
 
 // The root constants of one draw, which the shaders read as their own DrawConstants
-// (src/render/shaders/mesh.hlsl). HLSL packs each column-major matrix as four 16-byte columns, as
-// glm::mat4 is stored, then the base colour in the next 16-byte row and the integers after it.
-// See docs/adr/0014-camera-and-transforms-on-the-gpu.md.
+// (src/render/shaders/mesh.hlsl). HLSL packs the column-major matrix as four 16-byte columns, as
+// glm::mat4 is stored, and the row-major 3x4 one as three 16-byte rows, which worldFromLocal holds
+// as its columns; then the base colour in the next 16-byte row and the scalars after it, four to a
+// row. See docs/adr/0014-camera-and-transforms-on-the-gpu.md.
 struct DrawConstants {
     glm::mat4 clipFromLocal{1.0F};
-    // Only its upper 3x3 is used (docs/adr/0025-one-directional-light-with-lambert-shading.md).
-    glm::mat4 worldNormalFromLocal{1.0F};
+    // The top three rows of the drawable's transform, each a column here.
+    glm::mat3x4 worldFromLocal{1.0F};
     glm::vec4 baseColor{1.0F, 1.0F, 1.0F, 1.0F};
     std::uint32_t vertexBufferIndex = 0;
     std::uint32_t baseColorTextureIndex = 0;
+    float metallic = 1.0F;
+    float roughness = 1.0F;
+    std::uint32_t metallicRoughnessTextureIndex = 0;
 };
 static_assert(std::is_trivially_copyable_v<DrawConstants>);
-static_assert(sizeof(DrawConstants) == 38 * sizeof(std::uint32_t));
+static_assert(sizeof(DrawConstants) == 37 * sizeof(std::uint32_t));
 static_assert(offsetof(DrawConstants, clipFromLocal) == 0);
-static_assert(offsetof(DrawConstants, worldNormalFromLocal) == 16 * sizeof(float));
-static_assert(offsetof(DrawConstants, baseColor) == 32 * sizeof(float));
-static_assert(offsetof(DrawConstants, vertexBufferIndex) == 36 * sizeof(float));
-static_assert(offsetof(DrawConstants, baseColorTextureIndex) == 37 * sizeof(float));
+static_assert(offsetof(DrawConstants, worldFromLocal) == 16 * sizeof(float));
+static_assert(offsetof(DrawConstants, baseColor) == 28 * sizeof(float));
+static_assert(offsetof(DrawConstants, vertexBufferIndex) == 32 * sizeof(float));
+static_assert(offsetof(DrawConstants, baseColorTextureIndex) == 33 * sizeof(float));
+static_assert(offsetof(DrawConstants, metallic) == 34 * sizeof(float));
+static_assert(offsetof(DrawConstants, roughness) == 35 * sizeof(float));
+static_assert(offsetof(DrawConstants, metallicRoughnessTextureIndex) == 36 * sizeof(float));
 static_assert(sizeof(DrawConstants) / sizeof(std::uint32_t) == detail::kDrawConstantCount);
 
 // The root constants of one frame, which the pixel shader reads as its own FrameConstants
 // (src/render/shaders/mesh.hlsl): four 16-byte rows, each a direction or a colour whose w is
-// unused, then the exposure, which HLSL packs at the start of the next row.
+// unused, then the camera's position, which HLSL packs with the exposure into the next row.
 struct FrameConstants {
     glm::vec4 towardsLight{0.0F, 1.0F, 0.0F, 0.0F};
     glm::vec4 lightIlluminance{0.0F, 0.0F, 0.0F, 0.0F};
     glm::vec4 skyLuminance{0.0F, 0.0F, 0.0F, 0.0F};
     glm::vec4 groundLuminance{0.0F, 0.0F, 0.0F, 0.0F};
+    glm::vec3 cameraPosition{0.0F, 0.0F, 0.0F};
     float exposure = 1.0F;
 };
 static_assert(std::is_trivially_copyable_v<FrameConstants>);
@@ -118,7 +126,8 @@ static_assert(offsetof(FrameConstants, towardsLight) == 0);
 static_assert(offsetof(FrameConstants, lightIlluminance) == 4 * sizeof(float));
 static_assert(offsetof(FrameConstants, skyLuminance) == 8 * sizeof(float));
 static_assert(offsetof(FrameConstants, groundLuminance) == 12 * sizeof(float));
-static_assert(offsetof(FrameConstants, exposure) == 16 * sizeof(float));
+static_assert(offsetof(FrameConstants, cameraPosition) == 16 * sizeof(float));
+static_assert(offsetof(FrameConstants, exposure) == 19 * sizeof(float));
 static_assert(sizeof(FrameConstants) / sizeof(std::uint32_t) == detail::kFrameConstantCount);
 
 // The root constants of the tone map pass, which its pixel shader reads as its own
@@ -144,9 +153,14 @@ static_assert(static_cast<std::uint32_t>(ToneMapper::None) == 2);
 // texture and the high dynamic range target each hold one for as long as the renderer exists.
 constexpr UINT kResourceDescriptorCount = 4096;
 
-// Base colour textures hold sRGB-encoded colour, so that sampling them decodes it to linear
-// (docs/adr/0022-meshes-materials-and-textures-on-the-gpu.md).
-constexpr DXGI_FORMAT kTextureFormat = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+// A texture of sRGB-encoded colour is sampled through an sRGB format, which decodes it to linear
+// (docs/adr/0022-meshes-materials-and-textures-on-the-gpu.md); one of linear numbers, such as
+// metallic and roughness, through a plain one, which leaves them as they are.
+DXGI_FORMAT textureFormat(ColorEncoding encoding) {
+    return encoding == ColorEncoding::Srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+                                           : DXGI_FORMAT_R8G8B8A8_UNORM;
+}
+
 constexpr std::size_t kTextureBytesPerPixel = 4;
 
 // How many levels a full mip chain has for a texture of the given size: one for each halving of
@@ -191,6 +205,8 @@ struct TextureState {
     ComPtr<ID3D12Resource> texture;
     // The index in the shader heap of the view the pixel shader samples it through.
     UINT descriptor = 0;
+    // What it holds, for checking that a material uses it where it fits.
+    ColorEncoding encoding = ColorEncoding::Srgb;
 };
 
 // What a mesh holds on the GPU (docs/adr/0022-meshes-materials-and-textures-on-the-gpu.md).
@@ -1305,8 +1321,10 @@ uploadMesh(detail::RendererState& state, std::span<const Vertex> vertices,
 }
 
 // Creates a texture in GPU memory, ready to be copied into, with all of its mip levels.
-std::expected<ComPtr<ID3D12Resource>, HRESULT>
-createTextureResource(detail::RendererState& state, glm::ivec2 size, std::size_t mipLevels) {
+std::expected<ComPtr<ID3D12Resource>, HRESULT> createTextureResource(detail::RendererState& state,
+                                                                     glm::ivec2 size,
+                                                                     std::size_t mipLevels,
+                                                                     DXGI_FORMAT format) {
     // Enhanced Barriers' creation call, which takes a layout rather than a legacy state
     // (docs/adr/0007-direct3d-12-on-windows.md).
     ComPtr<ID3D12Device10> device10;
@@ -1327,7 +1345,7 @@ createTextureResource(detail::RendererState& state, glm::ivec2 size, std::size_t
         .Height = static_cast<UINT>(size.y),
         .DepthOrArraySize = 1,
         .MipLevels = static_cast<UINT16>(mipLevels),
-        .Format = kTextureFormat,
+        .Format = format,
         .SampleDesc = {.Count = 1, .Quality = 0},
         .Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN,
         .Flags = D3D12_RESOURCE_FLAG_NONE,
@@ -1381,7 +1399,8 @@ uploadTexture(detail::RendererState& state, const TextureDesc& desc) {
     }
 
     const auto mipLevels = static_cast<UINT>(desc.mips.size());
-    auto texture = createTextureResource(state, desc.size, mipLevels);
+    const DXGI_FORMAT format = textureFormat(desc.encoding);
+    auto texture = createTextureResource(state, desc.size, mipLevels, format);
     if (!texture) {
         return std::unexpected(failure(state, "CreateCommittedResource3", texture.error(),
                                        Error::ResourceCreationFailed));
@@ -1455,8 +1474,9 @@ uploadTexture(detail::RendererState& state, const TextureDesc& desc) {
     auto created = std::make_unique<detail::TextureState>();
     created->owner = &state;
     created->descriptor = takeDescriptor(state);
+    created->encoding = desc.encoding;
     const D3D12_SHADER_RESOURCE_VIEW_DESC viewDesc{
-        .Format = kTextureFormat,
+        .Format = format,
         .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
         .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
         .Texture2D = {.MostDetailedMip = 0,
@@ -1511,6 +1531,22 @@ void recordWholeTargetSetup(detail::RendererState& state) {
     list.RSSetScissorRects(1, &scissor);
 }
 
+// The texture a material samples in one of its slots, which must hold the given encoding, or the
+// white texture if the slot is empty. White is 1 in both encodings, so it stands in for either.
+const detail::TextureState& materialTexture(const detail::RendererState& state,
+                                            const Texture* texture, ColorEncoding encoding) {
+    if (texture == nullptr) {
+        return *state.whiteTexture;
+    }
+    const detail::TextureState& textureState = detail::textureState(*texture);
+    REAL_ASSERT(textureState.owner == &state,
+                "a material's texture must be made by the renderer that draws it");
+    REAL_ASSERT(textureState.encoding == encoding,
+                "a material's texture must hold what its slot expects: sRGB colour for the base "
+                "colour, linear numbers for metallic and roughness");
+    return textureState;
+}
+
 // Records drawing the frame's drawables into the high dynamic range target, with the depth buffer.
 // recordWholeTargetSetup() must have been recorded.
 void recordDrawables(detail::RendererState& state, const FrameDesc& frame) {
@@ -1539,6 +1575,7 @@ void recordDrawables(detail::RendererState& state, const FrameDesc& frame) {
         .lightIlluminance = glm::vec4{frame.light.color * frame.light.illuminance, 0.0F},
         .skyLuminance = glm::vec4{frame.ambient.sky, 0.0F},
         .groundLuminance = glm::vec4{frame.ambient.ground, 0.0F},
+        .cameraPosition = frame.camera.position,
         .exposure = exposureMultiplier(frame.camera)};
     list.SetGraphicsRoot32BitConstants(detail::kFrameConstantsParameter,
                                        detail::kFrameConstantCount, &frameConstants, 0);
@@ -1550,21 +1587,23 @@ void recordDrawables(detail::RendererState& state, const FrameDesc& frame) {
         const detail::MeshState& mesh = detail::meshState(*drawable.mesh);
         REAL_ASSERT(mesh.owner == &state,
                     "a drawable's mesh must be made by the renderer that draws it");
-        // The inverse transpose turns normals so that they stay perpendicular to their surfaces
-        // when the transform scales unevenly; for a rotation it is the rotation itself.
-        const glm::mat3 worldNormalFromLocal =
-            glm::transpose(glm::inverse(glm::mat3{drawable.transform}));
-        const detail::TextureState& texture =
-            drawable.material.baseColorTexture != nullptr
-                ? detail::textureState(*drawable.material.baseColorTexture)
-                : *state.whiteTexture;
-        REAL_ASSERT(texture.owner == &state,
-                    "a material's texture must be made by the renderer that draws it");
-        const DrawConstants constants{.clipFromLocal = clipFromWorld * drawable.transform,
-                                      .worldNormalFromLocal = glm::mat4{worldNormalFromLocal},
-                                      .baseColor = drawable.material.baseColor,
-                                      .vertexBufferIndex = mesh.vertexDescriptor,
-                                      .baseColorTextureIndex = texture.descriptor};
+        const Material& material = drawable.material;
+        REAL_ASSERT(material.metallic >= 0.0F && material.metallic <= 1.0F &&
+                        material.roughness >= 0.0F && material.roughness <= 1.0F,
+                    "a material's metallic and roughness must each be from 0 to 1");
+        const detail::TextureState& baseColorTexture =
+            materialTexture(state, material.baseColorTexture, ColorEncoding::Srgb);
+        const detail::TextureState& metallicRoughnessTexture =
+            materialTexture(state, material.metallicRoughnessTexture, ColorEncoding::Linear);
+        const DrawConstants constants{
+            .clipFromLocal = clipFromWorld * drawable.transform,
+            .worldFromLocal = glm::mat3x4{glm::transpose(drawable.transform)},
+            .baseColor = material.baseColor,
+            .vertexBufferIndex = mesh.vertexDescriptor,
+            .baseColorTextureIndex = baseColorTexture.descriptor,
+            .metallic = material.metallic,
+            .roughness = material.roughness,
+            .metallicRoughnessTextureIndex = metallicRoughnessTexture.descriptor};
         list.SetGraphicsRoot32BitConstants(detail::kDrawConstantsParameter,
                                            detail::kDrawConstantCount, &constants, 0);
         list.IASetIndexBuffer(&mesh.indexView);

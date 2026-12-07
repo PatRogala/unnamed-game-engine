@@ -27,3 +27,13 @@ Unchanged.
 Its texture shows the Cesium logo, a mark owned by Cesium and used by permission under Cesium's
 Legal Mark Usage Guidelines. The model's licence grants no rights to the mark: it may not be used
 in any other context.
+
+## MetalRoughSpheres.glb
+
+From the Khronos [glTF Sample Assets](https://github.com/KhronosGroup/glTF-Sample-Assets)
+(`Models/MetalRoughSpheres/glTF-Binary/MetalRoughSpheres.glb`). © 2017 Analytical Graphics, Inc.,
+by Ed Mackey, licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/legalcode) (SPDX: `CC-BY-4.0`).
+Unchanged. A grid of spheres whose metallic-roughness texture runs from dielectric to metal one way
+and from smooth to rough the other; the asset tests check that its texture is imported as linear
+numbers.
