@@ -1,6 +1,7 @@
 #include "real/platform/platform.hpp"
 #include "real/platform/window.hpp"
 #include "real/render/renderer.hpp"
+#include "real/render/shadow_fitting.hpp"
 #include "real/tool_ui/context.hpp"
 
 #include <catch2/catch_approx.hpp>
@@ -1910,4 +1911,50 @@ TEST_CASE("A depth bias set on one frame applies to that frame alone", "[render]
     CHECK(closeTo(underTheCaster(real::render::Shadows{}), shadowedFloorAt(kUnderTheCaster)));
     CHECK(closeTo(underTheCaster(pushedAway), litFloorAt(kUnderTheCaster)));
     CHECK(closeTo(underTheCaster(real::render::Shadows{}), shadowedFloorAt(kUnderTheCaster)));
+}
+
+TEST_CASE("With the cascade tint on, the floor near the camera is tinted as the first cascade and "
+          "near the shadow distance as the last",
+          "[render][gpu][shadows]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "shadow test", .hidden = true});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    // The floor alone reaches 30 metres ahead, so the shadow distance is brought within it.
+    const real::render::Shadows plain{.distance = 20.0F};
+    real::render::Shadows tinted = plain;
+    tinted.tintCascades = true;
+    const glm::vec3 nearTheCamera{0.0F, kFloorHeight, -1.2F};
+    const glm::vec3 nearTheShadowDistance{0.0F, kFloorHeight, -18.0F};
+    const auto slices =
+        real::render::cascadeSlices(rightAngleCamera().nearPlane, plain.distance, plain.splitBlend);
+    REQUIRE(-nearTheCamera.z < slices.front().farDistance);
+    REQUIRE(-nearTheShadowDistance.z > slices.back().nearDistance);
+
+    const real::render::Mesh floor = floorUnderTheCamera(*renderer);
+    const real::render::FrameCapture plainCapture =
+        captureFloor(*renderer, floor, kOverheadLight, plain);
+    const real::render::FrameCapture tintedCapture =
+        captureFloor(*renderer, floor, kOverheadLight, tinted);
+    const auto pixels = [&](glm::vec3 point) {
+        return std::pair{pixelAt(plainCapture, ndcOf(point, plainCapture)),
+                         pixelAt(tintedCapture, ndcOf(point, tintedCapture))};
+    };
+
+    // The first cascade's tint keeps red and cuts green and blue; the last's keeps red and green
+    // and cuts blue. A cut channel is well darker even after sRGB encoding.
+    constexpr int kCut = 40;
+    const auto [nearPlain, nearTinted] = pixels(nearTheCamera);
+    CAPTURE(nearPlain.x, nearPlain.y, nearPlain.z, nearTinted.x, nearTinted.y, nearTinted.z);
+    CHECK(std::abs(nearTinted.x - nearPlain.x) <= 1);
+    CHECK(nearTinted.y < nearPlain.y - kCut);
+    CHECK(nearTinted.z < nearPlain.z - kCut);
+    const auto [farPlain, farTinted] = pixels(nearTheShadowDistance);
+    CAPTURE(farPlain.x, farPlain.y, farPlain.z, farTinted.x, farTinted.y, farTinted.z);
+    CHECK(std::abs(farTinted.x - farPlain.x) <= 1);
+    CHECK(std::abs(farTinted.y - farPlain.y) <= 1);
+    CHECK(farTinted.z < farPlain.z - kCut);
 }

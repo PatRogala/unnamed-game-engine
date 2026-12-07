@@ -234,7 +234,12 @@ without it, frames run as fast as they can and the stats overlay shows how fast 
 does not tear ([ADR-0020](docs/adr/0020-turning-vsync-off.md)). Its *Tone mapper* list picks how
 the exposed scene becomes the display's colours: PBR Neutral (the default), AgX, or none, which
 clips at 1. Its *Normal maps* checkbox turns the model's normal textures off and on, to compare
-([ADR-0027](docs/adr/0027-mikktspace-for-tangents.md)). The Lighting panel sets the scene's directional light, as where it stands in the sky
+([ADR-0027](docs/adr/0027-mikktspace-for-tangents.md)). Its Shadows section turns the directional
+light's shadows off and on and sets how far they reach, the split blend that spaces the four
+cascades from evenly (0) to logarithmically (1), the depth biases, the normal offset and the filter
+radius; *Tint cascades* colours what each cascade covers, red, green, blue and yellow from the
+camera out, to see where the splits fall
+([ADR-0028](docs/adr/0028-directional-light-shadows.md)). The Lighting panel sets the scene's directional light, as where it stands in the sky
 in degrees, its elevation (0° on the horizon, 90° straight overhead) and its azimuth (0° towards
 −Z, where a camera with no yaw looks, turning clockwise seen from above, so that 90° is towards
 +X; the sliders' tooltips say so too), its colour and its illuminance in lux (a clear sun's 100 000 by default),

@@ -578,14 +578,67 @@ constexpr std::array kToneMapperChoices{
     ToneMapperChoice{.toneMapper = real::render::ToneMapper::None, .name = "None (clip)"},
 };
 
+// The Rendering panel's shadow settings (docs/adr/0028-directional-light-shadows.md). Turning
+// shadows or the cascade tint off and on is logged; the rest apply without being logged, as they
+// change on every frame they are dragged. A split blend of 0 spaces the cascades evenly, 1
+// logarithmically.
+void showShadowControls(real::render::Shadows& shadows) {
+    if (ImGui::Checkbox("Shadows", &shadows.enabled)) {
+        REAL_LOG_INFO(Application, "shadows {}", shadows.enabled ? "on" : "off");
+    }
+    // From a table top to a wide landscape; well beyond any near plane the camera panel allows. The
+    // further shadows reach, the coarser they get.
+    constexpr float kMinShadowDistance = 1.0F;   // metres
+    constexpr float kMaxShadowDistance = 500.0F; // metres
+    float distance = shadows.distance;
+    if (ImGui::SliderFloat("Distance", &distance, kMinShadowDistance, kMaxShadowDistance, "%.1f m",
+                           ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic) &&
+        std::isfinite(distance)) {
+        shadows.distance = distance;
+    }
+    float splitBlend = shadows.splitBlend;
+    if (ImGui::SliderFloat("Split blend", &splitBlend, 0.0F, 1.0F, "%.2f",
+                           ImGuiSliderFlags_AlwaysClamp) &&
+        std::isfinite(splitBlend)) {
+        shadows.splitBlend = splitBlend;
+    }
+    if (ImGui::Checkbox("Tint cascades", &shadows.tintCascades)) {
+        REAL_LOG_INFO(Application, "cascade tint {}", shadows.tintCascades ? "on" : "off");
+    }
+    // Ranges wide enough to show both shadow acne and shadows detached from what casts them. A
+    // change to either bias makes the renderer recreate the shadow pass's pipeline on that frame.
+    constexpr int kMaxConstantDepthBias = 1000000;
+    constexpr float kMaxSlopeScaledDepthBias = 10.0F;
+    constexpr float kMaxNormalOffset = 5.0F; // texels
+    constexpr float kMaxFilterRadius = 5.0F; // texels
+    ImGui::SliderInt("Constant bias", &shadows.constantDepthBias, 0, kMaxConstantDepthBias, "%d",
+                     ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
+    float slopeBias = shadows.slopeScaledDepthBias;
+    if (ImGui::SliderFloat("Slope bias", &slopeBias, 0.0F, kMaxSlopeScaledDepthBias, "%.2f",
+                           ImGuiSliderFlags_AlwaysClamp) &&
+        std::isfinite(slopeBias)) {
+        shadows.slopeScaledDepthBias = slopeBias;
+    }
+    float normalOffset = shadows.normalOffset;
+    if (ImGui::SliderFloat("Normal offset", &normalOffset, 0.0F, kMaxNormalOffset, "%.2f texels",
+                           ImGuiSliderFlags_AlwaysClamp) &&
+        std::isfinite(normalOffset)) {
+        shadows.normalOffset = normalOffset;
+    }
+    float filterRadius = shadows.filterRadius;
+    if (ImGui::SliderFloat("Filter radius", &filterRadius, 0.0F, kMaxFilterRadius, "%.2f texels",
+                           ImGuiSliderFlags_AlwaysClamp) &&
+        std::isfinite(filterRadius)) {
+        shadows.filterRadius = filterRadius;
+    }
+}
+
 // The Rendering panel: how frames are presented and how the exposed scene is tone mapped. Turning
 // vsync on or off applies from this frame on and is logged (docs/adr/0020-turning-vsync-off.md),
 // as does picking another tone mapper
 // (docs/adr/0026-physically-based-shading-in-physical-light-units.md), turning the model's normal
-// maps off and on, to compare (docs/adr/0027-mikktspace-for-tangents.md), and turning shadows off
-// and on (docs/adr/0028-directional-light-shadows.md); the shadow distance, biases and filter
-// radius apply without being logged, as they change on every frame they are dragged. Call it
-// between the tool UI's beginFrame() and endFrame().
+// maps off and on, to compare (docs/adr/0027-mikktspace-for-tangents.md); showShadowControls()
+// says how its shadow settings apply. Call it between the tool UI's beginFrame() and endFrame().
 void showRenderingPanel(bool& vsync, real::render::ToneMapper& toneMapper, bool& normalMapping,
                         real::render::Shadows& shadows) {
     const ImGuiViewport& viewport = *ImGui::GetMainViewport();
@@ -622,45 +675,7 @@ void showRenderingPanel(bool& vsync, real::render::ToneMapper& toneMapper, bool&
     }
 
     ImGui::SeparatorText("Shadows");
-    if (ImGui::Checkbox("Shadows", &shadows.enabled)) {
-        REAL_LOG_INFO(Application, "shadows {}", shadows.enabled ? "on" : "off");
-    }
-    // From a table top to a wide landscape; well beyond any near plane the camera panel allows. The
-    // further shadows reach, the coarser they get.
-    constexpr float kMinShadowDistance = 1.0F;   // metres
-    constexpr float kMaxShadowDistance = 500.0F; // metres
-    float distance = shadows.distance;
-    if (ImGui::SliderFloat("Distance", &distance, kMinShadowDistance, kMaxShadowDistance, "%.1f m",
-                           ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic) &&
-        std::isfinite(distance)) {
-        shadows.distance = distance;
-    }
-    // Ranges wide enough to show both shadow acne and shadows detached from what casts them. A
-    // change to either bias makes the renderer recreate the shadow pass's pipeline on that frame.
-    constexpr int kMaxConstantDepthBias = 1000000;
-    constexpr float kMaxSlopeScaledDepthBias = 10.0F;
-    constexpr float kMaxNormalOffset = 5.0F; // texels
-    constexpr float kMaxFilterRadius = 5.0F; // texels
-    ImGui::SliderInt("Constant bias", &shadows.constantDepthBias, 0, kMaxConstantDepthBias, "%d",
-                     ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
-    float slopeBias = shadows.slopeScaledDepthBias;
-    if (ImGui::SliderFloat("Slope bias", &slopeBias, 0.0F, kMaxSlopeScaledDepthBias, "%.2f",
-                           ImGuiSliderFlags_AlwaysClamp) &&
-        std::isfinite(slopeBias)) {
-        shadows.slopeScaledDepthBias = slopeBias;
-    }
-    float normalOffset = shadows.normalOffset;
-    if (ImGui::SliderFloat("Normal offset", &normalOffset, 0.0F, kMaxNormalOffset, "%.2f texels",
-                           ImGuiSliderFlags_AlwaysClamp) &&
-        std::isfinite(normalOffset)) {
-        shadows.normalOffset = normalOffset;
-    }
-    float filterRadius = shadows.filterRadius;
-    if (ImGui::SliderFloat("Filter radius", &filterRadius, 0.0F, kMaxFilterRadius, "%.2f texels",
-                           ImGuiSliderFlags_AlwaysClamp) &&
-        std::isfinite(filterRadius)) {
-        shadows.filterRadius = filterRadius;
-    }
+    showShadowControls(shadows);
     ImGui::End();
 }
 
