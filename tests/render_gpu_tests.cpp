@@ -35,7 +35,7 @@
 #include "shading_reference.hpp"
 #include <imgui.h>
 
-// These tests present to a real window on the desktop and need a GPU that meets the engine's
+// These tests present to a real, hidden window and need a GPU that meets the engine's
 // baseline (docs/adr/0010-graphics-device-initialization.md), so they carry the gpu label that CI
 // leaves out.
 
@@ -211,7 +211,7 @@ TEST_CASE("A frame capture holds the clear colour, encoded to sRGB but not tone 
           "[render][gpu]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "frame capture test"});
+    const auto window = platform->createWindow({.title = "frame capture test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -231,7 +231,7 @@ TEST_CASE("A frame capture holds the clear colour, encoded to sRGB but not tone 
 TEST_CASE("A frame capture shows the frame it was asked for, not an earlier one", "[render][gpu]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "frame capture test"});
+    const auto window = platform->createWindow({.title = "frame capture test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -251,7 +251,7 @@ TEST_CASE("A frame capture shows the frame it was asked for, not an earlier one"
 TEST_CASE("Frames presented with vsync off look the same as with it on", "[render][gpu]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "vsync test"});
+    const auto window = platform->createWindow({.title = "vsync test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -282,7 +282,7 @@ TEST_CASE("Frames presented with vsync off look the same as with it on", "[rende
 TEST_CASE("Each frame's GPU time is reported once the GPU has finished it", "[render][gpu]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "GPU time test"});
+    const auto window = platform->createWindow({.title = "GPU time test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -309,7 +309,7 @@ TEST_CASE("A mesh covers its pixels with its base colour and leaves the rest cle
           "[render][gpu]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "mesh test"});
+    const auto window = platform->createWindow({.title = "mesh test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -334,7 +334,7 @@ TEST_CASE("A mesh covers its pixels with its base colour and leaves the rest cle
 TEST_CASE("A triangle whose corners appear clockwise is not drawn", "[render][gpu]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "mesh test"});
+    const auto window = platform->createWindow({.title = "mesh test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -353,7 +353,7 @@ TEST_CASE("A triangle whose corners appear clockwise is not drawn", "[render][gp
 TEST_CASE("A drawable appears where its transform and the camera put it", "[render][gpu]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "camera test"});
+    const auto window = platform->createWindow({.title = "camera test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -385,7 +385,7 @@ TEST_CASE("Drawables sharing one mesh each draw it with their own transform and 
           "[render][gpu]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "mesh test"});
+    const auto window = platform->createWindow({.title = "mesh test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -413,7 +413,7 @@ TEST_CASE("A mesh destroyed right after a frame that drew it does not disturb la
           "[render][gpu]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "mesh lifetime test"});
+    const auto window = platform->createWindow({.title = "mesh lifetime test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -453,7 +453,7 @@ TEST_CASE("A mesh destroyed right after a frame that drew it does not disturb la
 TEST_CASE("A mesh still draws after it and its renderer have been moved", "[render][gpu]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "mesh lifetime test"});
+    const auto window = platform->createWindow({.title = "mesh lifetime test", .hidden = true});
     REQUIRE(window.has_value());
     auto created = real::render::Renderer::create(*window);
     REQUIRE(created.has_value());
@@ -477,7 +477,7 @@ TEST_CASE("The nearer of two overlapping drawables covers the overlap, whatever 
           "[render][gpu]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "depth test"});
+    const auto window = platform->createWindow({.title = "depth test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -513,7 +513,7 @@ TEST_CASE("The nearer of two overlapping drawables covers the overlap, whatever 
 TEST_CASE("Geometry behind the camera is not drawn", "[render][gpu]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "camera test"});
+    const auto window = platform->createWindow({.title = "camera test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -537,7 +537,7 @@ TEST_CASE("The tool UI is drawn over the scene with its sRGB colours as they are
           "[render][gpu][tool_ui]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "tool UI test"});
+    const auto window = platform->createWindow({.title = "tool UI test", .hidden = true});
     REQUIRE(window.has_value());
     auto ui = real::tool_ui::Context::create(*platform, *window);
     REQUIRE(ui.has_value());
@@ -637,7 +637,7 @@ TEST_CASE("A surface facing the light gets the ambient light and all of the ligh
           "[render][gpu][lighting]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "lighting test"});
+    const auto window = platform->createWindow({.title = "lighting test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -656,7 +656,7 @@ TEST_CASE("A surface facing away from the light gets only the ambient light",
           "[render][gpu][lighting]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "lighting test"});
+    const auto window = platform->createWindow({.title = "lighting test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -677,7 +677,7 @@ TEST_CASE("A surface at 60 degrees to the light is shaded as the reference says"
           "[render][gpu][lighting]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "lighting test"});
+    const auto window = platform->createWindow({.title = "lighting test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -699,7 +699,7 @@ TEST_CASE("A turned and unevenly stretched surface is lit by the way it truly fa
           "[render][gpu][lighting]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "lighting test"});
+    const auto window = platform->createWindow({.title = "lighting test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -726,7 +726,7 @@ TEST_CASE("Each EV100 step up halves the light that reaches the back buffer",
           "[render][gpu][lighting]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "exposure test"});
+    const auto window = platform->createWindow({.title = "exposure test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -816,7 +816,7 @@ constexpr float kRightAngle = std::numbers::pi_v<float> / 2.0F;
 TEST_CASE("A surface facing up gets the sky's ambient light", "[render][gpu][lighting]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "ambient light test"});
+    const auto window = platform->createWindow({.title = "ambient light test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -832,7 +832,7 @@ TEST_CASE("A surface facing up gets the sky's ambient light", "[render][gpu][lig
 TEST_CASE("A surface facing down gets the ground's ambient light", "[render][gpu][lighting]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "ambient light test"});
+    const auto window = platform->createWindow({.title = "ambient light test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -849,7 +849,7 @@ TEST_CASE("A surface facing sideways gets the average of the sky's and the groun
           "[render][gpu][lighting]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "ambient light test"});
+    const auto window = platform->createWindow({.title = "ambient light test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -913,7 +913,7 @@ TEST_CASE("PBR Neutral leaves a mid-grey below its compression threshold as the 
           "[render][gpu][tone_mapping]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "tone mapping test"});
+    const auto window = platform->createWindow({.title = "tone mapping test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -934,7 +934,7 @@ TEST_CASE("PBR Neutral keeps a very bright colour below 1 as the reference does"
           "[render][gpu][tone_mapping]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "tone mapping test"});
+    const auto window = platform->createWindow({.title = "tone mapping test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -958,7 +958,7 @@ TEST_CASE("Without tone mapping a colour brighter than 1 is clipped",
           "[render][gpu][tone_mapping]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "tone mapping test"});
+    const auto window = platform->createWindow({.title = "tone mapping test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -971,7 +971,7 @@ TEST_CASE("Without tone mapping a colour brighter than 1 is clipped",
 TEST_CASE("AgX keeps a very bright colour below 1 and black black", "[render][gpu][tone_mapping]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "tone mapping test"});
+    const auto window = platform->createWindow({.title = "tone mapping test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -1034,7 +1034,7 @@ glm::vec4 decoded(Texel texel) {
 TEST_CASE("A texture's top left texel is at texture coordinate (0, 0)", "[render][gpu][texture]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "texture test"});
+    const auto window = platform->createWindow({.title = "texture test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -1085,7 +1085,7 @@ TEST_CASE("A material without a texture shows its plain base colour beside a tex
           "[render][gpu][texture]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "texture test"});
+    const auto window = platform->createWindow({.title = "texture test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -1111,7 +1111,7 @@ TEST_CASE("A material without a texture shows its plain base colour beside a tex
 TEST_CASE("A texture multiplies its material's base colour", "[render][gpu][texture]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "texture test"});
+    const auto window = platform->createWindow({.title = "texture test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -1134,7 +1134,7 @@ TEST_CASE("A texel's sRGB value is decoded to linear before it is shaded",
           "[render][gpu][texture]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "texture test"});
+    const auto window = platform->createWindow({.title = "texture test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -1157,7 +1157,7 @@ TEST_CASE("A texture destroyed right after a frame that drew with it does not di
           "[render][gpu][texture]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "texture lifetime test"});
+    const auto window = platform->createWindow({.title = "texture lifetime test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -1209,7 +1209,8 @@ TEST_CASE("A rough dielectric facing the light shows its diffuse and specular as
           "[render][gpu][lighting][metallic_roughness]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "metallic-roughness test"});
+    const auto window =
+        platform->createWindow({.title = "metallic-roughness test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -1233,7 +1234,8 @@ TEST_CASE("A metal has no diffuse light, only specular in its base colour",
           "[render][gpu][lighting][metallic_roughness]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "metallic-roughness test"});
+    const auto window =
+        platform->createWindow({.title = "metallic-roughness test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -1262,7 +1264,8 @@ TEST_CASE("A metallic-roughness texture multiplies roughness by its green and me
           "[render][gpu][lighting][metallic_roughness]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "metallic-roughness test"});
+    const auto window =
+        platform->createWindow({.title = "metallic-roughness test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -1316,7 +1319,7 @@ TEST_CASE("An emissive surface with the lights off shows its luminance times the
           "[render][gpu][lighting][emissive]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "emissive test"});
+    const auto window = platform->createWindow({.title = "emissive test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -1340,7 +1343,7 @@ TEST_CASE("An emissive texture multiplies the emissive luminance by its decoded 
           "[render][gpu][lighting][emissive][texture]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "emissive test"});
+    const auto window = platform->createWindow({.title = "emissive test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -1363,7 +1366,7 @@ TEST_CASE("An occlusion of 0 removes the ambient light but leaves the directiona
           "[render][gpu][lighting][occlusion]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "occlusion test"});
+    const auto window = platform->createWindow({.title = "occlusion test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -1396,7 +1399,7 @@ TEST_CASE("Occlusion strength blends between no occlusion and the occlusion text
           "[render][gpu][lighting][occlusion]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "occlusion test"});
+    const auto window = platform->createWindow({.title = "occlusion test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -1485,7 +1488,7 @@ TEST_CASE("A flat normal texture shades exactly like no normal texture",
           "[render][gpu][lighting][normal_map]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "normal map test"});
+    const auto window = platform->createWindow({.title = "normal map test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -1513,7 +1516,7 @@ TEST_CASE("A tilted normal texture shades as the tilted normal would",
           "[render][gpu][lighting][normal_map]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "normal map test"});
+    const auto window = platform->createWindow({.title = "normal map test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -1546,7 +1549,7 @@ TEST_CASE("Normal scale multiplies how far a normal texture tilts the normal",
           "[render][gpu][lighting][normal_map]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "normal map test"});
+    const auto window = platform->createWindow({.title = "normal map test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -1572,7 +1575,7 @@ TEST_CASE("A mirrored drawable's normal texture tilts its normal as the mirror i
           "[render][gpu][lighting][normal_map]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "normal map test"});
+    const auto window = platform->createWindow({.title = "normal map test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -1676,7 +1679,7 @@ TEST_CASE("A square held above the floor shadows the floor below it from the dir
           "[render][gpu][shadows]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "shadow test"});
+    const auto window = platform->createWindow({.title = "shadow test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -1699,7 +1702,7 @@ TEST_CASE("Something above the camera's view still shadows what the camera sees"
           "[render][gpu][shadows]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "shadow test"});
+    const auto window = platform->createWindow({.title = "shadow test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -1720,7 +1723,7 @@ TEST_CASE("Beyond the shadow distance a point is lit, whatever stands between it
           "[render][gpu][shadows]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "shadow test"});
+    const auto window = platform->createWindow({.title = "shadow test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -1738,7 +1741,7 @@ TEST_CASE("Beyond the shadow distance a point is lit, whatever stands between it
 TEST_CASE("With shadows off, nothing blocks the directional light", "[render][gpu][shadows]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "shadow test"});
+    const auto window = platform->createWindow({.title = "shadow test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -1757,7 +1760,7 @@ TEST_CASE("With shadows off, nothing blocks the directional light", "[render][gp
 TEST_CASE("A renderer with a smaller shadow map still casts shadows", "[render][gpu][shadows]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "shadow test"});
+    const auto window = platform->createWindow({.title = "shadow test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window, {.shadowMapSize = 512});
     REQUIRE(renderer.has_value());
@@ -1818,7 +1821,7 @@ TEST_CASE("A floor the light grazes at 10 degrees does not shadow itself",
           "[render][gpu][shadows]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "shadow test"});
+    const auto window = platform->createWindow({.title = "shadow test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -1845,7 +1848,7 @@ TEST_CASE("A shadow's edge goes from shadowed to lit through values in between",
           "[render][gpu][shadows]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "shadow test"});
+    const auto window = platform->createWindow({.title = "shadow test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());
@@ -1887,7 +1890,7 @@ TEST_CASE("A shadow's edge goes from shadowed to lit through values in between",
 TEST_CASE("A depth bias set on one frame applies to that frame alone", "[render][gpu][shadows]") {
     auto platform = real::platform::Platform::create();
     REQUIRE(platform.has_value());
-    const auto window = platform->createWindow({.title = "shadow test"});
+    const auto window = platform->createWindow({.title = "shadow test", .hidden = true});
     REQUIRE(window.has_value());
     auto renderer = real::render::Renderer::create(*window);
     REQUIRE(renderer.has_value());

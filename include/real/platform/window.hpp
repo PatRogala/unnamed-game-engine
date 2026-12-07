@@ -25,6 +25,9 @@ struct WindowDesc {
     // Opens filling the screen's work area, with the window's frame and the taskbar still shown.
     // windowSize is then the size the window returns to when it is restored.
     bool maximized = false;
+    // Never shown on screen. It still has a native handle the renderer can present to, so tests
+    // can render without windows appearing over whatever the user is doing.
+    bool hidden = false;
 };
 
 // An operating-system window. Created by Platform::createWindow(); only one can exist at a

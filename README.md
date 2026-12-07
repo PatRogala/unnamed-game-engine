@@ -266,7 +266,7 @@ on without it, with the camera above and behind the cubes.
 
 `--max-frames <count>` stops it after that many frames, as if it had been closed. The
 `sandbox.lifecycle` test uses it to run the whole lifecycle. Presenting needs a real window, so the
-test briefly opens one on the desktop, and it needs a DirectX 12 Ultimate GPU; it has the CTest
+test creates one, hidden with `--hidden` so that nothing appears on screen, and it needs a DirectX 12 Ultimate GPU; it has the CTest
 label `gpu`, so `ctest --label-exclude gpu` runs everything else on a machine without either.
 
 `--gpu-validation` turns on Direct3D 12's GPU-based validation, which also checks what shaders
@@ -276,6 +276,9 @@ assertion. The `sandbox.gpu_validation` test runs the sandbox with it on.
 
 `--no-vsync` starts the sandbox with vsync off. The `sandbox.no_vsync` test runs the sandbox with
 it.
+
+`--hidden` never shows the sandbox's window. The sandbox tests use it, as the renderer tests use
+`WindowDesc::hidden`, so that running the `gpu` tests does not open windows over other programs.
 
 The `real_render_gpu_tests` executable holds the tests that create a renderer, such as checking a
 frame capture's pixels against the clear colour or against what `tests/shading_reference.hpp`, a
