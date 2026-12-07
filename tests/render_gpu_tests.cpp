@@ -6,8 +6,12 @@
 #include <catch2/catch_test_macros.hpp>
 #include <glm/common.hpp>
 #include <glm/ext/matrix_transform.hpp>
+#include <glm/ext/quaternion_float.hpp>
+#include <glm/ext/quaternion_trigonometric.hpp>
 #include <glm/geometric.hpp>
 #include <glm/gtc/color_space.hpp>
+#include <glm/gtc/epsilon.hpp>
+#include <glm/gtc/quaternion.hpp>
 #include <glm/mat4x4.hpp>
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
@@ -164,23 +168,24 @@ real::render::Drawable drawableOf(const real::render::Mesh& mesh, glm::vec4 base
     return {.mesh = &mesh, .material = {.baseColor = baseColor}, .transform = transform};
 }
 
-// A frame seen by rightAngleCamera() in which the light adds nothing, the ambient luminance is
-// 1 nit and nothing is tone mapped, so that every surface shows exactly its base colour, for the
-// tests that are not about lighting.
+// A frame seen by rightAngleCamera() in which the light adds nothing, the ambient light is 1 nit
+// from every direction and nothing is tone mapped, so that every surface shows exactly its base
+// colour, for the tests that are not about lighting.
 real::render::FrameDesc unlitFrame(std::span<const real::render::Drawable> drawables,
                                    glm::vec4 clearColor = {0.0F, 0.0F, 0.0F, 1.0F}) {
     return {.clearColor = clearColor,
             .camera = rightAngleCamera(),
             .drawables = drawables,
             .light = {.direction = {0.0F, -1.0F, 0.0F}, .illuminance = 0.0F},
-            .ambientLuminance = {1.0F, 1.0F, 1.0F},
+            .ambient = {.sky = {1.0F, 1.0F, 1.0F}, .ground = {1.0F, 1.0F, 1.0F}},
             .toneMapper = real::render::ToneMapper::None};
 }
 
 // The colour Lambert shading in physical units gives a surface seen with an exposure multiplier
 // of 1 (docs/adr/0026-physically-based-shading-in-physical-light-units.md): the ambient luminance
-// times the base colour, plus the base colour over pi times the light's colour and illuminance
-// times the cosine of the angle between the surface's normal and the way towards the light.
+// it sees times the base colour, plus the base colour over pi times the light's colour and
+// illuminance times the cosine of the angle between the surface's normal and the way towards the
+// light.
 glm::vec4 lambert(glm::vec4 baseColor, glm::vec3 ambientLuminance,
                   const real::render::DirectionalLight& light, float cosine) {
     const glm::vec3 base{baseColor};
@@ -557,7 +562,8 @@ namespace {
 
 // The lighting tests draw one small square, which faces +Z in its local space, in front of
 // rightAngleCamera() and read the pixel at its centre, with nothing tone mapped. Their colours and
-// light strengths keep every result below 1, where the back buffer would clip it.
+// light strengths keep every result below 1, where the back buffer would clip it. Their ambient
+// light has the same sky and ground, so it does not depend on the way the square faces.
 const glm::vec4 kLitBaseColor{0.5F, 0.4F, 0.3F, 1.0F};
 const glm::vec3 kLitAmbient{0.2F, 0.15F, 0.1F};
 const glm::vec3 kLitLightColor{0.6F, 0.7F, 0.8F};
@@ -572,11 +578,12 @@ glm::ivec4 litSquareCentre(real::render::Renderer& renderer, glm::mat4 transform
                            const real::render::Camera& camera = rightAngleCamera()) {
     const real::render::Mesh square = smallSquare(renderer);
     const std::array drawables{drawableOf(square, kLitBaseColor, transform)};
-    const auto capture = renderer.captureFrame({.camera = camera,
-                                                .drawables = drawables,
-                                                .light = light,
-                                                .ambientLuminance = kLitAmbient,
-                                                .toneMapper = real::render::ToneMapper::None});
+    const auto capture =
+        renderer.captureFrame({.camera = camera,
+                               .drawables = drawables,
+                               .light = light,
+                               .ambient = {.sky = kLitAmbient, .ground = kLitAmbient},
+                               .toneMapper = real::render::ToneMapper::None});
     REQUIRE(capture.has_value());
     return pixelAt(*capture, ndcOf(glm::vec3{transform[3]}, *capture));
 }
@@ -681,17 +688,111 @@ TEST_CASE("Each EV100 step up halves the light that reaches the back buffer",
     const real::render::Mesh square = smallSquare(*renderer);
     const glm::vec3 centre{0.0F, 0.0F, -1.0F};
     const std::array drawables{drawableOf(square, kLitBaseColor, translation(centre))};
-    const auto capture = renderer->captureFrame({.camera = stoppedDown,
-                                                 .drawables = drawables,
-                                                 .light = light,
-                                                 .ambientLuminance = 4.0F * kLitAmbient,
-                                                 .toneMapper = real::render::ToneMapper::None});
+    const auto capture = renderer->captureFrame(
+        {.camera = stoppedDown,
+         .drawables = drawables,
+         .light = light,
+         .ambient = {.sky = 4.0F * kLitAmbient, .ground = 4.0F * kLitAmbient},
+         .toneMapper = real::render::ToneMapper::None});
     REQUIRE(capture.has_value());
 
     const real::render::DirectionalLight unscaled{
         .direction = light.direction, .color = kLitLightColor, .illuminance = kLitIlluminance};
     CHECK(closeTo(pixelAt(*capture, ndcOf(centre, *capture)),
                   expectedBytes(lambert(kLitBaseColor, kLitAmbient, unscaled, 1.0F))));
+}
+
+namespace {
+
+// The hemisphere tests' ambient light: a sky and a ground different in every channel, so that
+// mixing them up shows. Seen with kHemisphereEv100, every result stays below 1.
+const real::render::AmbientLight kHemisphereAmbient{.sky = {1.2F, 1.4F, 1.6F},
+                                                    .ground = {0.4F, 0.6F, 0.2F}};
+// One step above the exposure multiplier of 1, so that half of the light gets through.
+const float kHemisphereEv100 = kUnitExposure + 1.0F;
+
+// The pixel at the centre of the small square, turned by facing and lit only by
+// kHemisphereAmbient, with nothing tone mapped. The camera is turned the same way about the
+// origin, so that it looks straight at the square's face, which stays in the middle of its view
+// one metre away.
+glm::ivec4 ambientLitSquareCentre(real::render::Renderer& renderer, glm::quat facing) {
+    const real::render::Mesh square = smallSquare(renderer);
+    const glm::vec3 centre = facing * glm::vec3{0.0F, 0.0F, -1.0F};
+    const glm::mat4 transform = translation(centre) * glm::mat4_cast(facing);
+    const std::array drawables{drawableOf(square, kLitBaseColor, transform)};
+    real::render::Camera camera = rightAngleCamera();
+    camera.orientation = facing;
+    camera.ev100 = kHemisphereEv100;
+    const auto capture =
+        renderer.captureFrame({.camera = camera,
+                               .drawables = drawables,
+                               .light = {.direction = {0.0F, -1.0F, 0.0F}, .illuminance = 0.0F},
+                               .ambient = kHemisphereAmbient,
+                               .toneMapper = real::render::ToneMapper::None});
+    REQUIRE(capture.has_value());
+    return pixelAt(*capture, {0.0F, 0.0F});
+}
+
+// What the hemisphere tests expect: the base colour times the given ambient luminance times the
+// camera's exposure.
+glm::ivec4 ambientLit(glm::vec3 luminance) {
+    const real::render::Camera camera{.ev100 = kHemisphereEv100};
+    const glm::vec3 exposed =
+        glm::vec3{kLitBaseColor} * luminance * real::render::exposureMultiplier(camera);
+    return expectedBytes(glm::vec4{exposed, 1.0F});
+}
+
+// The small square faces +Z; turning it a right angle about X makes it face up or down.
+constexpr glm::vec3 kXAxis{1.0F, 0.0F, 0.0F};
+constexpr float kRightAngle = std::numbers::pi_v<float> / 2.0F;
+
+} // namespace
+
+TEST_CASE("A surface facing up gets the sky's ambient light", "[render][gpu][lighting]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "ambient light test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const glm::quat facingUp = glm::angleAxis(-kRightAngle, kXAxis);
+    REQUIRE(glm::all(glm::epsilonEqual(facingUp * glm::vec3{0.0F, 0.0F, 1.0F},
+                                       glm::vec3{0.0F, 1.0F, 0.0F}, 1e-6F)));
+
+    CHECK(closeTo(ambientLitSquareCentre(*renderer, facingUp), ambientLit(kHemisphereAmbient.sky)));
+}
+
+TEST_CASE("A surface facing down gets the ground's ambient light", "[render][gpu][lighting]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "ambient light test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const glm::quat facingDown = glm::angleAxis(kRightAngle, kXAxis);
+    REQUIRE(glm::all(glm::epsilonEqual(facingDown * glm::vec3{0.0F, 0.0F, 1.0F},
+                                       glm::vec3{0.0F, -1.0F, 0.0F}, 1e-6F)));
+
+    CHECK(closeTo(ambientLitSquareCentre(*renderer, facingDown),
+                  ambientLit(kHemisphereAmbient.ground)));
+}
+
+TEST_CASE("A surface facing sideways gets the average of the sky's and the ground's ambient light",
+          "[render][gpu][lighting]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "ambient light test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    // Unturned, the square faces +Z, level with the horizon.
+    const glm::quat facingSideways{1.0F, 0.0F, 0.0F, 0.0F};
+
+    CHECK(closeTo(ambientLitSquareCentre(*renderer, facingSideways),
+                  ambientLit((kHemisphereAmbient.sky + kHemisphereAmbient.ground) / 2.0F)));
 }
 
 namespace {
@@ -715,7 +816,7 @@ glm::vec3 pbrNeutral(glm::vec3 color) {
     return glm::mix(color, glm::vec3{newPeak}, g);
 }
 
-// The pixel at the centre of a small square lit only by an ambient luminance of 1 nit and seen
+// The pixel at the centre of a small square lit only by an ambient light of 1 nit and seen
 // with an exposure multiplier of 1, so that the high dynamic range target holds exactly its base
 // colour, then tone mapped with the given tone mapper.
 glm::ivec4 toneMappedSquareCentre(real::render::Renderer& renderer, glm::vec4 baseColor,

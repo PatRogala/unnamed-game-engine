@@ -167,6 +167,19 @@ struct DirectionalLight {
     float illuminance = 100'000.0F;
 };
 
+// The frame's ambient light (see CONTEXT.md): light arriving from every direction at once,
+// standing in for what the sky and the ground scatter back, so that the sides the directional
+// light does not reach are not black. Each colour is linear, not sRGB-encoded, a luminance in nits
+// (cd/m²) and not negative. The default pairs with DirectionalLight's to make a clear noon: a blue
+// sky that gives a level surface about 16 000 lux, as a clear sky measures beside the sun, and a
+// darker, warmer ground, much of it in the shade of what stands on it.
+struct AmbientLight {
+    // What a surface facing straight up, along world +Y (docs/math-conventions.md), sees.
+    glm::vec3 sky{4000.0F, 5000.0F, 6500.0F};
+    // What a surface facing straight down sees.
+    glm::vec3 ground{2500.0F, 2200.0F, 1800.0F};
+};
+
 // How the exposed scene, whose colours may be far brighter than the display can show, becomes the
 // back buffer's colours (see "tone mapping" in CONTEXT.md).
 enum class ToneMapper : std::uint8_t {
@@ -197,15 +210,12 @@ struct FrameDesc {
     std::span<const Drawable> drawables{}; // NOLINT(readability-redundant-member-init)
     // Each pixel of a drawable is lit with Lambert diffuse in physical units
     // (docs/adr/0026-physically-based-shading-in-physical-light-units.md):
-    //   baseColor × ambientLuminance + baseColor / π × light.color × light.illuminance × max(0,
-    //   N·L)
+    //   baseColor × mix(ambient.ground, ambient.sky, N.y × 0.5 + 0.5)
+    //   + baseColor / π × light.color × light.illuminance × max(0, N·L)
     // with N the way its surface faces and L the way towards the light, both in world space. The
     // result is multiplied by the camera's exposureMultiplier() and then tone mapped.
     DirectionalLight light{};
-    // Linear, not sRGB-encoded, in nits (cd/m²): the luminance of light arriving equally from every
-    // direction, standing in for what the sky and the ground scatter back, so that the sides the
-    // directional light does not reach are not black. The default is about a clear sky's.
-    glm::vec3 ambientLuminance{4000.0F, 4000.0F, 4000.0F};
+    AmbientLight ambient{};
     // How the exposed scene becomes the back buffer's colours. It may change on any frame.
     ToneMapper toneMapper = ToneMapper::PbrNeutral;
     // The tool UI, from tool_ui::Context::endFrame(), drawn over the drawables; nothing if null.

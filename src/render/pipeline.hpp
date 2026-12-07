@@ -26,8 +26,9 @@ inline constexpr UINT kFrameConstantsParameter = 1;
 // indices in the descriptor heap of its mesh's vertex buffer and of its base colour texture.
 inline constexpr UINT kDrawConstantCount = 38;
 // How many 32-bit values the frame constants hold: the way towards the light, the light's
-// illuminance and the ambient luminance, each padded to four, then the camera's exposure.
-inline constexpr UINT kFrameConstantCount = 13;
+// illuminance and the ambient light's sky and ground luminances, each padded to four, then the
+// camera's exposure.
+inline constexpr UINT kFrameConstantCount = 17;
 // How many 32-bit values the tone map pass sets in the draw constants' root parameter: the frame's
 // clear colour, the index in the descriptor heap of the high dynamic range target, and the tone
 // mapper.
