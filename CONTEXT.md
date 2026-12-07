@@ -193,9 +193,15 @@ image does not tear.
 _Avoid_: Frame cap, frame limiter, sync interval (Direct3D's parameter)
 
 **Front face**:
-The side of a triangle from which its three corners appear in counterclockwise order. Only front
-faces are drawn; a triangle seen from behind is not drawn at all.
+The side of a triangle from which its three corners appear in counterclockwise order. Unless its
+material is double-sided, only front faces are drawn; a triangle seen from behind is not drawn at
+all.
 _Avoid_: Front side, visible side, outward side
+
+**Double-sided**:
+A material whose triangles are drawn from behind as well as from the front. Seen from behind, a
+surface is lit as if it faced the other way, so a leaf is lit on whichever side faces the viewer.
+_Avoid_: Two-sided, no culling, backface
 
 **Mesh**:
 Triangles in their own local space that the renderer keeps on the GPU across frames, from when the
@@ -216,6 +222,24 @@ scatters its base colour diffusely and reflects a little light specularly, uncol
 highlight from sharp (0) to wide (1). A material may also give off light of its own (emission, in
 nits), and may darken the ambient light where little of the sky and ground reach (occlusion).
 _Avoid_: Shader, surface, appearance
+
+**Coverage**:
+How much of a point a surface covers, from 0, none, to 1, all, given by its base colour's alpha.
+Where a surface covers only part of a point, what lies behind it shows through the rest.
+_Avoid_: Opacity, transparency (for the number), alpha (on its own)
+
+**Cut-out**:
+A material that is drawn only where its coverage reaches a threshold, and not at all elsewhere,
+such as a leaf cut out of a rectangle. It hides what is behind it and casts shadows, exactly as
+an opaque surface does, but only in the shape the threshold cuts.
+_Avoid_: Alpha test (the technique), masked, stencil
+
+**Transparent**:
+A material whose coverage lets what lies behind it show through, such as tinted glass or a decal
+that fades out. Its highlights and its emission fade with its coverage too. It is drawn over what
+is behind it, never casts a shadow, and is drawn correctly only when transparent surfaces do not
+cross one another.
+_Avoid_: Translucent (which lets light through scattered), see-through, alpha-blended
 
 **Texture**:
 An image the GPU samples while drawing, together with smaller copies of it, each half the size of
@@ -241,6 +265,7 @@ _Avoid_: Sun, light (on its own), point light (which comes from one place)
 A depth image rendered from the directional light, recording how far the light gets before it
 hits something. A point the camera sees is in shadow when the shadow map records something nearer
 the light than the point. Only the directional light casts shadows; ambient light never does.
+Transparent surfaces cast none.
 _Avoid_: Shadow texture, depth map (which could be the camera's), light map (which is baked light)
 
 **Cascade**:
