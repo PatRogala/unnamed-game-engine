@@ -1775,3 +1775,136 @@ TEST_CASE("A renderer with a smaller shadow map still casts shadows", "[render][
     CHECK(
         closeTo(pixelAt(capture, ndcOf(kBesideTheCaster, capture)), litFloorAt(kBesideTheCaster)));
 }
+
+namespace {
+
+// Whether every pixel of two captures of the same size is within the given number of steps of
+// the other's in every channel.
+bool everyPixelWithin(const real::render::FrameCapture& actual,
+                      const real::render::FrameCapture& expected, int steps) {
+    if (actual.pixelSize != expected.pixelSize) {
+        return false;
+    }
+    for (std::size_t offset = 0; offset < actual.pixels.size(); ++offset) {
+        if (std::abs(static_cast<int>(actual.pixels.at(offset)) -
+                     static_cast<int>(expected.pixels.at(offset))) > steps) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// A frame of the floor alone, lit by the given light and kLitAmbientLight, with the given shadows,
+// and nothing tone mapped.
+real::render::FrameCapture captureFloor(real::render::Renderer& renderer,
+                                        const real::render::Mesh& floor,
+                                        const real::render::DirectionalLight& light,
+                                        const real::render::Shadows& shadows) {
+    const std::array drawables{
+        real::render::Drawable{.mesh = &floor, .material = matte(kLitBaseColor)}};
+    auto capture = renderer.captureFrame({.camera = rightAngleCamera(),
+                                          .drawables = drawables,
+                                          .light = light,
+                                          .ambient = kLitAmbientLight,
+                                          .shadows = shadows,
+                                          .toneMapper = real::render::ToneMapper::None});
+    REQUIRE(capture.has_value());
+    return std::move(*capture);
+}
+
+} // namespace
+
+TEST_CASE("A floor the light grazes at 10 degrees does not shadow itself",
+          "[render][gpu][shadows]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "shadow test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    // 10 degrees below level, travelling away from the camera and to the right, so that the floor's
+    // depth seen from the light changes along both of the shadow map's axes.
+    const float elevation = std::numbers::pi_v<float> / 18.0F;
+    const real::render::DirectionalLight light{.direction = {std::cos(elevation) * 0.6F,
+                                                             -std::sin(elevation),
+                                                             -std::cos(elevation) * 0.8F},
+                                               .color = kLitLightColor,
+                                               .illuminance = kLitIlluminance};
+    const real::render::Mesh floor = floorUnderTheCamera(*renderer);
+
+    // With nothing between the floor and the light, every pixel is as lit as with shadows off.
+    const real::render::FrameCapture shadowed =
+        captureFloor(*renderer, floor, light, real::render::Shadows{});
+    const real::render::FrameCapture unshadowed =
+        captureFloor(*renderer, floor, light, {.enabled = false});
+    CHECK(everyPixelWithin(shadowed, unshadowed, 1));
+}
+
+TEST_CASE("A shadow's edge goes from shadowed to lit through values in between",
+          "[render][gpu][shadows]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "shadow test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const real::render::Mesh floor = floorUnderTheCamera(*renderer);
+    const real::render::Mesh caster =
+        levelSquare(*renderer, kUnderTheCaster + glm::vec3{0.0F, 0.5F, 0.0F}, 0.3F);
+    const real::render::FrameCapture capture =
+        captureShadowScene(*renderer, floor, caster, real::render::Shadows{});
+
+    // Along the floor from under the caster's middle to beside it, a centimetre at a time, across
+    // the caster's edge 0.3 m out.
+    bool startsShadowed = false;
+    bool endsLit = false;
+    int inBetween = 0;
+    constexpr int kSteps = 150;
+    for (int step = 0; step <= kSteps; ++step) {
+        const glm::vec3 point =
+            glm::mix(kUnderTheCaster, kBesideTheCaster, static_cast<float>(step) / kSteps);
+        const glm::ivec4 pixel = pixelAt(capture, ndcOf(point, capture));
+        const glm::ivec4 shadowed = shadowedFloorAt(point);
+        const glm::ivec4 lit = litFloorAt(point);
+        if (step == 0) {
+            startsShadowed = closeTo(pixel, shadowed);
+        }
+        if (step == kSteps) {
+            endsLit = closeTo(pixel, lit);
+        }
+        // Green is the channel the light changes most.
+        if (pixel.y > shadowed.y + 1 && pixel.y < lit.y - 1) {
+            ++inBetween;
+        }
+    }
+    CHECK(startsShadowed);
+    CHECK(endsLit);
+    CHECK(inBetween >= 1);
+}
+
+TEST_CASE("A depth bias set on one frame applies to that frame alone", "[render][gpu][shadows]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "shadow test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const real::render::Mesh floor = floorUnderTheCamera(*renderer);
+    const real::render::Mesh caster =
+        levelSquare(*renderer, kUnderTheCaster + glm::vec3{0.0F, 0.5F, 0.0F}, 0.3F);
+    const auto underTheCaster = [&](const real::render::Shadows& shadows) {
+        const real::render::FrameCapture capture =
+            captureShadowScene(*renderer, floor, caster, shadows);
+        return pixelAt(capture, ndcOf(kUnderTheCaster, capture));
+    };
+
+    // Far more than the half metre between the caster and the floor, at the caster's depth in the
+    // shadow map, so that the caster is pushed beyond the floor and shadows nothing.
+    const real::render::Shadows pushedAway{.constantDepthBias = 10'000'000};
+    CHECK(closeTo(underTheCaster(real::render::Shadows{}), shadowedFloorAt(kUnderTheCaster)));
+    CHECK(closeTo(underTheCaster(pushedAway), litFloorAt(kUnderTheCaster)));
+    CHECK(closeTo(underTheCaster(real::render::Shadows{}), shadowedFloorAt(kUnderTheCaster)));
+}

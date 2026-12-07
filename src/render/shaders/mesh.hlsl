@@ -86,13 +86,18 @@ struct FrameConstants {
     uint shadowsEnabled;
     // Where the shadow map's view is in the descriptor heap.
     uint shadowMapIndex;
+    // How far, in metres, the point looked up in the shadow map is moved along the mesh's normal.
+    float shadowNormalOffset;
+    // The spacing of the 3 × 3 grid of shadow map comparisons, in texture coordinates.
+    float shadowFilterSpacing;
 };
 
 ConstantBuffer<DrawConstants> draw : register(b0);
 ConstantBuffer<FrameConstants> frame : register(b1);
 // The root signature's static samplers. The first is linear between texels and mip levels, 8x
-// anisotropic, repeating outside 0 to 1. The second compares one shadow map texel with a depth,
-// with GREATER_EQUAL for reversed-Z, and counts a point outside the map as lit.
+// anisotropic, repeating outside 0 to 1. The second compares the four shadow map texels around a
+// point with a depth, with GREATER_EQUAL for reversed-Z, blends the four results bilinearly, and
+// counts a point outside the map as lit.
 SamplerState textureSampler : register(s0);
 SamplerComparisonState shadowSampler : register(s1);
 
@@ -210,17 +215,17 @@ float3 environmentBrdf(float3 f0, float roughness, float nDotV) {
 }
 
 // The way the surface faces at the pixel, in world space: the normal texture's direction, which is
-// in tangent space, turned into world space by the interpolated normal, tangent and bitangent. The
+// in tangent space, turned into world space by vertexNormal, the interpolated normal made one unit
+// long again, and the interpolated tangent and bitangent. The
 // tangent is made perpendicular to the normal again (Gram-Schmidt) before the bitangent is worked
 // out from the two. A tangent that interpolates to lie along the normal gives no axes, and the
 // normal is then used as it is, so that bad data cannot make the result NaN.
-float3 shadingNormal(Interpolated input) {
+float3 shadingNormal(Interpolated input, float3 vertexNormal) {
     const Texture2D<float4> normalTexture = ResourceDescriptorHeap[draw.normalTextureIndex];
     // Sampled before the branch below, as sampling needs its neighbours' texture coordinates.
     float3 tangentSpaceNormal = normalTexture.Sample(textureSampler, input.uv).xyz * 2.0 - 1.0;
     tangentSpaceNormal.xy *= draw.normalScale;
 
-    const float3 vertexNormal = normalize(input.worldNormal);
     const float3 alongSurface =
         input.worldTangent.xyz - vertexNormal * dot(vertexNormal, input.worldTangent.xyz);
     const float lengthSquared = dot(alongSurface, alongSurface);
@@ -242,20 +247,35 @@ float3 hemisphereLuminance(float3 direction) {
 }
 
 // How much of the directional light reaches a point: 1 where nothing blocks it, 0 where the shadow
-// map records something nearer the light, from one comparison with one texel. Beyond the shadow
+// map records something nearer the light, and in between across a shadow's edge. Beyond the shadow
 // distance, measured along the camera's line of sight, the map does not reach and every point is
 // lit; outside the map's sides the comparison sampler's border leaves it lit too.
-float shadow(float3 worldPosition) {
+//
+// The point looked up is first moved off its surface along the mesh's normal, which is the
+// surface's true facing rather than the normal texture's bumps (shadow acne, CONTEXT.md). Where the
+// light grazes the surface, depth in the shadow map changes fastest across it, and a move off it
+// takes the point the furthest towards the light, so the offset helps most where acne is worst.
+// The result is the average of a 3 × 3 grid of comparisons around the point (percentage-closer
+// filtering), each already the bilinear blend of four (docs/adr/0028-directional-light-shadows.md).
+float shadow(float3 worldPosition, float3 vertexNormal) {
     if (frame.shadowsEnabled == 0 ||
         dot(worldPosition - frame.cameraPosition, frame.cameraForward) > frame.shadowDistance) {
         return 1.0;
     }
+    const float3 lookedUp = worldPosition + vertexNormal * frame.shadowNormalOffset;
     // Orthographic, so w is 1 and needs no division. Clip-space +y points up the map, but texture
     // coordinates run down it.
-    const float4 clip = mul(frame.shadowClipFromWorld, float4(worldPosition, 1.0));
+    const float4 clip = mul(frame.shadowClipFromWorld, float4(lookedUp, 1.0));
     const float2 uv = clip.xy * float2(0.5, -0.5) + 0.5;
     const Texture2D<float> shadowMap = ResourceDescriptorHeap[frame.shadowMapIndex];
-    return shadowMap.SampleCmpLevelZero(shadowSampler, uv, clip.z);
+    float lit = 0.0;
+    [unroll] for (int y = -1; y <= 1; ++y) {
+        [unroll] for (int x = -1; x <= 1; ++x) {
+            const float2 offset = float2(x, y) * frame.shadowFilterSpacing;
+            lit += shadowMap.SampleCmpLevelZero(shadowSampler, uv + offset, clip.z);
+        }
+    }
+    return lit / 9.0;
 }
 
 // The directional light, in lux, and the hemisphere ambient light, in nits, shaded with the
@@ -288,7 +308,8 @@ float4 pixelMain(Interpolated input) : SV_Target {
     const float3 diffuseColor = baseColor.rgb * (1.0 - metallic);
     const float3 f0 = lerp(kDielectricF0, baseColor.rgb, metallic);
 
-    const float3 normal = shadingNormal(input);
+    const float3 vertexNormal = normalize(input.worldNormal);
+    const float3 normal = shadingNormal(input, vertexNormal);
     const float3 towardsView = normalize(frame.cameraPosition - input.worldPosition);
     // A normal interpolated across a curved surface can face slightly away from a camera that
     // still sees the triangle; a small floor keeps the visibility term finite there.
@@ -305,7 +326,7 @@ float4 pixelMain(Interpolated input) : SV_Target {
         const float3 specular =
             fresnel * ggxDistribution(nDotH, alpha) * smithVisibility(nDotL, nDotV, alpha);
         direct = (diffuse + specular) * frame.lightIlluminance.rgb * nDotL *
-                 shadow(input.worldPosition);
+                 shadow(input.worldPosition, vertexNormal);
     }
 
     const float3 reflected = reflect(-towardsView, normal);

@@ -60,7 +60,7 @@ The sandbox's frame, with the actions in bold:
 |      | `SetGraphicsRootSignature`                 | Binds the `bindless root signature`.                                                          |
 |      | `SetGraphicsRootConstantBufferView`        | Points the pixel shader at this frame slot's part of the `frame constants` buffer: the shadow map's matrix, the way towards the light, its illuminance in lux, the ambient light's sky and ground luminances in nits, the camera's exposure, position and forward direction, and the shadow settings. |
 | 6    | **`ClearDepthStencilView`**                | Fills the `shadow map` with 0: nothing blocks the light yet. This and the shadow pass below are left out of a frame with shadows off ([ADR-0028](adr/0028-directional-light-shadows.md)). |
-|      | `SetPipelineState`, `OMSetRenderTargets`   | Binds the `shadow pipeline`, which has no pixel shader, and draws into the `shadow map` alone, with no render target. |
+|      | `SetPipelineState`, `OMSetRenderTargets`   | Binds the `shadow pipeline`, which has no pixel shader and whose rasterizer pushes every depth away from the light by the frame's depth bias, and draws into the `shadow map` alone, with no render target. |
 |      | `RSSetViewports`, `RSSetScissorRects`      | Map clip space to the whole shadow map, 2048×2048 texels by default.                          |
 |      | **`DrawIndexedInstanced(n, 1, 0, 0, 0)`**  | **The shadow pass**: each drawable's mesh again, seen from the light, depth only. Each draw's root constants hold its `shadowClipFromWorld × transform` and its mesh's descriptor index. |
 |      | `Barrier`                                  | Moves the `shadow map` from `LAYOUT_DEPTH_STENCIL_WRITE` to `LAYOUT_SHADER_RESOURCE`, for the mesh pipeline's pixel shader to compare with. |
@@ -120,7 +120,8 @@ draw ran with, stage by stage:
 - **PS (pixel shader)**: `pixelMain`, which lights the material's base colour with the frame's
   light, darkened where the `shadow map` says something blocks it, and hemisphere ambient light,
   and multiplies the result by the camera's exposure. The shadow map is read through the heap and
-  compared through the root signature's second static sampler.
+  compared through the root signature's second static sampler, nine times per pixel, in a 3 × 3
+  grid around the point moved off its surface by the normal offset.
 - **OM (output merger)**: one render target, the `hdr target` (`R16G16B16A16_FLOAT`), blending
   off, and the `depth buffer` (`D32_FLOAT`), tested with `GREATER` for reversed-Z
   ([ADR-0017](adr/0017-depth-buffer-with-reversed-z.md)).

@@ -129,12 +129,13 @@ std::expected<ComPtr<ID3D12RootSignature>, Error> createRootSignature(ID3D12Devi
             .RegisterSpace = 0,
             .ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL,
         },
-        // The shadow map's: one texel, compared with the point's depth in the light's view, with no
-        // filtering yet. Reversed-Z puts what is nearer the light at greater depths, so a point is
-        // lit where its depth is at least the texel's. Outside the map the border's depth of 0,
-        // infinitely far from the light, leaves every point lit.
+        // The shadow map's: each of the four texels around the point is compared with the point's
+        // depth in the light's view, and the four results are blended bilinearly, which softens a
+        // shadow's edge across one texel. Reversed-Z puts what is nearer the light at greater
+        // depths, so a point is lit where its depth is at least the texel's. Outside the map the
+        // border's depth of 0, infinitely far from the light, leaves every point lit.
         {
-            .Filter = D3D12_FILTER_COMPARISON_MIN_MAG_MIP_POINT,
+            .Filter = D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT,
             .AddressU = D3D12_TEXTURE_ADDRESS_MODE_BORDER,
             .AddressV = D3D12_TEXTURE_ADDRESS_MODE_BORDER,
             .AddressW = D3D12_TEXTURE_ADDRESS_MODE_BORDER,
@@ -202,9 +203,17 @@ createMeshPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
 
 std::expected<ComPtr<ID3D12PipelineState>, Error>
 createShadowPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
-                     DXGI_FORMAT depthFormat) {
+                     DXGI_FORMAT depthFormat, int constantDepthBias, float slopeScaledDepthBias) {
+    REAL_ASSERT(constantDepthBias >= 0 && slopeScaledDepthBias >= 0.0F,
+                "a depth bias pushes depths away from the light, so it must not be negative");
     D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = meshPipelineDesc(rootSignature, depthFormat);
     desc.VS = bytecode(kShadowVertexShader);
+    // The shadow map is reversed-Z (docs/adr/0028-directional-light-shadows.md): nearer the light
+    // is a greater depth, so pushing a depth away from the light makes it smaller, and the biases
+    // are negated. The rasterizer adds them to every depth it writes; nothing clamps them.
+    desc.RasterizerState.DepthBias = -constantDepthBias;
+    desc.RasterizerState.SlopeScaledDepthBias = -slopeScaledDepthBias;
+    desc.RasterizerState.DepthBiasClamp = 0.0F;
     return createPipeline(device, desc, L"shadow pipeline");
 }
 

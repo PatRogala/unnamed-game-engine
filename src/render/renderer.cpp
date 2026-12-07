@@ -155,6 +155,8 @@ struct FrameConstants {
     glm::vec3 cameraForward{0.0F, 0.0F, -1.0F};
     std::uint32_t shadowsEnabled = 0;
     std::uint32_t shadowMapIndex = 0;
+    float shadowNormalOffset = 0.0F;
+    float shadowFilterSpacing = 0.0F;
 };
 static_assert(std::is_trivially_copyable_v<FrameConstants>);
 static_assert(offsetof(FrameConstants, shadowClipFromWorld) == 0);
@@ -168,7 +170,9 @@ static_assert(offsetof(FrameConstants, shadowDistance) == 35 * sizeof(float));
 static_assert(offsetof(FrameConstants, cameraForward) == 36 * sizeof(float));
 static_assert(offsetof(FrameConstants, shadowsEnabled) == 39 * sizeof(float));
 static_assert(offsetof(FrameConstants, shadowMapIndex) == 40 * sizeof(float));
-static_assert(sizeof(FrameConstants) == 41 * sizeof(float));
+static_assert(offsetof(FrameConstants, shadowNormalOffset) == 41 * sizeof(float));
+static_assert(offsetof(FrameConstants, shadowFilterSpacing) == 42 * sizeof(float));
+static_assert(sizeof(FrameConstants) == 43 * sizeof(float));
 // Each frame slot's constants start at a multiple of 256 bytes, as a constant buffer view needs.
 constexpr UINT64 kFrameConstantsStride = D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT;
 static_assert(sizeof(FrameConstants) <= kFrameConstantsStride);
@@ -353,6 +357,9 @@ struct RendererState {
     ComPtr<ID3D12RootSignature> rootSignature;
     ComPtr<ID3D12PipelineState> meshPipeline;
     ComPtr<ID3D12PipelineState> shadowPipeline;
+    // The depth bias shadowPipeline was created with, part of its pipeline state.
+    int shadowConstantDepthBias = 0;
+    float shadowSlopeScaledDepthBias = 0.0F;
     ComPtr<ID3D12PipelineState> toneMapPipeline;
     // The descriptors shaders find their resources through. The first kToolUiDescriptorCount
     // belong to the tool UI; the kResourceDescriptorCount after those to meshes and textures.
@@ -1075,12 +1082,17 @@ std::expected<void, Error> createDrawingResources(detail::RendererState& state) 
         return std::unexpected(pipeline.error());
     }
     state.meshPipeline = std::move(*pipeline);
+    // Created with the default bias; the first frame with another recreates it.
+    constexpr Shadows kDefaultShadows{};
     auto shadowPipeline = detail::createShadowPipeline(
-        *state.device.Get(), *state.rootSignature.Get(), kShadowMapDepthFormat);
+        *state.device.Get(), *state.rootSignature.Get(), kShadowMapDepthFormat,
+        kDefaultShadows.constantDepthBias, kDefaultShadows.slopeScaledDepthBias);
     if (!shadowPipeline) {
         return std::unexpected(shadowPipeline.error());
     }
     state.shadowPipeline = std::move(*shadowPipeline);
+    state.shadowConstantDepthBias = kDefaultShadows.constantDepthBias;
+    state.shadowSlopeScaledDepthBias = kDefaultShadows.slopeScaledDepthBias;
     auto toneMapPipeline = detail::createToneMapPipeline(
         *state.device.Get(), *state.rootSignature.Get(), kBackBufferViewFormat);
     if (!toneMapPipeline) {
@@ -1734,6 +1746,9 @@ FrameConstants frameConstants(const detail::RendererState& state, const FrameDes
     REAL_ASSERT(std::isfinite(frame.shadows.distance) &&
                     frame.shadows.distance > frame.camera.nearPlane,
                 "the shadow distance must be finite and beyond the camera's near plane");
+    REAL_ASSERT(std::isfinite(frame.shadows.normalOffset) && frame.shadows.normalOffset >= 0.0F &&
+                    std::isfinite(frame.shadows.filterRadius) && frame.shadows.filterRadius >= 0.0F,
+                "the shadows' normal offset and filter radius must be finite and not negative");
     FrameConstants constants{
         .shadowClipFromWorld = glm::mat4{1.0F},
         .towardsLight = -glm::normalize(frame.light.direction),
@@ -1750,6 +1765,12 @@ FrameConstants frameConstants(const detail::RendererState& state, const FrameDes
         constants.shadowClipFromWorld =
             shadowClipFromWorld(frame.camera, aspectRatio(state), frame.light.direction,
                                 frame.shadows.distance, state.shadowMapSize);
+        constants.shadowNormalOffset = frame.shadows.normalOffset *
+                                       shadowTexelSize(frame.camera, aspectRatio(state),
+                                                       frame.shadows.distance, state.shadowMapSize);
+        // Texture coordinates run from 0 to 1 across the whole map.
+        constants.shadowFilterSpacing =
+            frame.shadows.filterRadius / static_cast<float>(state.shadowMapSize);
     }
     return constants;
 }
@@ -1824,6 +1845,31 @@ const detail::MeshState* drawnMesh(const detail::RendererState& state, const Dra
     REAL_ASSERT(mesh.owner == &state,
                 "a drawable's mesh must be made by the renderer that draws it");
     return &mesh;
+}
+
+// Recreates the shadow pipeline if the frame's depth bias differs from the one it was created with,
+// which is part of its pipeline state; a frame with the same bias keeps it. Frames already
+// submitted may still draw with the old pipeline, so this first waits for the GPU to finish them:
+// a stall only on a frame whose bias changes, such as while a slider is dragged.
+std::expected<void, Error> updateShadowPipeline(detail::RendererState& state,
+                                                const Shadows& shadows) {
+    if (shadows.constantDepthBias == state.shadowConstantDepthBias &&
+        shadows.slopeScaledDepthBias == state.shadowSlopeScaledDepthBias) {
+        return {};
+    }
+    REAL_ASSERT(std::isfinite(shadows.slopeScaledDepthBias),
+                "the shadows' slope-scaled depth bias must be finite");
+    auto pipeline = detail::createShadowPipeline(*state.device.Get(), *state.rootSignature.Get(),
+                                                 kShadowMapDepthFormat, shadows.constantDepthBias,
+                                                 shadows.slopeScaledDepthBias);
+    if (!pipeline) {
+        return std::unexpected(pipeline.error());
+    }
+    state.waitForFence(state.lastFenceValue);
+    state.shadowPipeline = std::move(*pipeline);
+    state.shadowConstantDepthBias = shadows.constantDepthBias;
+    state.shadowSlopeScaledDepthBias = shadows.slopeScaledDepthBias;
+    return {};
 }
 
 // Records clearing the shadow map and drawing every drawable's mesh into it from the light, then
@@ -1956,6 +2002,13 @@ void recordToolUi(detail::RendererState& state, ImDrawData& ui,
 std::expected<void, Error> recordFrame(detail::RendererState& state, detail::FrameSlot& slot,
                                        UINT slotIndex, const FrameDesc& frame,
                                        const Readback* readback) {
+    // Without drawables there is nothing to cast a shadow or to receive one.
+    const bool drawsShadows = frame.shadows.enabled && !frame.drawables.empty();
+    if (drawsShadows) {
+        if (auto updated = updateShadowPipeline(state, frame.shadows); !updated) {
+            return std::unexpected(updated.error());
+        }
+    }
     if (const HRESULT result = slot.allocator->Reset(); FAILED(result)) {
         return std::unexpected(frameFailure(state, "ID3D12CommandAllocator::Reset", result));
     }
@@ -1978,8 +2031,6 @@ std::expected<void, Error> recordFrame(detail::RendererState& state, detail::Fra
     list.ClearDepthStencilView(dsvAt(state, kDepthBufferViewIndex), D3D12_CLEAR_FLAG_DEPTH,
                                kDepthClearValue, 0, 0, nullptr);
 
-    // Without drawables there is nothing to cast a shadow or to receive one.
-    const bool drawsShadows = frame.shadows.enabled && !frame.drawables.empty();
     const FrameConstants constants = frameConstants(state, frame, drawsShadows);
     recordRootSetup(state, writeFrameConstants(state, slotIndex, constants));
     if (drawsShadows) {

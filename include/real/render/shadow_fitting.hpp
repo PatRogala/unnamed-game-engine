@@ -28,6 +28,13 @@ struct BoundingSphere {
 [[nodiscard]] BoundingSphere viewBoundingSphere(const Camera& camera, float aspectRatio,
                                                 float shadowDistance);
 
+// The width, in metres, of one texel of a square shadow map of shadowMapSize texels along each side
+// fitted around viewBoundingSphere(), as shadowClipFromWorld() fits it: the sphere's diameter
+// divided by the number of texels. The shadow distance must be finite and beyond the near plane,
+// and shadowMapSize positive.
+[[nodiscard]] float shadowTexelSize(const Camera& camera, float aspectRatio, float shadowDistance,
+                                    int shadowMapSize);
+
 // Maps world space to the shadow map's clip space (see "shadow map" in CONTEXT.md): an orthographic
 // projection along lightDirection, the way the light travels, around viewBoundingSphere(), for a
 // square shadow map of shadowMapSize texels along each side.

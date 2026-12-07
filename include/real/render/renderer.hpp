@@ -251,6 +251,23 @@ struct Shadows {
     // the more of the scene the shadow map's texels must cover, and the coarser shadows get. Finite
     // and beyond the camera's near plane, or it is a programmer error.
     float distance = 50.0F;
+
+    // How far the shadow pass pushes what it draws away from the light, so that a lit surface does
+    // not shadow itself (see "shadow acne" in CONTEXT.md). Both are the rasterizer's depth bias:
+    // the constant one in steps of the least precision a 32-bit float depth has at the drawn
+    // triangle's depth, the slope-scaled one in multiples of how fast the triangle's depth changes
+    // across one shadow-map texel, which is greatest where the light grazes the surface. Too much
+    // of either detaches a shadow from the base of what casts it. Neither may be negative.
+    int constantDepthBias = 0;
+    float slopeScaledDepthBias = 2.0F;
+    // How far, in shadow-map texels, the point looked up in the shadow map is moved off its surface
+    // along the mesh's normal (before any normal texture), so that it sits nearer the light than
+    // the surface's own depth in the shadow map. Not negative.
+    float normalOffset = 1.0F;
+    // The spacing, in shadow-map texels, of the 3 × 3 grid of comparisons whose average is the
+    // shadow at a point: wider spreads a shadow's edge over more of the surface. Not negative; at 0
+    // only the hardware's own 2 × 2 comparison softens the edge.
+    float filterRadius = 1.0F;
 };
 
 // How the exposed scene, whose colours may be far brighter than the display can show, becomes the
@@ -301,10 +318,12 @@ struct FrameDesc {
     // transform flipping B as well; sky(X) = mix(ambient.ground, ambient.sky, X.y × 0.5 + 0.5),
     // envBRDF is Karis's
     // analytic fit of the specular a uniform environment reflects, and occlusion is
-    // mix(1, occlusionTexture.r, occlusionStrength), and shadow is 1 where the shadow map records
-    // nothing nearer the light than the point and 0 where it does, from a single comparison with
-    // the one texel the point falls in; with shadows off, beyond the shadow distance and outside
-    // the shadow map it is 1. Ambient and emitted light are never shadowed. The sum
+    // mix(1, occlusionTexture.r, occlusionStrength), and shadow is the average of a 3 × 3 grid of
+    // comparisons with the shadow map, filterRadius texels apart, each the hardware's bilinear
+    // blend of the four texels around it, each 1 where the shadow map records nothing nearer the
+    // light than the point and 0 where it does; the point compared is moved normalOffset texels
+    // along Nv first. With shadows off, beyond the shadow distance and outside the shadow map it is
+    // 1. Ambient and emitted light are never shadowed. The sum
     // direct + ambient + emitted is multiplied by the camera's exposureMultiplier() and then tone
     // mapped.
     DirectionalLight light{};
@@ -388,6 +407,8 @@ class Renderer {
     //   DeviceLost               the GPU stopped accepting work; the reason and DRED's report
     //                            are logged, and the renderer cannot be used any further
     //   SwapChainCreationFailed  the swap chain could not be resized to the window
+    //   PipelineCreationFailed   the shadow pass could not be set up for the frame's new depth
+    //                            bias, which is part of its pipeline state
     //   FrameFailed              a Direct3D call failed for another reason; it is logged
     [[nodiscard]] std::expected<FrameReport, Error> renderFrame(const FrameDesc& frame);
 
