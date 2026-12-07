@@ -28,6 +28,11 @@ struct Vertex {
     glm::vec3 normal{0.0F, 0.0F, 0.0F};
     // Where this corner lies on an image: (0, 0) is its top left, (1, 1) its bottom right.
     glm::vec2 uv{0.0F, 0.0F};
+    // The direction of increasing u along the surface (xyz, in local space, one unit long and
+    // perpendicular to the normal), and the sign (w, +1 or -1) that makes cross(normal, xyz) × w
+    // the bitangent, which points up the image, towards decreasing v. A normal texture's axes
+    // are these, as glTF defines them (docs/adr/0027-mikktspace-for-tangents.md).
+    glm::vec4 tangent{1.0F, 0.0F, 0.0F, 1.0F};
 };
 
 // Triangles in their own local space (see "mesh" in CONTEXT.md): every three indices make one
@@ -67,6 +72,13 @@ struct Material {
     std::optional<std::size_t> occlusionImage;
     // How far the occlusion image darkens, from 0, not at all, to 1, fully.
     float occlusionStrength = 1.0F;
+    // Index into Model::images of the image whose colour is, for each point, the direction the
+    // surface faces in its vertices' tangent space, each channel mapped from -1 to 1 onto 0 to 1,
+    // sampled with the vertices' uv. Its encoding is ColorEncoding::Linear.
+    std::optional<std::size_t> normalImage;
+    // Multiplies the normal image's x and y, tilting its normals further from the vertex normal,
+    // or less far.
+    float normalScale = 1.0F;
 };
 
 // The luminance in nits that an emissive factor of 1 stands for. glTF gives the factor no unit,
@@ -98,10 +110,14 @@ struct Model {
 // Reads a glTF 2.0 model from a .gltf file, with its external buffers and images resolved relative
 // to the file's folder, or from a .glb file. Each glTF primitive becomes one mesh, and the nodes of
 // the default scene (or of the first, if none is the default) become placements. Missing normals
-// become flat normals, missing texture coordinates (0, 0). Of glTF's extensions, only
+// become flat normals, missing texture coordinates (0, 0). Missing tangents are generated with
+// MikkTSpace for a primitive whose material has a normal image, as glTF asks; any other primitive
+// without them gets a tangent perpendicular to each normal. A file's tangents are ignored where its
+// normals are missing, as glTF also asks. Of glTF's extensions, only
 // KHR_materials_emissive_strength is read. What the engine cannot draw yet, such as points and
 // lines, skins, cameras, other extensions and material properties other than the base colour,
-// metallic, roughness, emission and occlusion, is left out, and one warning lists all of it.
+// metallic, roughness, emission, occlusion and normals, is left out, and one warning lists all of
+// it.
 //
 //   SourceMissing       the file does not exist
 //   SourceUnreadable    the file exists but could not be read

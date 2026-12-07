@@ -15,11 +15,13 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <initializer_list>
 #include <ios>
@@ -582,8 +584,8 @@ TEST_CASE("loadModel reads BoomBox.glb's emission and its occlusion packed with 
     const auto model = real::asset::loadModel(kAssets / "BoomBox.glb");
     REQUIRE(model.has_value());
 
-    // Only its normal texture is left out.
-    CHECK_THAT(log.text(), ContainsSubstring("normal textures"));
+    // Its emission, occlusion and normal texture are all read.
+    CHECK_THAT(log.text(), !ContainsSubstring("normal"));
     CHECK_THAT(log.text(), !ContainsSubstring("emission"));
     CHECK_THAT(log.text(), !ContainsSubstring("occlusion"));
 
@@ -596,5 +598,252 @@ TEST_CASE("loadModel reads BoomBox.glb's emission and its occlusion packed with 
     // Occlusion in red, roughness in green and metallic in blue, all in one image, decoded once.
     CHECK(material.occlusionImage == material.metallicRoughnessImage);
     CHECK(material.occlusionStrength == 1.0F);
-    REQUIRE(model->images.size() == 3);
+    REQUIRE(material.normalImage.has_value());
+    CHECK(model->images.at(*material.normalImage).encoding == real::asset::ColorEncoding::Linear);
+    REQUIRE(model->images.size() == 4);
+}
+
+namespace {
+
+// A mesh facing +Z to write as a test model: its corners' positions and texture coordinates, and,
+// if the file is to have them, their tangents.
+struct FlatMesh {
+    std::vector<glm::vec3> positions;
+    std::vector<glm::vec2> uvs;
+    std::vector<std::uint16_t> indices;
+    std::vector<glm::vec4> tangents;
+};
+
+template <typename T>
+void appendBytes(std::string& bytes, const std::vector<T>& values) {
+    if (values.empty()) {
+        return;
+    }
+    const std::size_t offset = bytes.size();
+    bytes.resize(offset + (values.size() * sizeof(T)));
+    std::memcpy(&bytes.at(offset), values.data(), values.size() * sizeof(T));
+}
+
+// Writes the mesh as model.gltf in the directory, every normal +Z, with one material whose normal
+// texture, if it has one, is a 1x1 image with the given scale. Returns the .gltf's path.
+std::filesystem::path writeFlatMesh(const TemporaryDirectory& directory, const FlatMesh& mesh,
+                                    bool normalTexture, float normalScale = 1.0F) {
+    std::string png;
+    constexpr std::array<std::uint8_t, 4> kFlat{128, 128, 255, 255};
+    REQUIRE(stbi_write_png_to_func(appendTo, &png, 1, 1, 4, kFlat.data(), 4) != 0);
+    writeFile(directory.path() / "normal.png", png);
+
+    const std::vector<glm::vec3> normals(mesh.positions.size(), glm::vec3{0.0F, 0.0F, 1.0F});
+    std::string bytes;
+    appendBytes(bytes, mesh.positions);
+    appendBytes(bytes, normals);
+    appendBytes(bytes, mesh.uvs);
+    appendBytes(bytes, mesh.indices);
+    appendBytes(bytes, mesh.tangents);
+    writeFile(directory.path() / "model.bin", bytes);
+
+    const std::size_t count = mesh.positions.size();
+    const std::size_t uvOffset = count * 24;
+    const std::size_t indexOffset = uvOffset + (count * 8);
+    const std::size_t tangentOffset = indexOffset + (mesh.indices.size() * 2);
+    const bool hasTangents = !mesh.tangents.empty();
+    const std::string material =
+        normalTexture
+            ? std::format(R"({{"normalTexture": {{"index": 0, "scale": {}}}}})", normalScale)
+            : "{}";
+    const std::string json = std::format(
+        R"({{
+        "asset": {{"version": "2.0"}},
+        "scenes": [{{"nodes": [0]}}],
+        "nodes": [{{"mesh": 0}}],
+        "meshes": [{{"primitives": [{{
+            "attributes": {{"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2{}}},
+            "indices": 3, "material": 0}}]}}],
+        "materials": [{}],
+        "textures": [{{"source": 0}}],
+        "images": [{{"uri": "normal.png"}}],
+        "accessors": [
+            {{"bufferView": 0, "componentType": 5126, "count": {}, "type": "VEC3",
+              "min": [-10, -10, -10], "max": [10, 10, 10]}},
+            {{"bufferView": 1, "componentType": 5126, "count": {}, "type": "VEC3"}},
+            {{"bufferView": 2, "componentType": 5126, "count": {}, "type": "VEC2"}},
+            {{"bufferView": 3, "componentType": 5123, "count": {}, "type": "SCALAR"}}{}
+        ],
+        "bufferViews": [
+            {{"buffer": 0, "byteOffset": 0, "byteLength": {}}},
+            {{"buffer": 0, "byteOffset": {}, "byteLength": {}}},
+            {{"buffer": 0, "byteOffset": {}, "byteLength": {}}},
+            {{"buffer": 0, "byteOffset": {}, "byteLength": {}}}{}
+        ],
+        "buffers": [{{"uri": "model.bin", "byteLength": {}}}]
+    }})",
+        hasTangents ? R"(, "TANGENT": 4)" : "", material, count, count, count, mesh.indices.size(),
+        hasTangents ? std::format(R"(,
+            {{"bufferView": 4, "componentType": 5126, "count": {}, "type": "VEC4"}})",
+                                  mesh.tangents.size())
+                    : "",
+        count * 12, count * 12, count * 12, uvOffset, count * 8, indexOffset,
+        mesh.indices.size() * 2,
+        hasTangents ? std::format(R"(,
+            {{"buffer": 0, "byteOffset": {}, "byteLength": {}}})",
+                                  tangentOffset, mesh.tangents.size() * 16)
+                    : "",
+        bytes.size());
+    const std::filesystem::path path = directory.path() / "model.gltf";
+    writeFile(path, json);
+    return path;
+}
+
+// A square one unit across facing +Z, with the image's top left on its top left corner, as glTF
+// lays images out: u runs along +X, v down, along -Y.
+FlatMesh texturedSquare() {
+    return {.positions = {{0.0F, 0.0F, 0.0F},
+                          {1.0F, 0.0F, 0.0F},
+                          {1.0F, 1.0F, 0.0F},
+                          {0.0F, 1.0F, 0.0F}},
+            .uvs = {{0.0F, 1.0F}, {1.0F, 1.0F}, {1.0F, 0.0F}, {0.0F, 0.0F}},
+            .indices = {0, 1, 2, 0, 2, 3},
+            .tangents = {}};
+}
+
+// Whether the tangent is close to the given direction and has the given bitangent sign.
+bool tangentIs(const glm::vec4& tangent, glm::vec3 direction, float sign) {
+    return glm::length(glm::vec3{tangent} - direction) < 1e-4F && tangent.w == sign;
+}
+
+} // namespace
+
+TEST_CASE("loadModel generates tangents along +U for a primitive with a normal texture",
+          "[asset][model][tangent]") {
+    const TemporaryDirectory directory;
+    const auto path = writeFlatMesh(directory, texturedSquare(), true, 0.5F);
+
+    const real::tests::CapturedLog log(real::log::Category::Asset);
+    const auto model = real::asset::loadModel(path);
+    REQUIRE(model.has_value());
+    CHECK(log.text().empty());
+
+    REQUIRE(model->materials.size() == 1);
+    const real::asset::Material& material = model->materials.front();
+    REQUIRE(material.normalImage.has_value());
+    CHECK(model->images.at(*material.normalImage).encoding == real::asset::ColorEncoding::Linear);
+    CHECK(material.normalScale == 0.5F);
+
+    REQUIRE(model->meshes.size() == 1);
+    const real::asset::Mesh& mesh = model->meshes.front();
+    // Every corner agrees, so none is split.
+    CHECK(mesh.vertices.size() == 4);
+    for (const real::asset::Vertex& vertex : mesh.vertices) {
+        // Along +U, which is +X, and perpendicular to the normal.
+        CHECK(tangentIs(vertex.tangent, {1.0F, 0.0F, 0.0F}, 1.0F));
+        CHECK_THAT(glm::dot(glm::vec3{vertex.tangent}, vertex.normal), WithinAbs(0.0, 1e-6));
+        // The bitangent points up the image, towards decreasing v, which is +Y.
+        const glm::vec3 bitangent =
+            glm::cross(vertex.normal, glm::vec3{vertex.tangent}) * vertex.tangent.w;
+        CHECK(glm::length(bitangent - glm::vec3{0.0F, 1.0F, 0.0F}) < 1e-4F);
+    }
+}
+
+TEST_CASE("loadModel splits the vertices where mirrored texture coordinates meet",
+          "[asset][model][tangent]") {
+    // Two squares side by side along X, sharing the edge at x = 0. The image is mirrored about
+    // that edge: u runs along +X on the right and along -X on the left, as when a model's two
+    // halves share one half of a texture.
+    const FlatMesh strip{
+        .positions = {{-1.0F, 0.0F, 0.0F},
+                      {0.0F, 0.0F, 0.0F},
+                      {1.0F, 0.0F, 0.0F},
+                      {-1.0F, 1.0F, 0.0F},
+                      {0.0F, 1.0F, 0.0F},
+                      {1.0F, 1.0F, 0.0F}},
+        .uvs = {{1.0F, 1.0F}, {0.0F, 1.0F}, {1.0F, 1.0F}, {1.0F, 0.0F}, {0.0F, 0.0F}, {1.0F, 0.0F}},
+        .indices = {0, 1, 4, 0, 4, 3, 1, 2, 5, 1, 5, 4},
+        .tangents = {}};
+    const TemporaryDirectory directory;
+    const auto model = real::asset::loadModel(writeFlatMesh(directory, strip, true));
+    REQUIRE(model.has_value());
+
+    REQUIRE(model->meshes.size() == 1);
+    const real::asset::Mesh& mesh = model->meshes.front();
+    // The two corners on the shared edge are each split in two.
+    CHECK(mesh.vertices.size() == 8);
+    REQUIRE(mesh.indices.size() == 12);
+    for (std::size_t corner = 0; corner < mesh.indices.size(); ++corner) {
+        const real::asset::Vertex& vertex = mesh.vertices.at(mesh.indices.at(corner));
+        const bool left = corner < 6;
+        CAPTURE(corner);
+        // Along +U either way, and both bitangents point up the image, +Y, so on the left, where
+        // +U is -X, the sign is -1.
+        CHECK(tangentIs(vertex.tangent, {left ? -1.0F : 1.0F, 0.0F, 0.0F}, left ? -1.0F : 1.0F));
+    }
+    // Splitting kept each corner where it was.
+    CHECK(mesh.vertices.at(mesh.indices.at(1)).position == glm::vec3{0.0F, 0.0F, 0.0F});
+    CHECK(mesh.vertices.at(mesh.indices.at(6)).position == glm::vec3{0.0F, 0.0F, 0.0F});
+    CHECK(mesh.indices.at(1) != mesh.indices.at(6));
+}
+
+TEST_CASE("loadModel keeps a file's tangents", "[asset][model][tangent]") {
+    FlatMesh square = texturedSquare();
+    // Not what MikkTSpace would give, so that keeping them shows.
+    square.tangents.assign(4, glm::vec4{0.0F, 1.0F, 0.0F, -0.9F});
+    const TemporaryDirectory directory;
+    const auto model = real::asset::loadModel(writeFlatMesh(directory, square, true));
+    REQUIRE(model.has_value());
+
+    REQUIRE(model->meshes.size() == 1);
+    const real::asset::Mesh& mesh = model->meshes.front();
+    CHECK(mesh.vertices.size() == 4);
+    for (const real::asset::Vertex& vertex : mesh.vertices) {
+        // A sign that is a little off is read as the sign it is closest to.
+        CHECK(vertex.tangent == glm::vec4{0.0F, 1.0F, 0.0F, -1.0F});
+    }
+}
+
+TEST_CASE("loadModel gives a primitive without a normal texture tangents perpendicular to its "
+          "normals",
+          "[asset][model][tangent]") {
+    const auto model = real::asset::loadModel(kAssets / "Box.glb");
+    REQUIRE(model.has_value());
+
+    REQUIRE(model->meshes.size() == 1);
+    for (const real::asset::Vertex& vertex : model->meshes.front().vertices) {
+        CHECK_THAT(glm::length(glm::vec3{vertex.tangent}), WithinAbs(1.0, 1e-5));
+        CHECK_THAT(glm::dot(glm::vec3{vertex.tangent}, vertex.normal), WithinAbs(0.0, 1e-5));
+        CHECK(std::abs(vertex.tangent.w) == 1.0F);
+    }
+}
+
+TEST_CASE("loadModel keeps NormalTangentMirrorTest.glb's own tangents", "[asset][model][tangent]") {
+    const auto model = real::asset::loadModel(kAssets / "NormalTangentMirrorTest.glb");
+    REQUIRE(model.has_value());
+
+    REQUIRE(model->meshes.size() == 1);
+    const real::asset::Mesh& mesh = model->meshes.front();
+    // As many vertices as the file has: its tangents are used, so none is split.
+    CHECK(mesh.vertices.size() == 2770);
+    REQUIRE(model->materials.at(mesh.material).normalImage.has_value());
+    // Its spheres' halves are mirrored, so both bitangent signs appear.
+    CHECK(std::ranges::any_of(
+        mesh.vertices, [](const real::asset::Vertex& vertex) { return vertex.tangent.w == 1.0F; }));
+    CHECK(std::ranges::any_of(mesh.vertices, [](const real::asset::Vertex& vertex) {
+        return vertex.tangent.w == -1.0F;
+    }));
+}
+
+TEST_CASE("loadModel generates NormalTangentTest.glb's tangents with MikkTSpace",
+          "[asset][model][tangent]") {
+    const auto model = real::asset::loadModel(kAssets / "NormalTangentTest.glb");
+    REQUIRE(model.has_value());
+
+    REQUIRE(model->meshes.size() == 1);
+    const real::asset::Mesh& mesh = model->meshes.front();
+    REQUIRE(model->materials.at(mesh.material).normalImage.has_value());
+    // At least the file's vertices, and more where MikkTSpace splits them.
+    CHECK(mesh.vertices.size() >= 3983);
+    CHECK(mesh.indices.size() == 23322);
+    for (const real::asset::Vertex& vertex : mesh.vertices) {
+        CHECK_THAT(glm::length(glm::vec3{vertex.tangent}), WithinAbs(1.0, 1e-4));
+        CHECK_THAT(glm::dot(glm::vec3{vertex.tangent}, vertex.normal), WithinAbs(0.0, 1e-4));
+        CHECK(std::abs(vertex.tangent.w) == 1.0F);
+    }
 }

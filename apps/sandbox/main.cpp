@@ -292,7 +292,10 @@ struct GpuModel {
 static_assert(sizeof(real::asset::Vertex) == sizeof(real::render::Vertex));
 
 real::render::Vertex toRenderVertex(const real::asset::Vertex& vertex) {
-    return {.position = vertex.position, .normal = vertex.normal, .uv = vertex.uv};
+    return {.position = vertex.position,
+            .normal = vertex.normal,
+            .uv = vertex.uv,
+            .tangent = vertex.tangent};
 }
 
 // Creates the model's meshes and its images' textures on the GPU. Logs what failed and returns
@@ -390,7 +393,9 @@ std::vector<real::render::Drawable> modelDrawables(const real::asset::Model& mod
                           .emissive = material.emissive,
                           .emissiveTexture = texture(material.emissiveImage),
                           .occlusionTexture = texture(material.occlusionImage),
-                          .occlusionStrength = material.occlusionStrength},
+                          .occlusionStrength = material.occlusionStrength,
+                          .normalTexture = texture(material.normalImage),
+                          .normalScale = material.normalScale},
              .transform = worldFromModel * placement.transform});
     }
     return drawables;
@@ -400,7 +405,21 @@ std::vector<real::render::Drawable> modelDrawables(const real::asset::Model& mod
 struct PlacedModel {
     GpuModel gpu;
     real::editor::Bounds bounds;
+    // Where the model's drawables start in the scene's, and each one's normal texture, so that
+    // normal mapping can be turned off and on again.
+    std::size_t firstDrawable = 0;
+    std::vector<const real::render::Texture*> normalTextures;
 };
+
+// Gives the model's drawables their normal textures, or takes them away, so that the model can be
+// compared with and without them.
+void mapNormals(std::vector<real::render::Drawable>& drawables, const PlacedModel& model,
+                bool enabled) {
+    for (std::size_t index = 0; index < model.normalTextures.size(); ++index) {
+        drawables.at(model.firstDrawable + index).material.normalTexture =
+            enabled ? model.normalTextures.at(index) : nullptr;
+    }
+}
 
 // Loads the model at path, creates it on the GPU and stands it at kModelSpot, adding a drawable
 // for each of its placements to the end of drawables. Logs why and returns nothing, leaving
@@ -429,12 +448,19 @@ std::optional<PlacedModel> addModel(real::render::Renderer& renderer,
     const glm::vec3 offset = kModelSpot - bottomCentre;
     const std::vector<real::render::Drawable> added =
         modelDrawables(*model, *gpu, glm::translate(glm::mat4{1.0F}, offset));
+    const std::size_t firstDrawable = drawables.size();
     drawables.insert(drawables.end(), added.begin(), added.end());
+    std::vector<const real::render::Texture*> normalTextures(added.size());
+    std::ranges::transform(
+        added, normalTextures.begin(),
+        [](const real::render::Drawable& drawable) { return drawable.material.normalTexture; });
     REAL_LOG_INFO(Application, "loaded the model '{}': {} meshes, {} placements, {} images",
                   path.string(), model->meshes.size(), model->placements.size(),
                   model->images.size());
     return PlacedModel{.gpu = std::move(*gpu),
-                       .bounds = {.min = bounds->min + offset, .max = bounds->max + offset}};
+                       .bounds = {.min = bounds->min + offset, .max = bounds->max + offset},
+                       .firstDrawable = firstDrawable,
+                       .normalTextures = std::move(normalTextures)};
 }
 
 // The fly camera's controls (README.md#running-the-sandbox). They steer only while flying;
@@ -595,9 +621,10 @@ constexpr std::array kToneMapperChoices{
 // The Rendering panel: how frames are presented and how the exposed scene is tone mapped. Turning
 // vsync on or off applies from this frame on and is logged (docs/adr/0020-turning-vsync-off.md),
 // as does picking another tone mapper
-// (docs/adr/0026-physically-based-shading-in-physical-light-units.md). Call it between the tool
-// UI's beginFrame() and endFrame().
-void showRenderingPanel(bool& vsync, real::render::ToneMapper& toneMapper) {
+// (docs/adr/0026-physically-based-shading-in-physical-light-units.md), and turning the model's
+// normal maps off and on, to compare (docs/adr/0027-mikktspace-for-tangents.md). Call it between
+// the tool UI's beginFrame() and endFrame().
+void showRenderingPanel(bool& vsync, real::render::ToneMapper& toneMapper, bool& normalMapping) {
     const ImGuiViewport& viewport = *ImGui::GetMainViewport();
     const float margin = ImGui::GetFontSize() / 2.0F;
     // In the bottom-left corner, out of the way of the camera panel above it.
@@ -626,6 +653,9 @@ void showRenderingPanel(bool& vsync, real::render::ToneMapper& toneMapper) {
             }
         }
         ImGui::EndCombo();
+    }
+    if (ImGui::Checkbox("Normal maps", &normalMapping)) {
+        REAL_LOG_INFO(Application, "normal maps {}", normalMapping ? "on" : "off");
     }
     ImGui::End();
 }
@@ -1108,6 +1138,7 @@ bool run(const Options& options) {
     Lighting lighting = defaultLighting();
     CubeSurface cubeSurface;
     real::render::ToneMapper toneMapper = real::render::FrameDesc{}.toneMapper;
+    bool normalMapping = true;
     bool vsync = options.vsync;
     if (!vsync) {
         REAL_LOG_INFO(Application, "vsync off");
@@ -1149,7 +1180,7 @@ bool run(const Options& options) {
         // Panels dock to the window's edges; the scene stays visible in the middle.
         ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
         showCameraPanel(editorCamera, startingView, startingPivotDistance);
-        showRenderingPanel(vsync, toneMapper);
+        showRenderingPanel(vsync, toneMapper, normalMapping);
         showLightingPanel(lighting, editorCamera);
         showMaterialPanel(cubeSurface);
         showStatsOverlay(stats.latest(), vsync);
@@ -1157,6 +1188,9 @@ bool run(const Options& options) {
         const float seconds = std::chrono::duration<float>(runTime).count();
         placeCubes(*scene, seconds);
         surfaceCubes(*scene, cubeSurface);
+        if (model) {
+            mapNormals(scene->drawables, *model, normalMapping);
+        }
         // Over a dark blue, in linear colour, that is easy to tell apart from a window nothing
         // was presented to.
         const real::render::FrameDesc frame{.clearColor = {0.01F, 0.02F, 0.08F, 1.0F},

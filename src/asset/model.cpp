@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -36,6 +37,8 @@
 #include <utility>
 #include <variant>
 #include <vector>
+
+#include <mikktspace.h>
 
 namespace real::asset {
 namespace {
@@ -143,7 +146,7 @@ std::expected<const fastgltf::Accessor*, Error> findAttribute(const fastgltf::As
 void noteIgnoredAttributes(const fastgltf::Primitive& primitive, Omissions& omissions) {
     for (const fastgltf::Attribute& attribute : primitive.attributes) {
         const std::string_view name = attribute.name;
-        if (name == "POSITION" || name == "NORMAL" || name == "TEXCOORD_0") {
+        if (name == "POSITION" || name == "NORMAL" || name == "TANGENT" || name == "TEXCOORD_0") {
             continue;
         }
         if (name.starts_with("TEXCOORD_")) {
@@ -181,7 +184,8 @@ std::expected<std::vector<Vertex>, Error> readVertices(const fastgltf::Asset& as
 
     const auto normals = findAttribute(asset, primitive, "NORMAL", fastgltf::AccessorType::Vec3);
     const auto uvs = findAttribute(asset, primitive, "TEXCOORD_0", fastgltf::AccessorType::Vec2);
-    for (const auto& attribute : {normals, uvs}) {
+    const auto tangents = findAttribute(asset, primitive, "TANGENT", fastgltf::AccessorType::Vec4);
+    for (const auto& attribute : {normals, uvs, tangents}) {
         if (!attribute) {
             return std::unexpected(attribute.error());
         }
@@ -199,6 +203,14 @@ std::expected<std::vector<Vertex>, Error> readVertices(const fastgltf::Asset& as
     if (*uvs != nullptr) {
         fastgltf::iterateAccessorWithIndex<glm::vec2>(
             asset, **uvs, [&](glm::vec2 uv, std::size_t index) { vertices.at(index).uv = uv; });
+    }
+    if (*tangents != nullptr) {
+        fastgltf::iterateAccessorWithIndex<glm::vec4>(
+            asset, **tangents, [&](glm::vec4 tangent, std::size_t index) {
+                // glTF asks for exactly +1 or -1; a file that is a little off still says which.
+                tangent.w = tangent.w < 0.0F ? -1.0F : 1.0F;
+                vertices.at(index).tangent = tangent;
+            });
     }
     return vertices;
 }
@@ -270,9 +282,147 @@ std::expected<Mesh, Error> withFlatNormals(const Mesh& mesh) {
     return flat;
 }
 
+// A tangent perpendicular to the normal, with a bitangent sign of +1. Without a normal texture
+// nothing depends on which way it points; +X is kept where it is perpendicular already.
+glm::vec4 perpendicularTangent(glm::vec3 normal) {
+    // The axis furthest from the normal of the two, so that what is left of it is never short.
+    const glm::vec3 axis =
+        std::abs(normal.x) < 0.9F ? glm::vec3{1.0F, 0.0F, 0.0F} : glm::vec3{0.0F, 1.0F, 0.0F};
+    return {glm::normalize(axis - (normal * glm::dot(normal, axis))), 1.0F};
+}
+
+// What MikkTSpace reads a mesh through and writes its tangents to: one for each corner of each
+// triangle, in the order of the mesh's indices.
+struct TangentGeneration {
+    const Mesh* mesh = nullptr;
+    std::vector<glm::vec4> cornerTangents;
+};
+
+TangentGeneration& generationOf(const SMikkTSpaceContext* context) {
+    return *static_cast<TangentGeneration*>(context->m_pUserData);
+}
+
+std::size_t cornerIndex(int face, int corner) {
+    return (static_cast<std::size_t>(face) * 3) + static_cast<std::size_t>(corner);
+}
+
+const Vertex& vertexAt(const SMikkTSpaceContext* context, int face, int corner) {
+    const Mesh& mesh = *generationOf(context).mesh;
+    return mesh.vertices.at(mesh.indices.at(cornerIndex(face, corner)));
+}
+
+int faceCount(const SMikkTSpaceContext* context) {
+    // generateTangents() has checked that the count fits.
+    return static_cast<int>(generationOf(context).mesh->indices.size() / 3);
+}
+
+int cornersOfFace(const SMikkTSpaceContext* /*context*/, int /*face*/) {
+    return 3;
+}
+
+void positionAt(const SMikkTSpaceContext* context, float* out, int face, int corner) {
+    const glm::vec3& position = vertexAt(context, face, corner).position;
+    std::ranges::copy(std::array{position.x, position.y, position.z}, out);
+}
+
+void normalAt(const SMikkTSpaceContext* context, float* out, int face, int corner) {
+    const glm::vec3& normal = vertexAt(context, face, corner).normal;
+    std::ranges::copy(std::array{normal.x, normal.y, normal.z}, out);
+}
+
+// MikkTSpace's bitangent follows its second texture coordinate. glTF's v runs down the image while
+// a normal texture's +Y points up it, so v is flipped (docs/adr/0027-mikktspace-for-tangents.md).
+void texCoordAt(const SMikkTSpaceContext* context, float* out, int face, int corner) {
+    const glm::vec2& uv = vertexAt(context, face, corner).uv;
+    std::ranges::copy(std::array{uv.x, 1.0F - uv.y}, out);
+}
+
+void setTangent(const SMikkTSpaceContext* context, const float* tangent, float sign, int face,
+                int corner) {
+    const glm::vec3 direction{tangent[0], tangent[1], tangent[2]};
+    // MikkTSpace leaves the tangent zero where no triangle sharing the corner has area in both
+    // space and texture space; any perpendicular one will do there.
+    const glm::vec4 result =
+        glm::dot(direction, direction) > 0.0F
+            ? glm::vec4{direction, sign}
+            : glm::vec4{glm::vec3{perpendicularTangent(vertexAt(context, face, corner).normal)},
+                        sign};
+    generationOf(context).cornerTangents.at(cornerIndex(face, corner)) = result;
+}
+
+// Gives the mesh MikkTSpace's tangents, as glTF asks for a primitive with a normal texture but no
+// tangents. MikkTSpace gives each corner of each triangle its own; a vertex whose corners get
+// different ones, as where mirrored UVs meet, is split into one copy for each, and vertices no
+// triangle uses keep a perpendicular tangent.
+std::expected<void, Error> generateTangents(Mesh& mesh) {
+    for (Vertex& vertex : mesh.vertices) {
+        vertex.tangent = perpendicularTangent(vertex.normal);
+    }
+    if (mesh.indices.empty()) {
+        return {};
+    }
+    if (mesh.indices.size() / 3 > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        REAL_LOG_ERROR(Asset, "a primitive has {} triangles, more than MikkTSpace can take",
+                       mesh.indices.size() / 3);
+        return std::unexpected(Error::InvalidGeometry);
+    }
+
+    TangentGeneration generation{.mesh = &mesh,
+                                 .cornerTangents = std::vector<glm::vec4>(mesh.indices.size())};
+    SMikkTSpaceInterface callbacks{.m_getNumFaces = faceCount,
+                                   .m_getNumVerticesOfFace = cornersOfFace,
+                                   .m_getPosition = positionAt,
+                                   .m_getNormal = normalAt,
+                                   .m_getTexCoord = texCoordAt,
+                                   .m_setTSpaceBasic = setTangent,
+                                   .m_setTSpace = nullptr};
+    const SMikkTSpaceContext context{.m_pInterface = &callbacks, .m_pUserData = &generation};
+    // It fails only when it cannot allocate its working memory; the perpendicular tangents stay.
+    if (genTangSpaceDefault(&context) == 0) {
+        REAL_LOG_WARN(Asset, "MikkTSpace could not generate a primitive's tangents; its normal "
+                             "texture will be lit wrongly");
+        return {};
+    }
+
+    // For each vertex the file had, its copies so far, each with a different tangent.
+    std::vector<std::vector<std::uint32_t>> copiesOf(mesh.vertices.size());
+    for (std::size_t corner = 0; corner < mesh.indices.size(); ++corner) {
+        const std::uint32_t original = mesh.indices.at(corner);
+        const glm::vec4& tangent = generation.cornerTangents.at(corner);
+        std::vector<std::uint32_t>& copies = copiesOf.at(original);
+        if (const auto same = std::ranges::find_if(
+                copies,
+                [&](std::uint32_t copy) { return mesh.vertices.at(copy).tangent == tangent; });
+            same != copies.end()) {
+            mesh.indices.at(corner) = *same;
+            continue;
+        }
+        if (copies.empty()) {
+            mesh.vertices.at(original).tangent = tangent;
+            copies.push_back(original);
+            continue;
+        }
+        if (mesh.vertices.size() > kMaxIndex) {
+            REAL_LOG_ERROR(Asset, "a primitive has more vertices than 32-bit indices reach once "
+                                  "they are split where their tangents differ");
+            return std::unexpected(Error::InvalidGeometry);
+        }
+        Vertex copy = mesh.vertices.at(original);
+        copy.tangent = tangent;
+        const auto index = static_cast<std::uint32_t>(mesh.vertices.size());
+        mesh.vertices.push_back(copy);
+        copies.push_back(index);
+        mesh.indices.at(corner) = index;
+    }
+    return {};
+}
+
+// `needsTangents` says whether the primitive's material has a normal image, which is drawn wrongly
+// with any tangents but the file's or MikkTSpace's.
 std::expected<Mesh, Error> convertPrimitive(const fastgltf::Asset& asset,
                                             const fastgltf::Primitive& primitive,
-                                            std::size_t material, Omissions& omissions) {
+                                            std::size_t material, bool needsTangents,
+                                            Omissions& omissions) {
     noteIgnoredAttributes(primitive, omissions);
 
     auto vertices = readVertices(asset, primitive);
@@ -286,8 +436,25 @@ std::expected<Mesh, Error> convertPrimitive(const fastgltf::Asset& asset,
 
     Mesh mesh{
         .vertices = std::move(*vertices), .indices = std::move(*indices), .material = material};
-    if (primitive.findAttribute("NORMAL") == primitive.attributes.end()) {
-        return withFlatNormals(mesh);
+    const bool hasNormals = primitive.findAttribute("NORMAL") != primitive.attributes.end();
+    // glTF asks that a file's tangents be ignored where its normals are missing.
+    const bool hasTangents =
+        hasNormals && primitive.findAttribute("TANGENT") != primitive.attributes.end();
+    if (!hasNormals) {
+        auto flat = withFlatNormals(mesh);
+        if (!flat) {
+            return std::unexpected(flat.error());
+        }
+        mesh = std::move(*flat);
+    }
+    if (hasTangents) {
+        return mesh;
+    }
+    if (needsTangents) {
+        return generateTangents(mesh).transform([&] { return std::move(mesh); });
+    }
+    for (Vertex& vertex : mesh.vertices) {
+        vertex.tangent = perpendicularTangent(vertex.normal);
     }
     return mesh;
 }
@@ -335,9 +502,6 @@ std::expected<Image, Error> decodeGltfImage(const fastgltf::Asset& asset,
 }
 
 void noteIgnoredMaterialProperties(const fastgltf::Material& material, Omissions& omissions) {
-    if (material.normalTexture.has_value()) {
-        omissions.add("normal textures");
-    }
     if (material.alphaMode != fastgltf::AlphaMode::Opaque) {
         omissions.add("alpha modes other than opaque");
     }
@@ -384,6 +548,19 @@ class ImageDecoder {
         return slot;
     }
 
+    // Sets image to what textureImage() gives for the texture in one of a material's slots, or
+    // leaves it empty if the slot has none. Slots differ in what else they hold, and fastgltf
+    // keeps some in an optional and some in a boxed_optional.
+    template <typename Slot>
+    std::expected<void, Error> slotImage(const Slot& slot, ColorEncoding encoding, Model& model,
+                                         Omissions& omissions, std::optional<std::size_t>& image) {
+        if (!slot.has_value()) {
+            return {};
+        }
+        return textureImage(*slot, encoding, model, omissions)
+            .transform([&](std::optional<std::size_t> index) { image = index; });
+    }
+
   private:
     const fastgltf::Asset* m_asset;
     std::filesystem::path m_directory;
@@ -415,43 +592,40 @@ std::expected<void, Error> convertMaterials(const fastgltf::Asset& asset,
                                  kEmissiveLuminance * gltfMaterial.emissiveStrength,
                      .emissiveImage = {},
                      .occlusionImage = {},
-                     .occlusionStrength = 1.0F});
+                     .occlusionStrength = 1.0F,
+                     .normalImage = {},
+                     .normalScale = 1.0F});
 
-        if (pbr.baseColorTexture.has_value()) {
-            auto image =
-                decoder.textureImage(*pbr.baseColorTexture, ColorEncoding::Srgb, model, omissions);
-            if (!image) {
-                return std::unexpected(image.error());
-            }
-            material.baseColorImage = *image;
-        }
-        if (pbr.metallicRoughnessTexture.has_value()) {
-            auto image = decoder.textureImage(*pbr.metallicRoughnessTexture, ColorEncoding::Linear,
-                                              model, omissions);
-            if (!image) {
-                return std::unexpected(image.error());
-            }
-            material.metallicRoughnessImage = *image;
-        }
-
-        if (gltfMaterial.emissiveTexture.has_value()) {
-            auto image = decoder.textureImage(*gltfMaterial.emissiveTexture, ColorEncoding::Srgb,
-                                              model, omissions);
-            if (!image) {
-                return std::unexpected(image.error());
-            }
-            material.emissiveImage = *image;
+        auto decoded =
+            decoder
+                .slotImage(pbr.baseColorTexture, ColorEncoding::Srgb, model, omissions,
+                           material.baseColorImage)
+                .and_then([&] {
+                    return decoder.slotImage(pbr.metallicRoughnessTexture, ColorEncoding::Linear,
+                                             model, omissions, material.metallicRoughnessImage);
+                })
+                .and_then([&] {
+                    return decoder.slotImage(gltfMaterial.emissiveTexture, ColorEncoding::Srgb,
+                                             model, omissions, material.emissiveImage);
+                })
+                .and_then([&] {
+                    return decoder.slotImage(gltfMaterial.occlusionTexture, ColorEncoding::Linear,
+                                             model, omissions, material.occlusionImage);
+                })
+                .and_then([&] {
+                    return decoder.slotImage(gltfMaterial.normalTexture, ColorEncoding::Linear,
+                                             model, omissions, material.normalImage);
+                });
+        if (!decoded) {
+            return std::unexpected(decoded.error());
         }
         if (gltfMaterial.occlusionTexture.has_value()) {
-            auto image = decoder.textureImage(*gltfMaterial.occlusionTexture, ColorEncoding::Linear,
-                                              model, omissions);
-            if (!image) {
-                return std::unexpected(image.error());
-            }
-            material.occlusionImage = *image;
             // glTF allows only 0 to 1; a file outside it is held to that range.
             material.occlusionStrength =
                 std::clamp(gltfMaterial.occlusionTexture->strength, 0.0F, 1.0F);
+        }
+        if (gltfMaterial.normalTexture.has_value()) {
+            material.normalScale = gltfMaterial.normalTexture->scale;
         }
     }
     return {};
@@ -478,8 +652,9 @@ convertMeshes(const fastgltf::Asset& asset, Model& model, Omissions& omissions) 
             }
             const std::size_t material =
                 primitive.materialIndex.has_value() ? *primitive.materialIndex : *defaultMaterial;
+            const bool needsTangents = model.materials.at(material).normalImage.has_value();
 
-            auto mesh = convertPrimitive(asset, primitive, material, omissions);
+            auto mesh = convertPrimitive(asset, primitive, material, needsTangents, omissions);
             if (!mesh) {
                 return std::unexpected(mesh.error());
             }

@@ -24,19 +24,21 @@ inline constexpr UINT kFrameConstantsParameter = 1;
 // How many 32-bit values the draw constants hold: the drawable's clipFromLocal matrix (16), the top
 // three rows of its transform (12), its material's base colour (4), the indices in the descriptor
 // heap of its mesh's vertex buffer and of its base colour texture, its metallic and roughness, the
-// indices of its metallic-roughness, emissive and occlusion textures, its occlusion strength, and
-// its emissive luminance (3).
-inline constexpr UINT kDrawConstantCount = 43;
-// How many 32-bit values the frame constants hold: the way towards the light, the light's
-// illuminance and the ambient light's sky and ground luminances, each padded to four, then the
-// camera's position and exposure.
-inline constexpr UINT kFrameConstantCount = 20;
+// indices of its metallic-roughness, emissive and occlusion textures, its occlusion strength, its
+// emissive luminance (3), its normal scale, and the index of its normal texture.
+inline constexpr UINT kDrawConstantCount = 45;
+// How many 32-bit values the frame constants hold: the way towards the light (3) and the exposure,
+// the light's illuminance and the ambient light's sky and ground luminances, each padded to four,
+// then the camera's position (3).
+inline constexpr UINT kFrameConstantCount = 19;
 // How many 32-bit values the tone map pass sets in the draw constants' root parameter: the frame's
 // clear colour, the index in the descriptor heap of the high dynamic range target, and the tone
 // mapper.
 inline constexpr UINT kToneMapConstantCount = 6;
 static_assert(kToneMapConstantCount <= kDrawConstantCount);
-// Direct3D 12 allows a root signature 64 32-bit values in all.
+// Direct3D 12 allows a root signature 64 32-bit values in all, which these use up. Another material
+// input needs the material's values moved out of the root signature, into a buffer the draw
+// constants point to.
 static_assert(kDrawConstantCount + kFrameConstantCount <= 64);
 
 // The one root signature every pipeline uses. It lets shaders index the CBV/SRV/UAV descriptor

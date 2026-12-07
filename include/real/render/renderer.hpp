@@ -55,7 +55,8 @@ struct RendererDesc {
 };
 
 // One corner of a mesh's triangles. The renderer copies it to the GPU byte for byte, so its layout
-// is fixed: 32 bytes, tightly packed (docs/adr/0022-meshes-materials-and-textures-on-the-gpu.md).
+// is fixed: 48 bytes, tightly packed (docs/adr/0022-meshes-materials-and-textures-on-the-gpu.md,
+// docs/adr/0027-mikktspace-for-tangents.md).
 struct Vertex {
     // In the mesh's local space, in metres (docs/adr/0014-camera-and-transforms-on-the-gpu.md).
     glm::vec3 position{0.0F, 0.0F, 0.0F};
@@ -64,6 +65,12 @@ struct Vertex {
     // Where this corner lies on a texture: (0, 0) is the texture's top left, (1, 1) its bottom
     // right.
     glm::vec2 uv{0.0F, 0.0F};
+    // The axes of the normal texture at this corner (see Material::normalTexture): xyz is the
+    // direction of increasing u, in local space, one unit long and perpendicular to the normal;
+    // w, +1 or -1, makes cross(normal, xyz) × w the bitangent, the direction up the texture,
+    // towards decreasing v. A mesh drawn without a normal texture still needs one perpendicular
+    // to the normal, but which way it points does not matter.
+    glm::vec4 tangent{1.0F, 0.0F, 0.0F, 1.0F};
 };
 
 // Triangles the renderer keeps on the GPU (see "mesh" in CONTEXT.md), made by
@@ -178,6 +185,15 @@ struct Material {
     // is multiplied by mix(1, occlusion, occlusionStrength). A value outside 0 to 1 is a
     // programmer error. Without a texture it changes nothing.
     float occlusionStrength = 1.0F;
+    // Which way the surface faces at each point, relative to its mesh's normals: red, green and
+    // blue hold x, y and z in the tangent space of the mesh's vertices (see Vertex::tangent), each
+    // mapped from -1 to 1 onto 0 to 1, so that (128, 128, 255) faces along the vertex normal.
+    // Sampled like the base colour texture; borrowed like it; it must have been made with
+    // ColorEncoding::Linear. Without one, the renderer samples a 1x1 texture of (128, 128, 255).
+    const Texture* normalTexture = nullptr;
+    // Multiplies the normal texture's x and y before the normal is made one unit long again:
+    // above 1 its bumps stand out more, below 1 less, and 0 flattens them.
+    float normalScale = 1.0F;
 };
 
 // A mesh drawn with a material where a transform places it, for one frame (see "drawable" in
@@ -252,6 +268,8 @@ struct FrameDesc {
     // surface faces, V the way towards the camera, L the way towards the light, H the half vector
     // between V and L and R the reflection of V about N, all in world space, and the material's
     // inputs after their textures:
+    //   n = normalTexture × 2 − 1, with n.xy × normalScale
+    //   N = normalize(n.x × T + n.y × B + n.z × Nv)
     //   diffuse colour  c = baseColor × (1 − metallic)
     //   specular colour F0 = mix(0.04, baseColor, metallic)
     //   F = F0 + (1 − F0)(1 − V·H)^5, Schlick's Fresnel
@@ -259,7 +277,10 @@ struct FrameDesc {
     //   direct  = ((1 − F) × c / π + F × D × Vis) × light.color × light.illuminance × max(0, N·L)
     //   ambient = (c × sky(N) + sky(R) × envBRDF(F0, roughness, N·V)) × occlusion
     //   emitted = emissive
-    // where sky(X) = mix(ambient.ground, ambient.sky, X.y × 0.5 + 0.5), envBRDF is Karis's
+    // where Nv is the mesh's normal, T its tangent made perpendicular to Nv and B = cross(Nv, T) ×
+    // tangent.w, each between the triangle's corners and in world space, with a mirroring
+    // transform flipping B as well; sky(X) = mix(ambient.ground, ambient.sky, X.y × 0.5 + 0.5),
+    // envBRDF is Karis's
     // analytic fit of the specular a uniform environment reflects, and occlusion is
     // mix(1, occlusionTexture.r, occlusionStrength). The sum direct + ambient + emitted is
     // multiplied by the camera's exposureMultiplier() and then tone mapped.

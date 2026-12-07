@@ -3,16 +3,20 @@
 // base colour texture (docs/adr/0022-meshes-materials-and-textures-on-the-gpu.md), shaded with
 // glTF's metallic-roughness BRDF, lit by the frame's directional light and ambient light in
 // physical units, plus the light the material gives off itself, and exposed by the camera
-// (docs/adr/0026-physically-based-shading-in-physical-light-units.md). There is no input layout:
+// (docs/adr/0026-physically-based-shading-in-physical-light-units.md), with each pixel facing the
+// way the material's normal texture says (docs/adr/0027-mikktspace-for-tangents.md). There is no input layout:
 // the vertex shader reads its vertex from the mesh's structured buffer, which it finds in the
 // descriptor heap at the index the renderer passes as a root constant, and the pixel shader finds
 // its textures the same way.
 
-// Must match real::render::Vertex byte for byte; a structured buffer packs it tightly, 32 bytes.
+// Must match real::render::Vertex byte for byte; a structured buffer packs it tightly, 48 bytes.
 struct Vertex {
     float3 position; // the mesh's local space
     float3 normal;   // the mesh's local space, one unit long
     float2 uv;       // (0, 0) is the texture's top left
+    // xyz: the direction of increasing u, in the mesh's local space; w: +1 or -1, the sign that
+    // makes cross(normal, xyz) × w point up the texture.
+    float4 tangent;
 };
 
 // The root constants, set once per draw. Must match DrawConstants in renderer.cpp byte for byte.
@@ -46,14 +50,21 @@ struct DrawConstants {
     float occlusionStrength;
     // The material's emissive luminance, in nits, linear. It starts a 16-byte row of its own.
     float3 emissive;
+    // Multiplies the normal texture's x and y.
+    float normalScale;
+    // Where the material's normal texture's view is, or the flat normal one's: the direction the
+    // surface faces in tangent space, each channel mapped from -1 to 1 onto 0 to 1, linear.
+    uint normalTextureIndex;
 };
 
 // The root constants, set once per frame. Must match FrameConstants in renderer.cpp byte for byte.
-// Each colour or direction fills a 16-byte row whose w is unused; the camera's position and the
-// exposure share the last row.
+// The direction towards the light shares its 16-byte row with the exposure; each colour fills a
+// row whose w is unused; the camera's position is last, alone.
 struct FrameConstants {
     // World space, one unit long: the opposite of the way the light travels.
-    float4 towardsLight;
+    float3 towardsLight;
+    // The camera's exposure as a multiplier, 1 / (1.2 × 2^EV100).
+    float exposure;
     // Linear, in lux: the light's tint times its illuminance.
     float4 lightIlluminance;
     // Linear, in nits: the ambient light a surface facing straight up sees, and one facing
@@ -62,8 +73,6 @@ struct FrameConstants {
     float4 groundLuminance;
     // World space, in metres.
     float3 cameraPosition;
-    // The camera's exposure as a multiplier, 1 / (1.2 × 2^EV100).
-    float exposure;
 };
 
 ConstantBuffer<DrawConstants> draw : register(b0);
@@ -79,21 +88,34 @@ struct Interpolated {
     float3 worldPosition : POSITION;
     // World space; no longer one unit long once interpolated across a triangle.
     float3 worldNormal : NORMAL;
+    // xyz in world space, neither one unit long nor quite perpendicular to the normal once
+    // interpolated; w the bitangent's sign in world space.
+    float4 worldTangent : TANGENT;
     float2 uv : TEXCOORD;
 };
+
+// The sign of the determinant of the transform's upper 3x3: -1 if it mirrors, +1 if it does not.
+float mirroring(float3x3 rotationScale) {
+    return sign(dot(rotationScale[0], cross(rotationScale[1], rotationScale[2])));
+}
 
 // Turns a normal from local to world space so that it stays perpendicular to its surface when the
 // transform scales unevenly. That takes the inverse transpose of the transform's upper 3x3; its
 // cofactor matrix is the same times the determinant, and the length does not matter, since the
 // pixel shader normalizes it. Rows r0, r1, r2 have the cofactor rows r1×r2, r2×r0, r0×r1. The
 // determinant's sign keeps the normal pointing out of a mirrored surface.
-float3 worldNormalFromLocal(float3 normal) {
-    const float3x3 rotationScale = (float3x3)draw.worldFromLocal;
+float3 worldNormalFromLocal(float3x3 rotationScale, float3 normal) {
     const float3x3 cofactor = float3x3(cross(rotationScale[1], rotationScale[2]),
                                        cross(rotationScale[2], rotationScale[0]),
                                        cross(rotationScale[0], rotationScale[1]));
-    const float determinant = dot(rotationScale[0], cofactor[0]);
-    return mul(cofactor, normal) * sign(determinant);
+    return mul(cofactor, normal) * mirroring(rotationScale);
+}
+
+// Turns a tangent from local to world space. Its direction lies along the surface, so the
+// transform's upper 3x3 turns it as it turns the surface. The bitangent is a cross product, which
+// a mirror turns the other way from everything else, so a mirroring transform flips its sign too.
+float4 worldTangentFromLocal(float3x3 rotationScale, float4 tangent) {
+    return float4(mul(rotationScale, tangent.xyz), tangent.w * mirroring(rotationScale));
 }
 
 // The draw is indexed and starts at vertex 0, so SV_VertexID is the index value itself.
@@ -104,7 +126,9 @@ Interpolated vertexMain(uint vertexId : SV_VertexID) {
     Interpolated output;
     output.position = mul(draw.clipFromLocal, float4(vertex.position, 1.0));
     output.worldPosition = mul(draw.worldFromLocal, float4(vertex.position, 1.0));
-    output.worldNormal = worldNormalFromLocal(vertex.normal);
+    const float3x3 rotationScale = (float3x3)draw.worldFromLocal;
+    output.worldNormal = worldNormalFromLocal(rotationScale, vertex.normal);
+    output.worldTangent = worldTangentFromLocal(rotationScale, vertex.tangent);
     output.uv = vertex.uv;
     return output;
 }
@@ -162,6 +186,31 @@ float3 environmentBrdf(float3 f0, float roughness, float nDotV) {
     return f0 * ab.x + ab.y;
 }
 
+// The way the surface faces at the pixel, in world space: the normal texture's direction, which is
+// in tangent space, turned into world space by the interpolated normal, tangent and bitangent. The
+// tangent is made perpendicular to the normal again (Gram-Schmidt) before the bitangent is worked
+// out from the two. A tangent that interpolates to lie along the normal gives no axes, and the
+// normal is then used as it is, so that bad data cannot make the result NaN.
+float3 shadingNormal(Interpolated input) {
+    const Texture2D<float4> normalTexture = ResourceDescriptorHeap[draw.normalTextureIndex];
+    // Sampled before the branch below, as sampling needs its neighbours' texture coordinates.
+    float3 tangentSpaceNormal = normalTexture.Sample(textureSampler, input.uv).xyz * 2.0 - 1.0;
+    tangentSpaceNormal.xy *= draw.normalScale;
+
+    const float3 vertexNormal = normalize(input.worldNormal);
+    const float3 alongSurface =
+        input.worldTangent.xyz - vertexNormal * dot(vertexNormal, input.worldTangent.xyz);
+    const float lengthSquared = dot(alongSurface, alongSurface);
+    if (lengthSquared < 1e-12) {
+        return vertexNormal;
+    }
+    const float3 tangent = alongSurface * rsqrt(lengthSquared);
+    const float3 bitangent =
+        cross(vertexNormal, tangent) * (input.worldTangent.w < 0.0 ? -1.0 : 1.0);
+    return normalize(tangentSpaceNormal.x * tangent + tangentSpaceNormal.y * bitangent +
+                     tangentSpaceNormal.z * vertexNormal);
+}
+
 // The hemisphere ambient light's luminance seen looking along a direction. Tilted θ from straight
 // up, a surface gets (1 + cos θ) / 2 of its light from the sky and the rest from the ground, so
 // blending by y × 0.5 + 0.5 is exact for a sky and a ground that are each uniform.
@@ -185,7 +234,7 @@ float3 hemisphereLuminance(float3 direction) {
 // buffer's colours. Every surface is drawn opaque, so alpha is written as 1: the target is
 // cleared to an alpha of 0, and the tone map pass shows the clear colour where nothing was drawn.
 // The base colour and emissive textures' sRGB views decode their texels to linear before they are
-// filtered; the metallic-roughness and occlusion textures' views leave them as they are.
+// filtered; the metallic-roughness, occlusion and normal textures' views leave them as they are.
 float4 pixelMain(Interpolated input) : SV_Target {
     const Texture2D<float4> baseColorTexture = ResourceDescriptorHeap[draw.baseColorTextureIndex];
     const float4 baseColor = draw.baseColor * baseColorTexture.Sample(textureSampler, input.uv);
@@ -199,16 +248,16 @@ float4 pixelMain(Interpolated input) : SV_Target {
     const float3 diffuseColor = baseColor.rgb * (1.0 - metallic);
     const float3 f0 = lerp(kDielectricF0, baseColor.rgb, metallic);
 
-    const float3 normal = normalize(input.worldNormal);
+    const float3 normal = shadingNormal(input);
     const float3 towardsView = normalize(frame.cameraPosition - input.worldPosition);
     // A normal interpolated across a curved surface can face slightly away from a camera that
     // still sees the triangle; a small floor keeps the visibility term finite there.
     const float nDotV = max(dot(normal, towardsView), 1e-4);
 
     float3 direct = float3(0.0, 0.0, 0.0);
-    const float nDotL = dot(normal, frame.towardsLight.xyz);
+    const float nDotL = dot(normal, frame.towardsLight);
     if (nDotL > 0.0) {
-        const float3 halfVector = normalize(towardsView + frame.towardsLight.xyz);
+        const float3 halfVector = normalize(towardsView + frame.towardsLight);
         const float nDotH = saturate(dot(normal, halfVector));
         const float vDotH = saturate(dot(towardsView, halfVector));
         const float3 fresnel = schlickFresnel(f0, vDotH);

@@ -1,6 +1,7 @@
 find_package(fastgltf CONFIG REQUIRED)
 find_package(glm CONFIG REQUIRED)
 find_package(imgui CONFIG REQUIRED)
+find_package(mikktspace CONFIG REQUIRED)
 find_package(SDL3 CONFIG REQUIRED)
 # directx-headers is found by cmake/AgilitySdk.cmake.
 find_package(spdlog CONFIG REQUIRED)
@@ -75,6 +76,12 @@ target_link_libraries(real_engine
 target_link_libraries(real_engine
     PRIVATE
         fastgltf::fastgltf)
+
+# PRIVATE because MikkTSpace appears only in src/asset/model.cpp, which generates the tangents of
+# meshes with normal textures. See docs/adr/0027-mikktspace-for-tangents.md.
+target_link_libraries(real_engine
+    PRIVATE
+        mikktspace::mikktspace)
 
 # fastgltf's headers convert 16-bit floats with _Float16 when the compiler has it. On x86, clang
 # turns those conversions into calls to helpers in its own runtime library, compiler-rt, which
