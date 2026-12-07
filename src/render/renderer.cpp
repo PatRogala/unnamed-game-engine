@@ -436,9 +436,10 @@ struct RendererState {
     UINT64 timestampFrequency = 0;
 
     ComPtr<ID3D12RootSignature> rootSignature;
-    ComPtr<ID3D12PipelineState> meshPipeline;
-    ComPtr<ID3D12PipelineState> shadowPipeline;
-    // The depth bias shadowPipeline was created with, part of its pipeline state.
+    // The drawables' pipelines, one for each Culling, indexed by it.
+    std::array<ComPtr<ID3D12PipelineState>, detail::kCullingCount> meshPipelines;
+    std::array<ComPtr<ID3D12PipelineState>, detail::kCullingCount> shadowPipelines;
+    // The depth bias shadowPipelines were created with, part of their pipeline state.
     int shadowConstantDepthBias = 0;
     float shadowSlopeScaledDepthBias = 0.0F;
     ComPtr<ID3D12PipelineState> backgroundPipeline;
@@ -1158,7 +1159,38 @@ std::expected<void, Error> createSwapChain(detail::RendererState& state) {
     return {};
 }
 
-// The root signature, the pipeline, and the descriptor heap shaders read through. See
+using PipelinesByCulling = std::array<ComPtr<ID3D12PipelineState>, detail::kCullingCount>;
+
+constexpr std::array kCullings{detail::Culling::BackFaces, detail::Culling::None};
+static_assert(kCullings.size() == detail::kCullingCount);
+
+constexpr std::size_t cullingIndex(detail::Culling culling) {
+    return static_cast<std::size_t>(culling);
+}
+
+// A double-sided material is seen from behind too, so none of its triangles are culled
+// (docs/adr/0030-cut-out-and-transparent-materials.md).
+detail::Culling cullingOf(const Material& material) {
+    return material.doubleSided ? detail::Culling::None : detail::Culling::BackFaces;
+}
+
+// The shadow pipelines, one for each Culling, with the shadows' depth bias.
+std::expected<PipelinesByCulling, Error> createShadowPipelines(const detail::RendererState& state,
+                                                               const Shadows& shadows) {
+    PipelinesByCulling pipelines;
+    for (const detail::Culling culling : kCullings) {
+        auto pipeline = detail::createShadowPipeline(
+            *state.device.Get(), *state.rootSignature.Get(), kShadowMapDepthFormat, culling,
+            shadows.constantDepthBias, shadows.slopeScaledDepthBias);
+        if (!pipeline) {
+            return std::unexpected(pipeline.error());
+        }
+        pipelines.at(cullingIndex(culling)) = std::move(*pipeline);
+    }
+    return pipelines;
+}
+
+// The root signature, the pipelines, and the descriptor heap shaders read through. See
 // docs/adr/0013-drawing-the-first-triangle.md.
 std::expected<void, Error> createDrawingResources(detail::RendererState& state) {
     auto rootSignature = detail::createRootSignature(*state.device.Get());
@@ -1167,21 +1199,21 @@ std::expected<void, Error> createDrawingResources(detail::RendererState& state) 
     }
     state.rootSignature = std::move(*rootSignature);
 
-    auto pipeline = detail::createMeshPipeline(*state.device.Get(), *state.rootSignature.Get(),
-                                               kHdrTargetFormat, kDepthFormat);
-    if (!pipeline) {
-        return std::unexpected(pipeline.error());
+    for (const detail::Culling culling : kCullings) {
+        auto pipeline = detail::createMeshPipeline(*state.device.Get(), *state.rootSignature.Get(),
+                                                   kHdrTargetFormat, kDepthFormat, culling);
+        if (!pipeline) {
+            return std::unexpected(pipeline.error());
+        }
+        state.meshPipelines.at(cullingIndex(culling)) = std::move(*pipeline);
     }
-    state.meshPipeline = std::move(*pipeline);
-    // Created with the default bias; the first frame with another recreates it.
+    // Created with the default bias; the first frame with another recreates them.
     constexpr Shadows kDefaultShadows{};
-    auto shadowPipeline = detail::createShadowPipeline(
-        *state.device.Get(), *state.rootSignature.Get(), kShadowMapDepthFormat,
-        kDefaultShadows.constantDepthBias, kDefaultShadows.slopeScaledDepthBias);
-    if (!shadowPipeline) {
-        return std::unexpected(shadowPipeline.error());
+    auto shadowPipelines = createShadowPipelines(state, kDefaultShadows);
+    if (!shadowPipelines) {
+        return std::unexpected(shadowPipelines.error());
     }
-    state.shadowPipeline = std::move(*shadowPipeline);
+    state.shadowPipelines = std::move(*shadowPipelines);
     state.shadowConstantDepthBias = kDefaultShadows.constantDepthBias;
     state.shadowSlopeScaledDepthBias = kDefaultShadows.slopeScaledDepthBias;
     auto backgroundPipeline = detail::createBackgroundPipeline(
@@ -2577,10 +2609,10 @@ const detail::MeshState* drawnMesh(const detail::RendererState& state, const Dra
     return &mesh;
 }
 
-// Recreates the shadow pipeline if the frame's depth bias differs from the one it was created with,
-// which is part of its pipeline state; a frame with the same bias keeps it. Frames already
-// submitted may still draw with the old pipeline, so this first waits for the GPU to finish them:
-// a stall only on a frame whose bias changes, such as while a slider is dragged.
+// Recreates the shadow pipelines if the frame's depth bias differs from the one they were created
+// with, which is part of their pipeline state; a frame with the same bias keeps them. Frames
+// already submitted may still draw with the old pipelines, so this first waits for the GPU to
+// finish them: a stall only on a frame whose bias changes, such as while a slider is dragged.
 std::expected<void, Error> updateShadowPipeline(detail::RendererState& state,
                                                 const Shadows& shadows) {
     if (shadows.constantDepthBias == state.shadowConstantDepthBias &&
@@ -2589,14 +2621,12 @@ std::expected<void, Error> updateShadowPipeline(detail::RendererState& state,
     }
     REAL_ASSERT(std::isfinite(shadows.slopeScaledDepthBias),
                 "the shadows' slope-scaled depth bias must be finite");
-    auto pipeline = detail::createShadowPipeline(*state.device.Get(), *state.rootSignature.Get(),
-                                                 kShadowMapDepthFormat, shadows.constantDepthBias,
-                                                 shadows.slopeScaledDepthBias);
-    if (!pipeline) {
-        return std::unexpected(pipeline.error());
+    auto pipelines = createShadowPipelines(state, shadows);
+    if (!pipelines) {
+        return std::unexpected(pipelines.error());
     }
     state.waitForFence(state.lastFenceValue);
-    state.shadowPipeline = std::move(*pipeline);
+    state.shadowPipelines = std::move(*pipelines);
     state.shadowConstantDepthBias = shadows.constantDepthBias;
     state.shadowSlopeScaledDepthBias = shadows.slopeScaledDepthBias;
     return {};
@@ -2610,7 +2640,6 @@ void recordShadowMaps(detail::RendererState& state, const FrameDesc& frame,
     ID3D12GraphicsCommandList7& list = *state.commandList.Get();
     // Every frame leaves the shadow map in the depth-write layout, and nothing earlier in this list
     // has used it, so it needs no barrier here.
-    list.SetPipelineState(state.shadowPipeline.Get());
     recordViewport(list, glm::ivec2{state.shadowMapSize});
     list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
@@ -2619,12 +2648,16 @@ void recordShadowMaps(detail::RendererState& state, const FrameDesc& frame,
             dsvAt(state, kFirstCascadeViewIndex + static_cast<UINT>(cascade));
         list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, kDepthClearValue, 0, 0, nullptr);
         list.OMSetRenderTargets(0, nullptr, FALSE, &depth);
-        // Every drawable, without culling: what lies outside a cascade is clipped away.
+        // Every drawable, none left out for lying outside the cascade, which clips it away; each
+        // culled as it is in the scene, so that a double-sided one casts a shadow whichever side
+        // faces the light.
         for (const Drawable& drawable : frame.drawables) {
             const detail::MeshState* const mesh = drawnMesh(state, drawable);
             if (mesh == nullptr) {
                 continue;
             }
+            list.SetPipelineState(
+                state.shadowPipelines.at(cullingIndex(cullingOf(drawable.material))).Get());
             // The shadow vertex shader reads only these two.
             const DrawConstants constants{.clipFromLocal =
                                               shadowClipFromWorld.at(cascade) * drawable.transform,
@@ -2642,7 +2675,6 @@ void recordShadowMaps(detail::RendererState& state, const FrameDesc& frame,
 // recordRootSetup() and a viewport covering the whole target must have been recorded.
 void recordDrawables(detail::RendererState& state, const FrameDesc& frame) {
     ID3D12GraphicsCommandList7& list = *state.commandList.Get();
-    list.SetPipelineState(state.meshPipeline.Get());
     const D3D12_CPU_DESCRIPTOR_HANDLE renderTarget = rtvAt(state, kHdrTargetViewIndex);
     const D3D12_CPU_DESCRIPTOR_HANDLE depth = dsvAt(state, kDepthBufferViewIndex);
     list.OMSetRenderTargets(1, &renderTarget, FALSE, &depth);
@@ -2658,6 +2690,7 @@ void recordDrawables(detail::RendererState& state, const FrameDesc& frame) {
             continue;
         }
         const Material& material = drawable.material;
+        list.SetPipelineState(state.meshPipelines.at(cullingIndex(cullingOf(material))).Get());
         REAL_ASSERT(material.metallic >= 0.0F && material.metallic <= 1.0F &&
                         material.roughness >= 0.0F && material.roughness <= 1.0F,
                     "a material's metallic and roughness must each be from 0 to 1");

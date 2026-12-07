@@ -3,6 +3,7 @@
 
 #include "real/render/error.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 
@@ -11,8 +12,9 @@
 // The root signatures and pipeline states the renderer draws and computes with. See
 // docs/adr/0013-drawing-the-first-triangle.md,
 // docs/adr/0022-meshes-materials-and-textures-on-the-gpu.md,
-// docs/adr/0026-physically-based-shading-in-physical-light-units.md and
-// docs/adr/0029-image-based-lighting-from-an-hdr-environment.md.
+// docs/adr/0026-physically-based-shading-in-physical-light-units.md,
+// docs/adr/0029-image-based-lighting-from-an-hdr-environment.md and
+// docs/adr/0030-cut-out-and-transparent-materials.md.
 
 namespace real::render::detail {
 
@@ -76,22 +78,34 @@ createRootSignature(ID3D12Device& device);
 [[nodiscard]] std::expected<ComPtr<ID3D12RootSignature>, Error>
 createComputeRootSignature(ID3D12Device& device);
 
+// Which triangles a drawable's pipeline leaves out, front faces being counterclockwise (see "front
+// face" in CONTEXT.md). A double-sided material is drawn without culling, every other with its back
+// faces culled (docs/adr/0030-cut-out-and-transparent-materials.md).
+enum class Culling : std::uint8_t {
+    BackFaces,
+    None,
+};
+
+// How many values Culling has, for tables of pipelines indexed by it.
+inline constexpr std::size_t kCullingCount = 2;
+
 // The pipeline that draws FrameDesc's drawables into a render target and a depth buffer of the
-// given formats: no input layout, counterclockwise front faces, back faces culled, and a
+// given formats: no input layout, counterclockwise front faces, the given culling, and a
 // reversed-Z depth test that keeps the nearer, greater depth (docs/math-conventions.md). Fails
 // with PipelineCreationFailed.
 [[nodiscard]] std::expected<ComPtr<ID3D12PipelineState>, Error>
 createMeshPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
-                   DXGI_FORMAT renderTargetFormat, DXGI_FORMAT depthFormat);
+                   DXGI_FORMAT renderTargetFormat, DXGI_FORMAT depthFormat, Culling culling);
 
 // The pipeline that draws FrameDesc's drawables into the shadow map, a depth buffer of the given
-// format, from the light: depth only, with no pixel shader and no render target, and otherwise the
-// mesh pipeline's culling and reversed-Z depth test. Its rasterizer pushes each depth away from the
-// light by Shadows' constantDepthBias and slopeScaledDepthBias, neither negative. Fails with
-// PipelineCreationFailed.
+// format, from the light: depth only, with no pixel shader and no render target, the given culling,
+// and otherwise the mesh pipeline's reversed-Z depth test. Its rasterizer pushes each depth away
+// from the light by Shadows' constantDepthBias and slopeScaledDepthBias, neither negative. Fails
+// with PipelineCreationFailed.
 [[nodiscard]] std::expected<ComPtr<ID3D12PipelineState>, Error>
 createShadowPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
-                     DXGI_FORMAT depthFormat, int constantDepthBias, float slopeScaledDepthBias);
+                     DXGI_FORMAT depthFormat, Culling culling, int constantDepthBias,
+                     float slopeScaledDepthBias);
 
 // The pipeline that draws the environment behind the scene into a render target and a depth buffer
 // of the given formats with one full-screen triangle at depth 0: no input layout, no culling, and a

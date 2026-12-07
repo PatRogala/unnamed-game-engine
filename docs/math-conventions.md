@@ -27,7 +27,7 @@ ADR-0006 deliberately, or undo the change.
 | Depth test            | `GREATER`, depth buffer `D32_FLOAT` cleared to 0               |
 | Far plane             | None: an infinite perspective projection                       |
 | Matrix names          | Destination from source: `clipFromView * viewFromWorld`        |
-| Front face            | Corners counterclockwise on screen; back faces are culled      |
+| Front face            | Counterclockwise on screen; single-sided back faces are culled |
 | Panorama              | Middle column looks along −Z, right half towards +X            |
 | Cubemap faces         | Direct3D's, sampled with directions in world space             |
 

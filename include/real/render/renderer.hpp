@@ -305,8 +305,10 @@ struct Material {
     // The coverage below which a cut-out surface is not drawn, from 0 to 1; a value outside that
     // is a programmer error. Used only by AlphaMode::Cutout.
     float alphaCutoff = 0.5F;
-    // Whether the surface is seen from behind as well as from its front. For now every surface
-    // is still drawn from the front only.
+    // Whether the surface is seen from behind as well as from its front (see "double-sided" and
+    // "front face" in CONTEXT.md). A double-sided surface is drawn without culling, and its back
+    // faces are lit as if they faced the other way: FrameDesc's Nv, T and B are all flipped there.
+    // It casts a shadow whichever side faces the light; a single-sided one only from its front.
     bool doubleSided = false;
 };
 
@@ -412,7 +414,8 @@ struct FrameDesc {
     Camera camera{};
     // Drawn over the clear colour with a depth test: where triangles overlap, the nearer one
     // covers the others whatever their order, and of two at the same depth the one drawn first
-    // stays (docs/adr/0017-depth-buffer-with-reversed-z.md). Borrowed only until renderFrame() or
+    // stays (docs/adr/0017-depth-buffer-with-reversed-z.md). Only front faces are drawn, and back
+    // faces too where the material is double-sided. Borrowed only until renderFrame() or
     // captureFrame() returns.
     // The initializer lets a frame be described as {.clearColor = ...} without clang warning that
     // drawables is missing; clang-tidy calls it redundant.
@@ -437,7 +440,8 @@ struct FrameDesc {
     //   emitted = emissive
     // where Nv is the mesh's normal, T its tangent made perpendicular to Nv and B = cross(Nv, T) ×
     // tangent.w, each between the triangle's corners and in world space, with a mirroring
-    // transform flipping B as well; sky(X) = mix(ambient.ground, ambient.sky, X.y × 0.5 + 0.5);
+    // transform flipping B as well, and a double-sided material's back faces flipping all three;
+    // sky(X) = mix(ambient.ground, ambient.sky, X.y × 0.5 + 0.5);
     // irradiance(X) is the environment's irradiance cubemap, an illuminance in lux, and
     // specular(X, roughness) its specular cubemap, a luminance in nits, at level roughness × 5,
     // each sampled in direction X turned back by environmentYaw, linearly between texels and the

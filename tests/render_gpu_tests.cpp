@@ -1648,15 +1648,15 @@ real::render::Mesh floorUnderTheCamera(real::render::Renderer& renderer) {
 }
 
 // A frame of the floor and the given caster, lit by kOverheadLight and kLitAmbientLight, with the
-// given shadows, and nothing tone mapped.
-real::render::FrameCapture captureShadowScene(real::render::Renderer& renderer,
-                                              const real::render::Mesh& floor,
-                                              const real::render::Mesh& caster,
-                                              const real::render::Shadows& shadows) {
-    const real::render::Material material = matte(kLitBaseColor);
+// given shadows, and nothing tone mapped. The floor is matte(kLitBaseColor), and so is the caster
+// unless it is given another material.
+real::render::FrameCapture
+captureShadowScene(real::render::Renderer& renderer, const real::render::Mesh& floor,
+                   const real::render::Mesh& caster, const real::render::Shadows& shadows,
+                   const real::render::Material& casterMaterial = matte(kLitBaseColor)) {
     const std::array drawables{
-        real::render::Drawable{.mesh = &floor, .material = material},
-        real::render::Drawable{.mesh = &caster, .material = material},
+        real::render::Drawable{.mesh = &floor, .material = matte(kLitBaseColor)},
+        real::render::Drawable{.mesh = &caster, .material = casterMaterial},
     };
     auto capture = renderer.captureFrame({.camera = rightAngleCamera(),
                                           .drawables = drawables,
@@ -2746,5 +2746,167 @@ TEST_CASE("A smooth metal mirror shows an environment's bright spot where the re
         CAPTURE(blurred.centre, blurred.spread);
         CHECK(blurred.spread > 2.0 * sharp.spread);
         CHECK(glm::distance(blurred.centre, expected) < 0.1);
+    }
+}
+
+namespace {
+
+// The double-sided tests (docs/adr/0030-cut-out-and-transparent-materials.md) turn a drawable half
+// a turn about +Y, so that its front faces away from rightAngleCamera() and the camera sees its
+// back.
+const glm::mat4 kTurnedAway =
+    glm::rotate(translation(kSquareCentre), std::numbers::pi_v<float>, kUp);
+
+real::render::Material doubleSided(real::render::Material material) {
+    material.doubleSided = true;
+    return material;
+}
+
+// A level square facing down, centre where it is, reaching halfSize metres to each side along X and
+// Z, its corners in world space: levelSquare() seen from below.
+real::render::Mesh downwardSquare(real::render::Renderer& renderer, glm::vec3 centre,
+                                  float halfSize) {
+    const auto at = [&centre](float x, float z) {
+        return real::render::Vertex{.position = centre + glm::vec3{x, 0.0F, z},
+                                    .normal = {0.0F, -1.0F, 0.0F},
+                                    .uv = {0.0F, 0.0F}};
+    };
+    // Counterclockwise seen from below: levelSquare()'s corners in the other order.
+    const std::array corners{at(-halfSize, halfSize), at(halfSize, halfSize),
+                             at(halfSize, -halfSize), at(-halfSize, -halfSize)};
+    constexpr std::array<std::uint32_t, 6> kIndices{0, 2, 1, 0, 3, 2};
+    return makeMesh(renderer, corners, kIndices);
+}
+
+} // namespace
+
+TEST_CASE("A square seen from behind is drawn only if its material is double-sided",
+          "[render][gpu][double_sided]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "double-sided test", .hidden = true});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const real::render::Mesh square = smallSquare(*renderer);
+    const glm::vec4 baseColor{0.6F, 0.3F, 0.1F, 1.0F};
+    const glm::vec4 clearColor{0.0F, 0.0F, 1.0F, 1.0F};
+
+    const std::array singleSided{real::render::Drawable{
+        .mesh = &square, .material = matte(baseColor), .transform = kTurnedAway}};
+    const auto hidden = renderer->captureFrame(unlitFrame(singleSided, clearColor));
+    REQUIRE(hidden.has_value());
+    CHECK(everyPixelIs(*hidden, expectedBytes(clearColor)));
+
+    const std::array twoSided{real::render::Drawable{
+        .mesh = &square, .material = doubleSided(matte(baseColor)), .transform = kTurnedAway}};
+    const auto shown = renderer->captureFrame(unlitFrame(twoSided, clearColor));
+    REQUIRE(shown.has_value());
+    // Its back faces the camera, so with the normal flipped it is shaded as a front would be.
+    CHECK(closeTo(pixelAt(*shown, ndcOf(kSquareCentre, *shown)), expectedBytes(unlit(baseColor))));
+}
+
+TEST_CASE("A double-sided square lit from the side the camera sees is as bright from behind as "
+          "from the front",
+          "[render][gpu][double_sided][lighting]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "double-sided test", .hidden = true});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const real::render::Material material = doubleSided(matte(kLitBaseColor));
+    const glm::mat4 facingCamera = translation(kSquareCentre);
+
+    // From the front: the camera at the origin, the light reaching the square's front from above
+    // and to the left.
+    const real::render::DirectionalLight frontLight{
+        .direction = {0.3F, -0.4F, -1.0F}, .color = kLitLightColor, .illuminance = kLitIlluminance};
+    const glm::ivec4 front = litSquareCentre(*renderer, material, facingCamera, frontLight);
+
+    // From behind: the camera and the light half a turn about +Y around the square's centre, so
+    // that each sees its back as the front ones saw its front.
+    const real::render::DirectionalLight backLight{
+        .direction = {-0.3F, -0.4F, 1.0F}, .color = kLitLightColor, .illuminance = kLitIlluminance};
+    real::render::Camera behind = rightAngleCamera();
+    behind.position = {0.0F, 0.0F, -2.0F};
+    behind.orientation = glm::angleAxis(std::numbers::pi_v<float>, kUp);
+    const glm::ivec4 back =
+        litSquareCentre(*renderer, material, facingCamera, backLight, kLitAmbientLight, behind);
+
+    const shading::Shading reference =
+        referenceAt(material, kFacingCamera, kSquareCentre, frontLight);
+    // The light reaches the side the camera sees, or the test could not tell a flipped normal.
+    REQUIRE(reference.directDiffuse != glm::vec3{0.0F});
+    CHECK(closeTo(front, bytesOf(reference.total())));
+    CHECK(closeTo(back, front));
+}
+
+TEST_CASE("A double-sided back face turns its whole tangent frame over, so its normal texture "
+          "tilts the flipped normal",
+          "[render][gpu][double_sided][normal_map]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "double-sided test", .hidden = true});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const real::render::Texture tilted =
+        plainTexture(*renderer, kTiltedNormal, real::render::ColorEncoding::Linear);
+    const real::render::Mesh square = tangentSquare(*renderer, {kRight, 1.0F});
+    real::render::Material material = doubleSided(matte(kLitBaseColor));
+    material.normalTexture = &tilted;
+
+    const glm::ivec4 pixel = slantlyLitCentre(*renderer, square, material, kTurnedAway);
+
+    // Turned away, the front's tangent points left and its normal away from the camera; the back
+    // is lit by that front's tilted normal, flipped.
+    const glm::vec3 normal = -mappedNormal(kTiltedNormal, 1.0F, -kRight, kUp, -kFacingCamera);
+    CHECK(closeTo(pixel,
+                  bytesOf(referenceAt(material, normal, kSquareCentre, kSlantedLight).total())));
+    // Flipping the normal alone would turn the bitangent over but leave the tangent as it was.
+    const glm::vec3 normalOnly = mappedNormal(kTiltedNormal, 1.0F, -kRight, -kUp, kFacingCamera);
+    CHECK_FALSE(within(
+        pixel, bytesOf(referenceAt(material, normalOnly, kSquareCentre, kSlantedLight).total()),
+        3));
+}
+
+TEST_CASE("A double-sided square casts a shadow whichever side faces the light, a single-sided "
+          "one only from its front",
+          "[render][gpu][double_sided][shadows]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "double-sided test", .hidden = true});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const real::render::Mesh floor = floorUnderTheCamera(*renderer);
+    const glm::vec3 casterCentre = kUnderTheCaster + glm::vec3{0.0F, 0.5F, 0.0F};
+    const real::render::Mesh facingUp = levelSquare(*renderer, casterCentre, 0.3F);
+    const real::render::Mesh facingDown = downwardSquare(*renderer, casterCentre, 0.3F);
+    const real::render::Material twoSided = doubleSided(matte(kLitBaseColor));
+    REQUIRE(shadowedFloorAt(kUnderTheCaster) != litFloorAt(kUnderTheCaster));
+
+    SECTION("double-sided, its front facing the light") {
+        const real::render::FrameCapture capture =
+            captureShadowScene(*renderer, floor, facingUp, real::render::Shadows{}, twoSided);
+        CHECK(closeTo(pixelAt(capture, ndcOf(kUnderTheCaster, capture)),
+                      shadowedFloorAt(kUnderTheCaster)));
+    }
+    SECTION("double-sided, its back facing the light") {
+        const real::render::FrameCapture capture =
+            captureShadowScene(*renderer, floor, facingDown, real::render::Shadows{}, twoSided);
+        CHECK(closeTo(pixelAt(capture, ndcOf(kUnderTheCaster, capture)),
+                      shadowedFloorAt(kUnderTheCaster)));
+    }
+    SECTION("single-sided, its back facing the light") {
+        const real::render::FrameCapture capture =
+            captureShadowScene(*renderer, floor, facingDown, real::render::Shadows{});
+        CHECK(closeTo(pixelAt(capture, ndcOf(kUnderTheCaster, capture)),
+                      litFloorAt(kUnderTheCaster)));
     }
 }
