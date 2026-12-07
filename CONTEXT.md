@@ -209,13 +209,17 @@ with, and the transform that places it. The drawable lasts only for that frame; 
 _Avoid_: Object, entity, instance, model
 
 **Material**:
-How a surface looks: a base colour, which a texture may vary across the surface. Lighting then
-brightens or darkens that colour.
+How a surface looks, in glTF's metallic-roughness terms: a base colour, how metallic the surface is
+and how rough, each of which a texture may vary across the surface. A dielectric (metallic 0)
+scatters its base colour diffusely and reflects a little light specularly, uncoloured; a metal
+(metallic 1) reflects only specularly, in its base colour. Roughness spreads the specular
+highlight from sharp (0) to wide (1).
 _Avoid_: Shader, surface, appearance
 
 **Texture**:
 An image the GPU samples while drawing, together with smaller copies of it, each half the size of
-the previous one, used where the surface is seen from far away.
+the previous one, used where the surface is seen from far away. It holds either sRGB-encoded
+colour, such as a base colour, or linear numbers, such as metallic and roughness.
 _Avoid_: Image (which is the decoded pixels before they reach the GPU), bitmap, map
 
 **Model**:

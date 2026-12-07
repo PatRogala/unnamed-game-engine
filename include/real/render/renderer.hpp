@@ -92,17 +92,26 @@ class Mesh {
     std::unique_ptr<detail::MeshState> m_state;
 };
 
+// What a texture's red, green and blue channels hold; alpha is always linear.
+enum class ColorEncoding : std::uint8_t {
+    // sRGB-encoded colour, such as a base colour. Sampling decodes it to linear before filtering.
+    Srgb,
+    // Linear numbers that are not a colour, such as metallic and roughness, sampled as they are.
+    Linear,
+};
+
 // The pixels of a texture to create, as Renderer::createTexture() takes them.
 struct TextureDesc {
     // The width and height of the largest mip level, in pixels, each at least 1.
     glm::ivec2 size{0, 0};
     // The whole mip chain, largest first, as asset::Image holds it: each level halves the previous
     // one's width and height, rounded down and at least 1, down to a last level of 1x1. Each level
-    // is four bytes per pixel, red, green, blue, alpha, with the colour sRGB-encoded and alpha
-    // linear, row by row from the top, with no padding between rows. Borrowed only for the call.
+    // is four bytes per pixel, red, green, blue, alpha, encoded as `encoding` says, row by row
+    // from the top, with no padding between rows. Borrowed only for the call.
     // The initializer lets a texture be described as {.size = ...} without clang warning that
     // mips is missing; clang-tidy calls it redundant.
     std::span<const std::span<const std::byte>> mips{}; // NOLINT(readability-redundant-member-init)
+    ColorEncoding encoding = ColorEncoding::Srgb;
 };
 
 // An image the renderer keeps on the GPU with its mip levels, to sample while drawing (see
@@ -130,15 +139,28 @@ class Texture {
     std::unique_ptr<detail::TextureState> m_state;
 };
 
-// How a drawable's surface looks (see "material" in CONTEXT.md).
+// How a drawable's surface looks (see "material" in CONTEXT.md), in glTF's metallic-roughness
+// terms, which FrameDesc's lighting formula uses. Its defaults are glTF's.
 struct Material {
-    // Linear, not sRGB-encoded. Alpha is kept for later: every surface is drawn opaque.
+    // Linear, not sRGB-encoded. A dielectric's diffuse colour, a metal's specular colour. Alpha is
+    // kept for later: every surface is drawn opaque.
     glm::vec4 baseColor{1.0F, 1.0F, 1.0F, 1.0F};
     // Multiplies the base colour where the mesh's texture coordinates sample it, filtered between
     // texels and mip levels, repeating outside 0 to 1. Without one, the base colour is used as it
     // is. Borrowed only until renderFrame() or captureFrame() returns; it must have been made by
-    // the renderer that draws it.
+    // the renderer that draws it, with ColorEncoding::Srgb.
     const Texture* baseColorTexture = nullptr;
+    // From 0, a dielectric such as plastic, stone or wood, to 1, a bare metal; values between
+    // stand for a mix, such as rust on metal. A value outside 0 to 1 is a programmer error, as it
+    // is for roughness.
+    float metallic = 1.0F;
+    // From 0, a smooth surface with sharp highlights, to 1, a rough one whose highlights spread
+    // wide. Values below 0.045 are drawn as 0.045, where a highlight is already a point.
+    float roughness = 1.0F;
+    // Multiplies roughness by its green channel and metallic by its blue one, as glTF lays them
+    // out, sampled like the base colour texture. Without one, the two are used as they are.
+    // Borrowed like the base colour texture; it must have been made with ColorEncoding::Linear.
+    const Texture* metallicRoughnessTexture = nullptr;
 };
 
 // A mesh drawn with a material where a transform places it, for one frame (see "drawable" in
@@ -208,12 +230,20 @@ struct FrameDesc {
     // The initializer lets a frame be described as {.clearColor = ...} without clang warning that
     // drawables is missing; clang-tidy calls it redundant.
     std::span<const Drawable> drawables{}; // NOLINT(readability-redundant-member-init)
-    // Each pixel of a drawable is lit with Lambert diffuse in physical units
-    // (docs/adr/0026-physically-based-shading-in-physical-light-units.md):
-    //   baseColor × mix(ambient.ground, ambient.sky, N.y × 0.5 + 0.5)
-    //   + baseColor / π × light.color × light.illuminance × max(0, N·L)
-    // with N the way its surface faces and L the way towards the light, both in world space. The
-    // result is multiplied by the camera's exposureMultiplier() and then tone mapped.
+    // Each pixel of a drawable is lit with glTF's metallic-roughness BRDF in physical units
+    // (docs/adr/0026-physically-based-shading-in-physical-light-units.md). With N the way its
+    // surface faces, V the way towards the camera, L the way towards the light, H the half vector
+    // between V and L and R the reflection of V about N, all in world space, and the material's
+    // inputs after their textures:
+    //   diffuse colour  c = baseColor × (1 − metallic)
+    //   specular colour F0 = mix(0.04, baseColor, metallic)
+    //   F = F0 + (1 − F0)(1 − V·H)^5, Schlick's Fresnel
+    //   D = GGX distribution of N·H with α = roughness², Vis = height-correlated Smith visibility
+    //   direct  = ((1 − F) × c / π + F × D × Vis) × light.color × light.illuminance × max(0, N·L)
+    //   ambient = c × sky(N) + sky(R) × envBRDF(F0, roughness, N·V)
+    // where sky(X) = mix(ambient.ground, ambient.sky, X.y × 0.5 + 0.5) and envBRDF is Karis's
+    // analytic fit of the specular a uniform environment reflects. The sum is multiplied by the
+    // camera's exposureMultiplier() and then tone mapped.
     DirectionalLight light{};
     AmbientLight ambient{};
     // How the exposed scene becomes the back buffer's colours. It may change on any frame.

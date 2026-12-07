@@ -209,6 +209,38 @@ TEST_CASE("mip levels are filtered in linear light", "[asset][image]") {
     CHECK(grey.at(3) == 255);
 }
 
+TEST_CASE("an image decodes as sRGB unless told otherwise", "[asset][image]") {
+    constexpr std::array<std::uint8_t, 4> kPixel{10, 20, 30, 255};
+
+    const auto image = real::asset::decodeImage(encodePng({1, 1}, 4, kPixel));
+
+    REQUIRE(image.has_value());
+    CHECK(image->encoding == real::asset::ColorEncoding::Srgb);
+}
+
+TEST_CASE("mip levels of a linear image average each channel on its own, alpha included",
+          "[asset][image]") {
+    // Numbers rather than colour, such as roughness in green and metallic in blue: half 0 and
+    // half 255 is 128 (or 127), and alpha does not weight the others, so the transparent texels'
+    // red counts as much as the opaque ones'.
+    constexpr std::array<std::uint8_t, 16> kChecker{
+        0,   0,   255, 0,   /**/ 255, 255, 0,   255, //
+        255, 255, 0,   255, /**/ 0,   0,   255, 0,
+    };
+
+    const auto image = real::asset::decodeImage(encodePng({2, 2}, 4, kChecker),
+                                                real::asset::ColorEncoding::Linear);
+
+    REQUIRE(image.has_value());
+    CHECK(image->encoding == real::asset::ColorEncoding::Linear);
+    REQUIRE(image->mips.size() == 2);
+    const std::vector<std::uint8_t> average = toBytes(image->mips.at(1));
+    REQUIRE(average.size() == 4);
+    for (const std::uint8_t channel : average) {
+        CHECK(std::abs(channel - 128) <= 1);
+    }
+}
+
 TEST_CASE("bytes that are not an image are an invalid image", "[asset][image]") {
     constexpr std::array<std::byte, 6> kGarbage{std::byte{0x12}, std::byte{0x34}, std::byte{0x56},
                                                 std::byte{0x78}, std::byte{0x9a}, std::byte{0xbc}};

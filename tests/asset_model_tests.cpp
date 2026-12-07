@@ -14,8 +14,10 @@
 #include <glm/geometric.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -25,9 +27,14 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include "captured_log.hpp"
+
+// Encodes the test image of a model that shares one image between two textures. stb_image_write's
+// implementation is compiled in asset_image_tests.cpp.
+#include <stb_image_write.h>
 
 namespace {
 
@@ -146,6 +153,10 @@ TEST_CASE("loadModel reads Box.glb", "[asset][model]") {
     CHECK(material.baseColor.z == 0.0F);
     CHECK(material.baseColor.w == 1.0F);
     CHECK_FALSE(material.baseColorImage.has_value());
+    // The file gives a metallic factor of 0 and no roughness factor, which defaults to 1.
+    CHECK(material.metallic == 0.0F);
+    CHECK(material.roughness == 1.0F);
+    CHECK_FALSE(material.metallicRoughnessImage.has_value());
     CHECK(model->images.empty());
 
     // The root node's matrix turns the file's +Z up into +Y up; the mesh's own node adds nothing.
@@ -181,6 +192,120 @@ TEST_CASE("loadModel reads BoxTextured.glb with its image", "[asset][model]") {
     CHECK(image.size == glm::ivec2(256, 256));
     CHECK(image.mips.size() == 9);
     CHECK(image.mips.back().size == glm::ivec2(1, 1));
+}
+
+namespace {
+
+// The lowest and highest value one channel takes across an image's largest level.
+std::pair<int, int> channelRange(const real::asset::Image& image, std::size_t channel) {
+    int lowest = 255;
+    int highest = 0;
+    const std::vector<std::byte>& pixels = image.mips.front().pixels;
+    for (std::size_t offset = channel; offset < pixels.size(); offset += 4) {
+        const int value = std::to_integer<int>(pixels.at(offset));
+        lowest = std::min(lowest, value);
+        highest = std::max(highest, value);
+    }
+    return {lowest, highest};
+}
+
+} // namespace
+
+TEST_CASE("loadModel reads MetalRoughSpheres.glb with its metallic-roughness image",
+          "[asset][model]") {
+    const real::tests::CapturedLog log(real::log::Category::Asset);
+    const auto model = real::asset::loadModel(kAssets / "MetalRoughSpheres.glb");
+    REQUIRE(model.has_value());
+
+    // Metallic and roughness are read, so the warning no longer lists them.
+    CHECK_THAT(log.text(), !ContainsSubstring("metallic"));
+
+    REQUIRE(model->materials.size() == 1);
+    const real::asset::Material& material = model->materials.front();
+    CHECK(material.metallic == 1.0F);
+    CHECK(material.roughness == 1.0F);
+    REQUIRE(material.baseColorImage.has_value());
+    REQUIRE(material.metallicRoughnessImage.has_value());
+    CHECK(material.baseColorImage != material.metallicRoughnessImage);
+
+    REQUIRE(model->images.size() == 2);
+    const real::asset::Image& baseColor = model->images.at(*material.baseColorImage);
+    const real::asset::Image& metallicRoughness =
+        model->images.at(*material.metallicRoughnessImage);
+    CHECK(baseColor.encoding == real::asset::ColorEncoding::Srgb);
+    CHECK(metallicRoughness.encoding == real::asset::ColorEncoding::Linear);
+
+    // The spheres run from smooth to rough one way and from dielectric to metal the other, so
+    // both roughness, in green, and metallic, in blue, span nearly the whole range.
+    for (const std::size_t channel : {std::size_t{1}, std::size_t{2}}) {
+        const auto [lowest, highest] = channelRange(metallicRoughness, channel);
+        CHECK(lowest < 32);
+        CHECK(highest > 223);
+    }
+}
+
+namespace {
+
+void appendTo(void* context, void* data, int size) {
+    auto& bytes = *static_cast<std::string*>(context);
+    bytes.append(static_cast<const char*>(data), static_cast<std::size_t>(size));
+}
+
+} // namespace
+
+TEST_CASE("loadModel decodes an image used as colour and as numbers once for each",
+          "[asset][model]") {
+    const TemporaryDirectory directory;
+    // A 2x2 black and white checker: filtered as sRGB colour, its 1x1 level is the grey 188;
+    // averaged as numbers, it is 128.
+    constexpr std::array<std::uint8_t, 16> kChecker{
+        0,   0,   0,   255, /**/ 255, 255, 255, 255, //
+        255, 255, 255, 255, /**/ 0,   0,   0,   255,
+    };
+    std::string png;
+    REQUIRE(stbi_write_png_to_func(appendTo, &png, 2, 2, 4, kChecker.data(), 2 * 4) != 0);
+    writeFile(directory.path() / "checker.png", png);
+    const auto path = writeModel(directory, R"({
+        "asset": {"version": "2.0"},
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 0}]}],
+        "materials": [{"pbrMetallicRoughness": {
+            "baseColorTexture": {"index": 0},
+            "metallicFactor": 0.25,
+            "roughnessFactor": 0.75,
+            "metallicRoughnessTexture": {"index": 0}
+        }}],
+        "textures": [{"source": 0}],
+        "images": [{"uri": "checker.png"}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                       "min": [0, 0, 0], "max": [1, 1, 0]}],
+        "bufferViews": [{"buffer": 0, "byteLength": 36}],
+        "buffers": [{"uri": "model.bin", "byteLength": 36}]
+    })",
+                                 triangle());
+
+    const real::tests::CapturedLog log(real::log::Category::Asset);
+    const auto model = real::asset::loadModel(path);
+    REQUIRE(model.has_value());
+    CHECK(log.text().empty());
+
+    REQUIRE(model->materials.size() == 1);
+    const real::asset::Material& material = model->materials.front();
+    CHECK(material.metallic == 0.25F);
+    CHECK(material.roughness == 0.75F);
+    REQUIRE(model->images.size() == 2);
+    REQUIRE(material.baseColorImage.has_value());
+    REQUIRE(material.metallicRoughnessImage.has_value());
+
+    const real::asset::Image& colour = model->images.at(*material.baseColorImage);
+    const real::asset::Image& numbers = model->images.at(*material.metallicRoughnessImage);
+    CHECK(colour.encoding == real::asset::ColorEncoding::Srgb);
+    CHECK(numbers.encoding == real::asset::ColorEncoding::Linear);
+    REQUIRE(colour.mips.size() == 2);
+    REQUIRE(numbers.mips.size() == 2);
+    CHECK(std::abs(std::to_integer<int>(colour.mips.back().pixels.front()) - 188) <= 1);
+    CHECK(std::abs(std::to_integer<int>(numbers.mips.back().pixels.front()) - 128) <= 1);
 }
 
 TEST_CASE("loadModel multiplies node transforms from the root down", "[asset][model]") {

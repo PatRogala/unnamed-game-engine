@@ -289,7 +289,8 @@ std::expected<Mesh, Error> convertPrimitive(const fastgltf::Asset& asset,
 }
 
 std::expected<Image, Error> readImageFile(const std::filesystem::path& directory,
-                                          const fastgltf::sources::URI& source) {
+                                          const fastgltf::sources::URI& source,
+                                          ColorEncoding encoding) {
     if (!source.uri->isLocalPath()) {
         REAL_LOG_ERROR(Asset, "cannot read image {}: only local files are supported",
                        source.uri->string());
@@ -301,12 +302,13 @@ std::expected<Image, Error> readImageFile(const std::filesystem::path& directory
         REAL_LOG_ERROR(Asset, "cannot read image {}", path.string());
         return std::unexpected(Error::ResourceUnreadable);
     }
-    return decodeImage(std::span<const std::byte>(*bytes).subspan(source.fileByteOffset));
+    return decodeImage(std::span<const std::byte>(*bytes).subspan(source.fileByteOffset), encoding);
 }
 
 std::expected<Image, Error> decodeGltfImage(const fastgltf::Asset& asset,
                                             const fastgltf::Image& image,
-                                            const std::filesystem::path& directory) {
+                                            const std::filesystem::path& directory,
+                                            ColorEncoding encoding) {
     if (const auto* const view = std::get_if<fastgltf::sources::BufferView>(&image.data)) {
         const std::optional<std::span<const std::byte>> bytes =
             bufferViewBytes(asset, view->bufferViewIndex);
@@ -315,25 +317,20 @@ std::expected<Image, Error> decodeGltfImage(const fastgltf::Asset& asset,
                                   "buffer is not loaded");
             return std::unexpected(Error::ResourceUnreadable);
         }
-        return decodeImage(*bytes);
+        return decodeImage(*bytes, encoding);
     }
     if (const auto* const uri = std::get_if<fastgltf::sources::URI>(&image.data)) {
-        return readImageFile(directory, *uri);
+        return readImageFile(directory, *uri, encoding);
     }
     // A data URI, which fastgltf has already decoded.
     if (const auto* const array = std::get_if<fastgltf::sources::Array>(&image.data)) {
-        return decodeImage({array->bytes.data(), array->bytes.size_bytes()});
+        return decodeImage({array->bytes.data(), array->bytes.size_bytes()}, encoding);
     }
     REAL_LOG_ERROR(Asset, "an image has no data fastgltf can provide");
     return std::unexpected(Error::InvalidModel);
 }
 
 void noteIgnoredMaterialProperties(const fastgltf::Material& material, Omissions& omissions) {
-    const fastgltf::PBRData& pbr = material.pbrData;
-    if (pbr.metallicFactor != 1.0F || pbr.roughnessFactor != 1.0F ||
-        pbr.metallicRoughnessTexture.has_value()) {
-        omissions.add("metallic and roughness");
-    }
     if (material.normalTexture.has_value()) {
         omissions.add("normal textures");
     }
@@ -352,47 +349,85 @@ void noteIgnoredMaterialProperties(const fastgltf::Material& material, Omissions
     }
 }
 
-// Converts the model's materials, decoding the images their base colour textures use. Images no
-// material uses are never decoded.
-std::expected<void, Error> convertMaterials(const fastgltf::Asset& asset,
-                                            const std::filesystem::path& directory, Model& model,
-                                            Omissions& omissions) {
-    // For each glTF image, its index in model.images once it has been decoded.
-    std::vector<std::optional<std::size_t>> decoded(asset.images.size());
+// Decodes the model's images as materials use them, each once for each encoding it is used with.
+class ImageDecoder {
+  public:
+    ImageDecoder(const fastgltf::Asset& asset, std::filesystem::path directory)
+        : m_asset(&asset), m_directory(std::move(directory)), m_decoded(asset.images.size()) {}
 
-    for (const fastgltf::Material& gltfMaterial : asset.materials) {
-        noteIgnoredMaterialProperties(gltfMaterial, omissions);
-        const fastgltf::math::nvec4& factor = gltfMaterial.pbrData.baseColorFactor;
-        Material& material = model.materials.emplace_back(Material{
-            .baseColor = {factor.x(), factor.y(), factor.z(), factor.w()}, .baseColorImage = {}});
-
-        const auto& textureInfo = gltfMaterial.pbrData.baseColorTexture;
-        if (!textureInfo.has_value()) {
-            continue;
-        }
-        if (textureInfo->texCoordIndex != 0) {
+    // The index in model.images of the image a material's texture uses, decoded with the given
+    // encoding, or nothing if the engine cannot use the texture, which it notes in omissions.
+    std::expected<std::optional<std::size_t>, Error>
+    textureImage(const fastgltf::TextureInfo& textureInfo, ColorEncoding encoding, Model& model,
+                 Omissions& omissions) {
+        if (textureInfo.texCoordIndex != 0) {
             omissions.add("texture coordinate sets other than 0");
-            continue;
+            return std::nullopt;
         }
-        const fastgltf::Texture& texture = asset.textures.at(textureInfo->textureIndex);
+        const fastgltf::Texture& texture = m_asset->textures.at(textureInfo.textureIndex);
         if (texture.samplerIndex.has_value()) {
             omissions.add("sampler settings");
         }
         if (!texture.imageIndex.has_value()) {
             omissions.add("images in formats other than PNG and JPEG");
-            continue;
+            return std::nullopt;
         }
 
-        std::optional<std::size_t>& slot = decoded.at(*texture.imageIndex);
+        std::optional<std::size_t>& slot =
+            m_decoded.at(*texture.imageIndex).at(static_cast<std::size_t>(encoding));
         if (!slot) {
-            auto image = decodeGltfImage(asset, asset.images.at(*texture.imageIndex), directory);
+            auto image = decodeGltfImage(*m_asset, m_asset->images.at(*texture.imageIndex),
+                                         m_directory, encoding);
             if (!image) {
                 return std::unexpected(image.error());
             }
             slot = model.images.size();
             model.images.push_back(std::move(*image));
         }
-        material.baseColorImage = slot;
+        return slot;
+    }
+
+  private:
+    const fastgltf::Asset* m_asset;
+    std::filesystem::path m_directory;
+    // For each glTF image and each encoding, its index in model.images once it has been decoded
+    // with that encoding.
+    std::vector<std::array<std::optional<std::size_t>, 2>> m_decoded;
+};
+
+// Converts the model's materials, decoding the images their textures use. Images no material uses
+// are never decoded.
+std::expected<void, Error> convertMaterials(const fastgltf::Asset& asset,
+                                            const std::filesystem::path& directory, Model& model,
+                                            Omissions& omissions) {
+    ImageDecoder decoder{asset, directory};
+    for (const fastgltf::Material& gltfMaterial : asset.materials) {
+        noteIgnoredMaterialProperties(gltfMaterial, omissions);
+        const fastgltf::PBRData& pbr = gltfMaterial.pbrData;
+        const fastgltf::math::nvec4& factor = pbr.baseColorFactor;
+        Material& material = model.materials.emplace_back(
+            Material{.baseColor = {factor.x(), factor.y(), factor.z(), factor.w()},
+                     .baseColorImage = {},
+                     .metallic = pbr.metallicFactor,
+                     .roughness = pbr.roughnessFactor,
+                     .metallicRoughnessImage = {}});
+
+        if (pbr.baseColorTexture.has_value()) {
+            auto image =
+                decoder.textureImage(*pbr.baseColorTexture, ColorEncoding::Srgb, model, omissions);
+            if (!image) {
+                return std::unexpected(image.error());
+            }
+            material.baseColorImage = *image;
+        }
+        if (pbr.metallicRoughnessTexture.has_value()) {
+            auto image = decoder.textureImage(*pbr.metallicRoughnessTexture, ColorEncoding::Linear,
+                                              model, omissions);
+            if (!image) {
+                return std::unexpected(image.error());
+            }
+            material.metallicRoughnessImage = *image;
+        }
     }
     return {};
 }

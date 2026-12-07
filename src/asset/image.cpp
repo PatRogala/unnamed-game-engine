@@ -50,25 +50,29 @@ std::size_t byteCount(glm::ivec2 size) {
     return static_cast<std::size_t>(size.x) * static_cast<std::size_t>(size.y) * kChannels;
 }
 
-MipLevel halve(const MipLevel& previous) {
+MipLevel halve(const MipLevel& previous, ColorEncoding encoding) {
     MipLevel level{.size = glm::max(previous.size / 2, glm::ivec2(1)), .pixels = {}};
     level.pixels.resize(byteCount(level.size));
 
+    const auto* const source = reinterpret_cast<const unsigned char*>(previous.pixels.data());
+    auto* const destination = reinterpret_cast<unsigned char*>(level.pixels.data());
     // The sRGB variant converts to linear light before filtering and back afterwards, so a
     // black and white checker averages to a mid grey rather than to a dark one. STBIR_RGBA
     // weights colour by alpha, so transparent texels do not bleed their colour into their
-    // neighbours.
-    const unsigned char* const resized = stbir_resize_uint8_srgb(
-        reinterpret_cast<const unsigned char*>(previous.pixels.data()), previous.size.x,
-        previous.size.y, 0, reinterpret_cast<unsigned char*>(level.pixels.data()), level.size.x,
-        level.size.y, 0, STBIR_RGBA);
+    // neighbours; STBIR_4CHANNEL treats the four channels alike.
+    const unsigned char* const resized =
+        encoding == ColorEncoding::Srgb
+            ? stbir_resize_uint8_srgb(source, previous.size.x, previous.size.y, 0, destination,
+                                      level.size.x, level.size.y, 0, STBIR_RGBA)
+            : stbir_resize_uint8_linear(source, previous.size.x, previous.size.y, 0, destination,
+                                        level.size.x, level.size.y, 0, STBIR_4CHANNEL);
     REAL_ASSERT(resized != nullptr, "stb_image_resize2 rejected the mip level's arguments");
     return level;
 }
 
 } // namespace
 
-std::expected<Image, Error> decodeImage(std::span<const std::byte> bytes) {
+std::expected<Image, Error> decodeImage(std::span<const std::byte> bytes, ColorEncoding encoding) {
     if (bytes.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
         REAL_LOG_ERROR(Asset, "cannot decode image: {} bytes is more than stb_image accepts",
                        bytes.size());
@@ -91,21 +95,22 @@ std::expected<Image, Error> decodeImage(std::span<const std::byte> bytes) {
     std::copy_n(reinterpret_cast<const std::byte*>(decoded.get()), base.pixels.size(),
                 base.pixels.begin());
 
-    Image image{.size = base.size, .mips = {}};
+    Image image{.size = base.size, .encoding = encoding, .mips = {}};
     image.mips.push_back(std::move(base));
     while (image.mips.back().size != glm::ivec2(1, 1)) {
-        MipLevel next = halve(image.mips.back());
+        MipLevel next = halve(image.mips.back(), encoding);
         image.mips.push_back(std::move(next));
     }
     return image;
 }
 
-std::expected<Image, Error> loadImage(const std::filesystem::path& path) {
+std::expected<Image, Error> loadImage(const std::filesystem::path& path, ColorEncoding encoding) {
     return io::readFile(path)
         .transform_error([](io::Error error) {
             return error == io::Error::NotFound ? Error::SourceMissing : Error::SourceUnreadable;
         })
-        .and_then([](const std::vector<std::byte>& bytes) { return decodeImage(bytes); });
+        .and_then(
+            [&](const std::vector<std::byte>& bytes) { return decodeImage(bytes, encoding); });
 }
 
 } // namespace real::asset
