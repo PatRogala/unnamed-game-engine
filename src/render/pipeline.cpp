@@ -189,8 +189,11 @@ std::expected<ComPtr<ID3D12RootSignature>, Error> createRootSignature(ID3D12Devi
             .RegisterSpace = 0,
             .ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL,
         },
-        // Lookup tables': bilinear between the texels' centres, and the edge texels' values beyond
-        // them, so that a table's first and last texels hold the values at their own centres.
+        // Lookup tables' and the environment's: bilinear between the texels' centres, and the edge
+        // texels' values beyond them, so that a table's first and last texels hold the values at
+        // their own centres; linear between mip levels, for the environment's specular cubemap,
+        // whose levels stand for roughnesses. A cubemap is filtered across its faces' edges
+        // whatever the address mode.
         {
             .Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
             .AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
@@ -201,7 +204,7 @@ std::expected<ComPtr<ID3D12RootSignature>, Error> createRootSignature(ID3D12Devi
             .ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER,
             .BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK,
             .MinLOD = 0.0F,
-            .MaxLOD = 0.0F,
+            .MaxLOD = D3D12_FLOAT32_MAX,
             .ShaderRegister = 2,
             .RegisterSpace = 0,
             .ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL,

@@ -252,9 +252,11 @@ behind the starting camera, so that shadows fall to the side of what casts them
 section picks the environment seen behind the scene: none, *Sunny* (the default) or *Studio*,
 made at start-up from the two panoramas in `assets/` at a clear sky's 16 000 lux; its *Yaw* turns
 the environment about +Y, counterclockwise seen from above, so that at 90° what was towards +X is
-towards −Z; and *Show as background* hides it to show the clear colour instead. The environment
-does not light the scene yet: the ambient light still does
-([ADR-0029](docs/adr/0029-image-based-lighting-from-an-hdr-environment.md)). Halfway down
+towards −Z; *Show as background* hides it to show the clear colour instead; and *Env. illuminance*
+and *Clamp ceiling* make it again, once the slider is let go, at another brightness or with more or
+less of its sun clamped away. While an environment is picked, it lights the scene in place of the
+ambient light, whose controls are greyed out: metals reflect it, sharply when smooth and blurred
+when rough ([ADR-0029](docs/adr/0029-image-based-lighting-from-an-hdr-environment.md)). Halfway down
 the right edge, the Cube material panel sets every cube's metallic and roughness, from 0 to 1, to
 see the whole range of the shading on one scene. The
 renderer logs the adapter it chose, the swap chain, the Direct3D 12 runtime it loaded, and which

@@ -1,9 +1,10 @@
 // Draws a frame's drawables: each one's mesh through the camera
 // (docs/adr/0014-camera-and-transforms-on-the-gpu.md), in its material's base colour times its
 // base colour texture (docs/adr/0022-meshes-materials-and-textures-on-the-gpu.md), shaded with
-// glTF's metallic-roughness BRDF, lit by the frame's directional light and ambient light in
-// physical units, plus the light the material gives off itself, and exposed by the camera
-// (docs/adr/0026-physically-based-shading-in-physical-light-units.md), with each pixel facing the
+// glTF's metallic-roughness BRDF, lit by the frame's directional light and either its ambient light
+// or its environment in physical units, plus the light the material gives off itself, and exposed
+// by the camera (docs/adr/0026-physically-based-shading-in-physical-light-units.md,
+// docs/adr/0029-image-based-lighting-from-an-hdr-environment.md), with each pixel facing the
 // way the material's normal texture says (docs/adr/0027-mikktspace-for-tangents.md), in the
 // directional light's shadow (docs/adr/0028-directional-light-shadows.md); and the same meshes into
 // each cascade's shadow map. There is no input layout: the vertex shader reads its vertex from the
@@ -102,6 +103,16 @@ struct FrameConstants {
     float shadowFilterSpacing;
     // Where the view of the BRDF lookup table is in the descriptor heap.
     uint brdfLookupTableIndex;
+    // Whether the environment lights the frame instead of the hemisphere ambient light: 1 if it
+    // does, 0 if not. The three below are set only if it does.
+    uint environmentLights;
+    // Where the cube views of the environment's specular and irradiance cubemaps are in the
+    // descriptor heap.
+    uint environmentSpecularIndex;
+    uint environmentIrradianceIndex;
+    // The cosine and the sine of the environment's yaw. A float2 shares the row it starts in, as
+    // long as it fits there.
+    float2 environmentYaw;
 };
 
 ConstantBuffer<DrawConstants> draw : register(b0);
@@ -109,7 +120,8 @@ ConstantBuffer<FrameConstants> frame : register(b1);
 // The root signature's static samplers. The first is linear between texels and mip levels, 8x
 // anisotropic, repeating outside 0 to 1. The second compares the four shadow map texels around a
 // point with a depth, with GREATER_EQUAL for reversed-Z, blends the four results bilinearly, and
-// counts a point outside the map as lit. The third is bilinear, clamped to the edge texels.
+// counts a point outside the map as lit. The third is linear between texels and mip levels,
+// clamped to the edge texels.
 SamplerState textureSampler : register(s0);
 SamplerComparisonState shadowSampler : register(s1);
 SamplerState clampedSampler : register(s2);
@@ -233,6 +245,37 @@ float3 hemisphereLuminance(float3 direction) {
     return lerp(frame.groundLuminance.rgb, frame.skyLuminance.rgb, direction.y * 0.5 + 0.5);
 }
 
+// The roughness the specular cubemap's least detailed level is prefiltered for is 1, and each level
+// stands for a fifth of it (docs/adr/0029-image-based-lighting-from-an-hdr-environment.md). Must be
+// real::render::detail::kEnvironmentSpecularMipCount − 1.
+static const float kSpecularLevelPerRoughness = 5.0;
+
+// The direction to sample the environment's cubemaps in to see what the turned environment shows
+// along a direction in world space: the direction turned back by the yaw, as the background pass
+// turns it (src/render/shaders/background.hlsl).
+float3 environmentDirection(float3 direction) {
+    const float c = frame.environmentYaw.x;
+    const float s = frame.environmentYaw.y;
+    return float3(c * direction.x - s * direction.z, direction.y, s * direction.x + c * direction.z);
+}
+
+// The illuminance in lux the environment gives a surface facing along a direction in world space.
+float3 environmentIrradiance(float3 direction) {
+    const TextureCube<float4> irradiance = ResourceDescriptorHeap[frame.environmentIrradianceIndex];
+    return irradiance.SampleLevel(clampedSampler, environmentDirection(direction), 0.0).rgb;
+}
+
+// The environment's luminance along a direction in world space, averaged over the GGX lobe of the
+// given roughness: the specular cubemap's level roughness × 5, blended linearly between the two
+// levels nearest it as well as between texels.
+float3 environmentSpecular(float3 direction, float roughness) {
+    const TextureCube<float4> specular = ResourceDescriptorHeap[frame.environmentSpecularIndex];
+    return specular
+        .SampleLevel(clampedSampler, environmentDirection(direction),
+                     roughness * kSpecularLevelPerRoughness)
+        .rgb;
+}
+
 // Means that no cascade covers a point.
 static const uint kNoCascade = kCascadeCount;
 
@@ -291,12 +334,15 @@ static const float3 kCascadeTints[kCascadeCount] = {
     float3(1.0, 1.0, 0.25),
 };
 
-// The directional light, in lux, and the hemisphere ambient light, in nits, shaded with the
-// metallic-roughness BRDF; FrameDesc's comment in renderer.hpp gives the whole formula. Light
-// arriving with the same luminance L from the whole hemisphere above a surface gives it an
-// illuminance of π × L, which the Lambert BRDF's 1/π cancels, so the ambient diffuse term is
-// diffuseColor × L. Its specular term looks the hemisphere up in the direction of the mirror
-// reflection and scales it by the environment BRDF, the split sum's lookup table.
+// The directional light, in lux, and the hemisphere ambient light or the environment, in nits,
+// shaded with the metallic-roughness BRDF; FrameDesc's comment in renderer.hpp gives the whole
+// formula. Light arriving with the same luminance L from the whole hemisphere above a surface gives
+// it an illuminance of π × L, which the Lambert BRDF's 1/π cancels, so the hemisphere's diffuse
+// term is diffuseColor × L. The environment's irradiance cubemap holds that illuminance itself, so
+// its diffuse term is diffuseColor × irradiance / π. Either specular term looks the light up in
+// the direction of the mirror reflection, the environment's averaged over the lobe of the
+// surface's roughness, and scales it by the environment BRDF, the split sum's lookup table: two
+// integrals estimated apart, whose product is close to the integral of theirs.
 // Occlusion darkens both ambient terms, as glTF asks, but not the directional light: it stands for
 // how much of the sky and the ground a point sees, and a directional light comes from one way only,
 // where the shadow map hides it instead. Shadows darken only the directional light. The light the
@@ -347,9 +393,16 @@ float4 pixelMain(Interpolated input) : SV_Target {
     const Texture2D<float4> occlusionTexture = ResourceDescriptorHeap[draw.occlusionTextureIndex];
     const float occlusion =
         lerp(1.0, occlusionTexture.Sample(textureSampler, input.uv).r, draw.occlusionStrength);
-    const float3 ambient = (diffuseColor * hemisphereLuminance(normal) +
-                            hemisphereLuminance(reflected) * environmentBrdf(f0, roughness, nDotV)) *
-                           occlusion;
+    const float3 specularShare = environmentBrdf(f0, roughness, nDotV);
+    float3 ambient;
+    if (frame.environmentLights != 0) {
+        ambient = diffuseColor * environmentIrradiance(normal) / kPi +
+                  environmentSpecular(reflected, roughness) * specularShare;
+    } else {
+        ambient = diffuseColor * hemisphereLuminance(normal) +
+                  hemisphereLuminance(reflected) * specularShare;
+    }
+    ambient *= occlusion;
 
     const Texture2D<float4> emissiveTexture = ResourceDescriptorHeap[draw.emissiveTextureIndex];
     const float3 emitted = draw.emissive * emissiveTexture.Sample(textureSampler, input.uv).rgb;

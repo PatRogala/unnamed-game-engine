@@ -412,10 +412,18 @@ struct FrameDesc {
     //   direct  = ((1 − F) × c / π + F × D × Vis) × light.color × light.illuminance × max(0, N·L)
     //             × shadow
     //   ambient = (c × sky(N) + sky(R) × envBRDF(F0, roughness, N·V)) × occlusion
+    //             without an environment, and with one
+    //   ambient = (c × irradiance(N) / π + specular(R, roughness) × envBRDF(F0, roughness, N·V))
+    //             × occlusion
     //   emitted = emissive
     // where Nv is the mesh's normal, T its tangent made perpendicular to Nv and B = cross(Nv, T) ×
     // tangent.w, each between the triangle's corners and in world space, with a mirroring
     // transform flipping B as well; sky(X) = mix(ambient.ground, ambient.sky, X.y × 0.5 + 0.5);
+    // irradiance(X) is the environment's irradiance cubemap, an illuminance in lux, and
+    // specular(X, roughness) its specular cubemap, a luminance in nits, at level roughness × 5,
+    // each sampled in direction X turned back by environmentYaw, linearly between texels and the
+    // specular one between levels too, so that a uniform environment of L nits lights a surface as
+    // an ambient light whose sky and ground are both L does;
     // envBRDF(F0, roughness, N·V) = F0 × table.r + table.g is the specular a uniform environment
     // reflects, where table is the split sum's BRDF lookup table: F × D × Vis × N·L from direct
     // above, integrated over the hemisphere of L by importance sampling when the renderer is
@@ -439,8 +447,8 @@ struct FrameDesc {
     // its most detailed level filtered bilinearly, in the direction the camera sees through the
     // pixel, as if infinitely far away: it ignores where the camera is and turns only with it. That
     // luminance is exposed and tone mapped like a drawable's light. Otherwise those pixels show the
-    // clear colour. The environment lights nothing yet: drawables are lit by the ambient light
-    // above whether or not there is one. Borrowed only until renderFrame() or captureFrame()
+    // clear colour. Shown or not, it lights the drawables in place of the ambient light above, as
+    // the formula there says. Borrowed only until renderFrame() or captureFrame()
     // returns; it must have been made by the renderer that draws it. Each of the three may change
     // on any frame.
     const Environment* environment = nullptr;

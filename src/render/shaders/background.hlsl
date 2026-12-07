@@ -21,8 +21,8 @@ struct BackgroundConstants {
 
 ConstantBuffer<BackgroundConstants> constants : register(b0);
 
-// Bilinear within the most detailed mip level, the lookup tables' sampler; a cubemap is filtered
-// across its faces' edges whatever the address mode.
+// The lookup tables' sampler, bilinear within the level asked for, which here is always the most
+// detailed; a cubemap is filtered across its faces' edges whatever the address mode.
 SamplerState mostDetailedLevel : register(s2);
 
 struct Interpolated {
