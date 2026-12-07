@@ -10,6 +10,7 @@
 #include <span>
 #include <string_view>
 
+#include "shaders/kBrdfLookupTableShader.h"
 #include "shaders/kMeshPixelShader.h"
 #include "shaders/kMeshVertexShader.h"
 #include "shaders/kShadowVertexShader.h"
@@ -86,6 +87,37 @@ createPipeline(ID3D12Device& device, const D3D12_GRAPHICS_PIPELINE_STATE_DESC& d
     return pipeline;
 }
 
+// Serializes the description and creates the root signature it describes.
+std::expected<ComPtr<ID3D12RootSignature>, Error>
+createRootSignatureFrom(ID3D12Device& device, const D3D12_VERSIONED_ROOT_SIGNATURE_DESC& desc,
+                        const wchar_t* name) {
+    ComPtr<ID3DBlob> serialized;
+    ComPtr<ID3DBlob> errors;
+    if (const HRESULT result = D3D12SerializeVersionedRootSignature(&desc, &serialized, &errors);
+        FAILED(result)) {
+        // The descriptions in this file are all there is to serialize, so this is a bug in one.
+        const std::string_view message =
+            errors != nullptr
+                ? std::string_view{static_cast<const char*>(errors->GetBufferPointer()),
+                                   errors->GetBufferSize()}
+                : std::string_view{};
+        REAL_LOG_CRITICAL(Render, "could not serialize a root signature: {} {}", describe(result),
+                          message);
+        REAL_UNREACHABLE();
+    }
+
+    ComPtr<ID3D12RootSignature> rootSignature;
+    if (const HRESULT result =
+            device.CreateRootSignature(0, serialized->GetBufferPointer(),
+                                       serialized->GetBufferSize(), IID_PPV_ARGS(&rootSignature));
+        FAILED(result)) {
+        REAL_LOG_ERROR(Render, "CreateRootSignature failed: {}", describe(result));
+        return std::unexpected(Error::PipelineCreationFailed);
+    }
+    rootSignature->SetName(name);
+    return rootSignature;
+}
+
 } // namespace
 
 std::expected<ComPtr<ID3D12RootSignature>, Error> createRootSignature(ID3D12Device& device) {
@@ -111,7 +143,7 @@ std::expected<ComPtr<ID3D12RootSignature>, Error> createRootSignature(ID3D12Devi
     // signature is enough for them all and needs no sampler heap. Anisotropic filtering is linear
     // between mip levels too.
     constexpr UINT kMaxAnisotropy = 8;
-    const std::array<D3D12_STATIC_SAMPLER_DESC, 2> samplers{{
+    const std::array<D3D12_STATIC_SAMPLER_DESC, 3> samplers{{
         {
             .Filter = D3D12_FILTER_ANISOTROPIC,
             .AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
@@ -149,6 +181,23 @@ std::expected<ComPtr<ID3D12RootSignature>, Error> createRootSignature(ID3D12Devi
             .RegisterSpace = 0,
             .ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL,
         },
+        // Lookup tables': bilinear between the texels' centres, and the edge texels' values beyond
+        // them, so that a table's first and last texels hold the values at their own centres.
+        {
+            .Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+            .AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+            .AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+            .AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+            .MipLODBias = 0.0F,
+            .MaxAnisotropy = 1,
+            .ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER,
+            .BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK,
+            .MinLOD = 0.0F,
+            .MaxLOD = 0.0F,
+            .ShaderRegister = 2,
+            .RegisterSpace = 0,
+            .ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL,
+        },
     }};
     // Bindless (docs/adr/0007-direct3d-12-on-windows.md): shaders find their resources in the
     // descriptor heap by index, so the root signature declares no descriptor tables.
@@ -162,32 +211,28 @@ std::expected<ComPtr<ID3D12RootSignature>, Error> createRootSignature(ID3D12Devi
     };
     static_assert(kDrawConstantsParameter == 0, "the draw constants are the first parameter");
     static_assert(kFrameConstantsParameter == 1, "the frame constants are the second parameter");
+    return createRootSignatureFrom(device, desc, L"bindless root signature");
+}
 
-    ComPtr<ID3DBlob> serialized;
-    ComPtr<ID3DBlob> errors;
-    if (const HRESULT result = D3D12SerializeVersionedRootSignature(&desc, &serialized, &errors);
-        FAILED(result)) {
-        // The description above is all there is to serialize, so this is a bug in it.
-        const std::string_view message =
-            errors != nullptr
-                ? std::string_view{static_cast<const char*>(errors->GetBufferPointer()),
-                                   errors->GetBufferSize()}
-                : std::string_view{};
-        REAL_LOG_CRITICAL(Render, "could not serialize the root signature: {} {}", describe(result),
-                          message);
-        REAL_UNREACHABLE();
-    }
-
-    ComPtr<ID3D12RootSignature> rootSignature;
-    if (const HRESULT result =
-            device.CreateRootSignature(0, serialized->GetBufferPointer(),
-                                       serialized->GetBufferSize(), IID_PPV_ARGS(&rootSignature));
-        FAILED(result)) {
-        REAL_LOG_ERROR(Render, "CreateRootSignature failed: {}", describe(result));
-        return std::unexpected(Error::PipelineCreationFailed);
-    }
-    rootSignature->SetName(L"bindless root signature");
-    return rootSignature;
+std::expected<ComPtr<ID3D12RootSignature>, Error> createComputeRootSignature(ID3D12Device& device) {
+    const D3D12_ROOT_PARAMETER1 parameter{
+        .ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+        .Constants = {.ShaderRegister = 0,
+                      .RegisterSpace = 0,
+                      .Num32BitValues = kComputeConstantCount},
+        // A compute pipeline has only the one stage.
+        .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL,
+    };
+    const D3D12_VERSIONED_ROOT_SIGNATURE_DESC desc{
+        .Version = D3D_ROOT_SIGNATURE_VERSION_1_1,
+        .Desc_1_1 = {.NumParameters = 1,
+                     .pParameters = &parameter,
+                     .NumStaticSamplers = 0,
+                     .pStaticSamplers = nullptr,
+                     .Flags = D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED},
+    };
+    static_assert(kComputeConstantsParameter == 0, "the compute constants are the only parameter");
+    return createRootSignatureFrom(device, desc, L"compute root signature");
 }
 
 std::expected<ComPtr<ID3D12PipelineState>, Error>
@@ -259,6 +304,25 @@ createToneMapPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
     };
 
     return createPipeline(device, desc, L"tone map pipeline");
+}
+
+std::expected<ComPtr<ID3D12PipelineState>, Error>
+createBrdfLookupTablePipeline(ID3D12Device& device, ID3D12RootSignature& computeRootSignature) {
+    const D3D12_COMPUTE_PIPELINE_STATE_DESC desc{
+        .pRootSignature = &computeRootSignature,
+        .CS = bytecode(kBrdfLookupTableShader),
+        .NodeMask = 0,
+        .CachedPSO = {.pCachedBlob = nullptr, .CachedBlobSizeInBytes = 0},
+        .Flags = D3D12_PIPELINE_STATE_FLAG_NONE,
+    };
+    ComPtr<ID3D12PipelineState> pipeline;
+    if (const HRESULT result = device.CreateComputePipelineState(&desc, IID_PPV_ARGS(&pipeline));
+        FAILED(result)) {
+        REAL_LOG_ERROR(Render, "CreateComputePipelineState failed: {}", describe(result));
+        return std::unexpected(Error::PipelineCreationFailed);
+    }
+    pipeline->SetName(L"BRDF lookup table pipeline");
+    return pipeline;
 }
 
 } // namespace real::render::detail

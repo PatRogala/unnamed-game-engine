@@ -13,6 +13,7 @@
 #include <glm/mat3x4.hpp>
 #include <glm/mat4x4.hpp>
 #include <glm/matrix.hpp>
+#include <glm/packing.hpp>
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
@@ -76,6 +77,13 @@ constexpr std::array kHdrTargetClearColor{0.0F, 0.0F, 0.0F, 0.0F};
 constexpr DXGI_FORMAT kShadowMapFormat = DXGI_FORMAT_R32_TYPELESS;
 constexpr DXGI_FORMAT kShadowMapDepthFormat = DXGI_FORMAT_D32_FLOAT;
 constexpr DXGI_FORMAT kShadowMapShaderFormat = DXGI_FORMAT_R32_FLOAT;
+// The split sum's BRDF lookup table: two 16-bit floats per texel, the scale and the bias applied to
+// F0, for N·V across and roughness down
+// (docs/adr/0029-image-based-lighting-from-an-hdr-environment.md).
+constexpr DXGI_FORMAT kBrdfLookupTableFormat = DXGI_FORMAT_R16G16_FLOAT;
+constexpr auto kBrdfLookupTableSide = static_cast<UINT>(detail::kBrdfLookupTableSize);
+static_assert(kBrdfLookupTableSide % detail::kBrdfLookupTableGroupSize == 0,
+              "the table's thread groups must cover it exactly");
 // The DSV heap holds the camera's depth buffer's view, then one view of each cascade's layer of the
 // shadow map, nearest first.
 constexpr UINT kDepthBufferViewIndex = 0;
@@ -163,6 +171,7 @@ struct FrameConstants {
     std::uint32_t shadowsEnabled = 0;
     std::uint32_t shadowMapIndex = 0;
     float shadowFilterSpacing = 0.0F;
+    std::uint32_t brdfLookupTableIndex = 0;
 };
 // The cascades' ends and normal offsets each fill one float4.
 static_assert(kCascadeCount == 4);
@@ -181,7 +190,8 @@ static_assert(offsetof(FrameConstants, cameraForward) == 92 * sizeof(float));
 static_assert(offsetof(FrameConstants, shadowsEnabled) == 95 * sizeof(float));
 static_assert(offsetof(FrameConstants, shadowMapIndex) == 96 * sizeof(float));
 static_assert(offsetof(FrameConstants, shadowFilterSpacing) == 97 * sizeof(float));
-static_assert(sizeof(FrameConstants) == 98 * sizeof(float));
+static_assert(offsetof(FrameConstants, brdfLookupTableIndex) == 98 * sizeof(float));
+static_assert(sizeof(FrameConstants) == 99 * sizeof(float));
 // Each frame slot's constants start at a multiple of 256 bytes, as a constant buffer view needs.
 constexpr UINT64 kFrameConstantsStride =
     (sizeof(FrameConstants) + D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT - 1) /
@@ -207,8 +217,8 @@ static_assert(static_cast<std::uint32_t>(ToneMapper::None) == 2);
 
 // How many descriptors of the shader heap are kept for meshes and textures, after the tool UI's.
 // Each mesh and texture holds one from its creation until the GPU is done with it, and the default
-// textures, the high dynamic range target and the shadow map each hold one for as long as the
-// renderer exists.
+// textures, the high dynamic range target, the shadow map and the BRDF lookup table each hold one
+// for as long as the renderer exists.
 constexpr UINT kResourceDescriptorCount = 4096;
 
 // A texture of sRGB-encoded colour is sampled through an sRGB format, which decodes it to linear
@@ -340,6 +350,11 @@ struct RendererState {
     int shadowMapSize = 0;
     // The index in the shader heap of the view the mesh pipeline samples every layer through.
     UINT shadowMapDescriptor = 0;
+    // The BRDF lookup table, computed when the renderer is created and kept, in the
+    // shader-resource layout, for as long as it exists.
+    ComPtr<ID3D12Resource> brdfLookupTable;
+    // The index in the shader heap of the view the mesh pipeline samples it through.
+    UINT brdfLookupTableDescriptor = 0;
     // One FrameConstants per frame slot, kFrameConstantsStride bytes apart, in memory the CPU
     // writes and the GPU reads. A slot's are rewritten only once the GPU has finished its previous
     // frame. Mapped for as long as the buffer exists.
@@ -1509,11 +1524,13 @@ uploadMesh(detail::RendererState& state, std::span<const Vertex> vertices,
     return mesh;
 }
 
-// Creates a texture in GPU memory, ready to be copied into, with all of its mip levels.
-std::expected<ComPtr<ID3D12Resource>, HRESULT> createTextureResource(detail::RendererState& state,
-                                                                     glm::ivec2 size,
-                                                                     std::size_t mipLevels,
-                                                                     DXGI_FORMAT format) {
+// Creates a texture in GPU memory with all of its mip levels, in the given layout: by default
+// ready to be copied into.
+std::expected<ComPtr<ID3D12Resource>, HRESULT>
+createTextureResource(detail::RendererState& state, glm::ivec2 size, std::size_t mipLevels,
+                      DXGI_FORMAT format,
+                      D3D12_BARRIER_LAYOUT layout = D3D12_BARRIER_LAYOUT_COPY_DEST,
+                      D3D12_RESOURCE_FLAGS flags = D3D12_RESOURCE_FLAG_NONE) {
     // Enhanced Barriers' creation call, which takes a layout rather than a legacy state
     // (docs/adr/0007-direct3d-12-on-windows.md).
     ComPtr<ID3D12Device10> device10;
@@ -1537,13 +1554,13 @@ std::expected<ComPtr<ID3D12Resource>, HRESULT> createTextureResource(detail::Ren
         .Format = format,
         .SampleDesc = {.Count = 1, .Quality = 0},
         .Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN,
-        .Flags = D3D12_RESOURCE_FLAG_NONE,
+        .Flags = flags,
         .SamplerFeedbackMipRegion = {.Width = 0, .Height = 0, .Depth = 0},
     };
     ComPtr<ID3D12Resource> texture;
-    if (const HRESULT result = device10->CreateCommittedResource3(
-            &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_BARRIER_LAYOUT_COPY_DEST, nullptr, nullptr, 0,
-            nullptr, IID_PPV_ARGS(&texture));
+    if (const HRESULT result =
+            device10->CreateCommittedResource3(&heap, D3D12_HEAP_FLAG_NONE, &desc, layout, nullptr,
+                                               nullptr, 0, nullptr, IID_PPV_ARGS(&texture));
         FAILED(result)) {
         return std::unexpected(result);
     }
@@ -1715,6 +1732,96 @@ std::expected<void, Error> createDefaultTextures(detail::RendererState& state) {
     return {};
 }
 
+// The compute shader writes the BRDF lookup table through an unordered-access view.
+constexpr TextureUse kComputingTable{.sync = D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+                                     .access = D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+                                     .layout = D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS};
+// Once computed, the table waits in the layout the mesh pipeline samples it in. The frames that do
+// are submitted after the GPU has finished computing it.
+constexpr TextureUse kWaitingToBeSampled{.sync = D3D12_BARRIER_SYNC_NONE,
+                                         .access = D3D12_BARRIER_ACCESS_NO_ACCESS,
+                                         .layout = D3D12_BARRIER_LAYOUT_SHADER_RESOURCE};
+
+// The root constants of the BRDF lookup table's compute shader, which it reads as its own
+// BrdfLookupTableConstants (src/render/shaders/brdf_lookup_table.hlsl).
+struct BrdfLookupTableConstants {
+    std::uint32_t tableIndex = 0;
+};
+static_assert(std::is_trivially_copyable_v<BrdfLookupTableConstants>);
+static_assert(sizeof(BrdfLookupTableConstants) / sizeof(std::uint32_t) <=
+              detail::kComputeConstantCount);
+
+// Computes the BRDF lookup table on the GPU and returns once it has finished, leaving the table and
+// the view the mesh pipeline samples it through in the state. The compute pipeline and the
+// unordered-access view it writes through are needed only here, and let go afterwards. Fails with
+// PipelineCreationFailed, as it is part of what drawing needs.
+std::expected<void, Error> createBrdfLookupTable(detail::RendererState& state) {
+    auto rootSignature = detail::createComputeRootSignature(*state.device.Get());
+    if (!rootSignature) {
+        return std::unexpected(rootSignature.error());
+    }
+    auto pipeline =
+        detail::createBrdfLookupTablePipeline(*state.device.Get(), *rootSignature->Get());
+    if (!pipeline) {
+        return std::unexpected(pipeline.error());
+    }
+    auto table = createTextureResource(
+        state, {detail::kBrdfLookupTableSize, detail::kBrdfLookupTableSize}, 1,
+        kBrdfLookupTableFormat, kComputingTable.layout, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    if (!table) {
+        REAL_LOG_ERROR(Render, "could not create the BRDF lookup table: {}",
+                       describe(table.error()));
+        return std::unexpected(Error::PipelineCreationFailed);
+    }
+    (*table)->SetName(L"BRDF lookup table");
+
+    // The heap was created moments ago, so it has descriptors to spare.
+    const UINT writeDescriptor = takeDescriptor(state);
+    const D3D12_UNORDERED_ACCESS_VIEW_DESC writeView{
+        .Format = kBrdfLookupTableFormat,
+        .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D,
+        .Texture2D = {.MipSlice = 0, .PlaneSlice = 0},
+    };
+    state.device->CreateUnorderedAccessView(table->Get(), nullptr, &writeView,
+                                            shaderDescriptorAt(state, writeDescriptor));
+
+    const auto list = beginUpload(state);
+    if (!list) {
+        return std::unexpected(Error::PipelineCreationFailed);
+    }
+    // The heap must be set before a root signature that indexes it directly.
+    const std::array<ID3D12DescriptorHeap*, 1> heaps{state.shaderHeap.Get()};
+    (*list)->SetDescriptorHeaps(static_cast<UINT>(heaps.size()), heaps.data());
+    (*list)->SetComputeRootSignature(rootSignature->Get());
+    (*list)->SetPipelineState(pipeline->Get());
+    const BrdfLookupTableConstants constants{.tableIndex = writeDescriptor};
+    (*list)->SetComputeRoot32BitConstants(detail::kComputeConstantsParameter,
+                                          sizeof(constants) / sizeof(std::uint32_t), &constants, 0);
+    constexpr UINT kGroupCount = kBrdfLookupTableSide / detail::kBrdfLookupTableGroupSize;
+    (*list)->Dispatch(kGroupCount, kGroupCount, 1);
+    recordBarrier(**list, *table->Get(), kComputingTable, kWaitingToBeSampled);
+    if (auto computed = finishUpload(state); !computed) {
+        return std::unexpected(Error::PipelineCreationFailed);
+    }
+    // The GPU has finished with the unordered-access view.
+    state.freeDescriptors.push_back(writeDescriptor);
+
+    state.brdfLookupTableDescriptor = takeDescriptor(state);
+    const D3D12_SHADER_RESOURCE_VIEW_DESC readView{
+        .Format = kBrdfLookupTableFormat,
+        .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+        .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        .Texture2D = {.MostDetailedMip = 0,
+                      .MipLevels = 1,
+                      .PlaneSlice = 0,
+                      .ResourceMinLODClamp = 0.0F},
+    };
+    state.device->CreateShaderResourceView(
+        table->Get(), &readView, shaderDescriptorAt(state, state.brdfLookupTableDescriptor));
+    state.brdfLookupTable = std::move(*table);
+    return {};
+}
+
 // The back buffer's width divided by its height, which the camera's view is fitted to, so that
 // nothing is stretched.
 float aspectRatio(const detail::RendererState& state) {
@@ -1777,7 +1884,8 @@ FrameConstants frameConstants(const detail::RendererState& state, const FrameDes
         .tintCascades = frame.shadows.tintCascades ? 1U : 0U,
         .cameraForward = frame.camera.orientation * glm::vec3{0.0F, 0.0F, -1.0F},
         .shadowsEnabled = drawsShadows ? 1U : 0U,
-        .shadowMapIndex = state.shadowMapDescriptor};
+        .shadowMapIndex = state.shadowMapDescriptor,
+        .brdfLookupTableIndex = state.brdfLookupTableDescriptor};
     if (drawsShadows) {
         const auto slices =
             cascadeSlices(frame.camera.nearPlane, frame.shadows.distance, frame.shadows.splitBlend);
@@ -2267,6 +2375,9 @@ std::expected<Renderer, Error> Renderer::create(const platform::Window& window,
     if (auto defaults = createDefaultTextures(*state); !defaults) {
         return std::unexpected(defaults.error());
     }
+    if (auto table = createBrdfLookupTable(*state); !table) {
+        return std::unexpected(table.error());
+    }
     if (desc.toolUi) {
         auto toolUi = detail::ToolUiBackend::create(
             *state->device.Get(), *state->queue.Get(), *state->shaderHeap.Get(), 0,
@@ -2437,6 +2548,73 @@ void Texture::release() noexcept {
         m_state->owner->retire(std::move(m_state->texture), m_state->descriptor);
         m_state.reset();
     }
+}
+
+std::expected<std::vector<glm::vec2>, Error> detail::readBrdfLookupTable(Renderer& renderer) {
+    REAL_ASSERT(renderer.m_state != nullptr, "readBrdfLookupTable on a moved-from renderer");
+    RendererState& state = *renderer.m_state;
+    const D3D12_RESOURCE_DESC tableDesc = state.brdfLookupTable->GetDesc();
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+    UINT rowCount = 0;
+    UINT64 rowSize = 0;
+    UINT64 size = 0;
+    state.device->GetCopyableFootprints(&tableDesc, 0, 1, 0, &footprint, &rowCount, &rowSize,
+                                        &size);
+    // A buffer in a readback heap must be created ready to be copied into.
+    auto readback =
+        createBuffer(state, D3D12_HEAP_TYPE_READBACK, size, D3D12_RESOURCE_STATE_COPY_DEST);
+    if (!readback) {
+        return std::unexpected(failure(state, "CreateCommittedResource", readback.error(),
+                                       Error::ResourceCreationFailed));
+    }
+    (*readback)->SetName(L"BRDF lookup table readback");
+
+    const auto list = beginUpload(state);
+    if (!list) {
+        return std::unexpected(list.error());
+    }
+    recordBarrier(**list, *state.brdfLookupTable.Get(), kWaitingToBeSampled, kCopying);
+    const D3D12_TEXTURE_COPY_LOCATION destination{
+        .pResource = readback->Get(),
+        .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+        .PlacedFootprint = footprint,
+    };
+    const D3D12_TEXTURE_COPY_LOCATION source{
+        .pResource = state.brdfLookupTable.Get(),
+        .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+        .SubresourceIndex = 0,
+    };
+    (*list)->CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
+    recordBarrier(**list, *state.brdfLookupTable.Get(), kCopying, kWaitingToBeSampled);
+    if (auto copied = finishUpload(state); !copied) {
+        return std::unexpected(copied.error());
+    }
+
+    const D3D12_RANGE readRange{.Begin = 0, .End = static_cast<SIZE_T>(size)};
+    void* mapped = nullptr;
+    if (const HRESULT result = (*readback)->Map(0, &readRange, &mapped); FAILED(result)) {
+        return std::unexpected(
+            failure(state, "ID3D12Resource::Map", result, Error::ResourceCreationFailed));
+    }
+    const std::span bytes{static_cast<const std::byte*>(mapped), static_cast<std::size_t>(size)};
+    std::vector<glm::vec2> texels;
+    texels.reserve(static_cast<std::size_t>(rowCount) * static_cast<std::size_t>(rowSize) /
+                   sizeof(std::uint32_t));
+    for (UINT row = 0; row < rowCount; ++row) {
+        const std::size_t rowStart = static_cast<std::size_t>(footprint.Offset) +
+                                     (static_cast<std::size_t>(row) * footprint.Footprint.RowPitch);
+        for (std::size_t offset = 0; offset < rowSize; offset += sizeof(std::uint32_t)) {
+            // Each texel is two 16-bit floats, red in the lower half.
+            std::uint32_t packed = 0;
+            std::memcpy(&packed, bytes.subspan(rowStart + offset, sizeof(packed)).data(),
+                        sizeof(packed));
+            texels.push_back(glm::unpackHalf2x16(packed));
+        }
+    }
+    // An empty written range tells Direct3D the CPU wrote nothing.
+    const D3D12_RANGE writtenRange{.Begin = 0, .End = 0};
+    (*readback)->Unmap(0, &writtenRange);
+    return texels;
 }
 
 const detail::TextureState& detail::textureState(const Texture& texture) noexcept {

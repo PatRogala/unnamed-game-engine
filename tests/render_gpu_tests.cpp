@@ -7,6 +7,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <glm/common.hpp>
 #include <glm/ext/matrix_transform.hpp>
 #include <glm/ext/quaternion_float.hpp>
@@ -184,12 +185,14 @@ real::render::Drawable drawableOf(const real::render::Mesh& mesh, glm::vec4 base
     return {.mesh = &mesh, .material = matte(baseColor), .transform = transform};
 }
 
-// What a matte() surface shows in an unlitFrame(): its base colour, from the ambient light's
-// diffuse, plus the little a rough dielectric reflects as specular. No glTF material reflects
-// nothing, but at a roughness of 1 that little is the same from every direction, so a whole
-// surface still shows one colour.
-glm::vec4 unlit(glm::vec4 baseColor) {
-    const glm::vec3 specular = shading::environmentBrdf(shading::kDielectricF0, 1.0F, 1.0F);
+// What a matte() surface facing +Z shows in an unlitFrame() at a world-space point: its base
+// colour, from the ambient light's diffuse, plus the little a rough dielectric reflects as
+// specular. No glTF material reflects nothing, and that little grows from about 0.013 head-on
+// towards grazing, so it is worked out for the way rightAngleCamera(), at the origin, sees the
+// point. By default the point is straight ahead, seen head-on.
+glm::vec4 unlit(glm::vec4 baseColor, glm::vec3 seenAt = {0.0F, 0.0F, -1.0F}) {
+    const float nDotV = glm::dot(glm::vec3{0.0F, 0.0F, 1.0F}, glm::normalize(-seenAt));
+    const glm::vec3 specular = shading::environmentBrdf(shading::kDielectricF0, 1.0F, nDotV);
     return {glm::vec3{baseColor} + specular, baseColor.w};
 }
 
@@ -328,7 +331,7 @@ TEST_CASE("A mesh covers its pixels with its base colour and leaves the rest cle
     // Near the window's top left corner, above the triangle's top.
     const glm::vec3 outsideTriangle{-0.95F * aspect, 0.95F, -1.0F};
     CHECK(closeTo(pixelAt(*capture, ndcOf(kTriangleCentroid, *capture)),
-                  expectedBytes(unlit(baseColor))));
+                  expectedBytes(unlit(baseColor, kTriangleCentroid))));
     CHECK(closeTo(pixelAt(*capture, ndcOf(outsideTriangle, *capture)), expectedBytes(clearColor)));
 }
 
@@ -373,9 +376,9 @@ TEST_CASE("A drawable appears where its transform and the camera put it", "[rend
     const glm::vec3 inLowerRight = centre + glm::vec3{0.05F, -0.05F, 0.0F};
     const glm::vec3 inUpperLeft = centre + glm::vec3{-0.05F, 0.05F, 0.0F};
     CHECK(closeTo(pixelAt(*capture, ndcOf(inLowerRight, *capture)),
-                  expectedBytes(unlit(squareColor))));
+                  expectedBytes(unlit(squareColor, inLowerRight))));
     CHECK(closeTo(pixelAt(*capture, ndcOf(inUpperLeft, *capture)),
-                  expectedBytes(unlit(squareColor))));
+                  expectedBytes(unlit(squareColor, inUpperLeft))));
     const glm::vec3 mirroredInX{-centre.x, centre.y, centre.z};
     const glm::vec3 mirroredInY{centre.x, -centre.y, centre.z};
     CHECK(closeTo(pixelAt(*capture, ndcOf(mirroredInX, *capture)), expectedBytes(clearColor)));
@@ -404,8 +407,8 @@ TEST_CASE("Drawables sharing one mesh each draw it with their own transform and 
     const auto capture = renderer->captureFrame(unlitFrame(drawables, clearColor));
 
     REQUIRE(capture.has_value());
-    CHECK(closeTo(pixelAt(*capture, ndcOf(left, *capture)), expectedBytes(unlit(red))));
-    CHECK(closeTo(pixelAt(*capture, ndcOf(right, *capture)), expectedBytes(unlit(green))));
+    CHECK(closeTo(pixelAt(*capture, ndcOf(left, *capture)), expectedBytes(unlit(red, left))));
+    CHECK(closeTo(pixelAt(*capture, ndcOf(right, *capture)), expectedBytes(unlit(green, right))));
     CHECK(closeTo(pixelAt(*capture, ndcOf({0.0F, 0.0F, -1.0F}, *capture)),
                   expectedBytes(clearColor)));
 }
@@ -506,8 +509,9 @@ TEST_CASE("The nearer of two overlapping drawables covers the overlap, whatever 
 
         REQUIRE(capture.has_value());
         CHECK(closeTo(pixelAt(*capture, ndcOf(nearCentre, *capture)),
-                      expectedBytes(unlit(nearColor))));
-        CHECK(closeTo(pixelAt(*capture, ndcOf(farOnly, *capture)), expectedBytes(unlit(farColor))));
+                      expectedBytes(unlit(nearColor, nearCentre))));
+        CHECK(closeTo(pixelAt(*capture, ndcOf(farOnly, *capture)),
+                      expectedBytes(unlit(farColor, farOnly))));
     }
 }
 
@@ -1957,4 +1961,158 @@ TEST_CASE("With the cascade tint on, the floor near the camera is tinted as the 
     CHECK(std::abs(farTinted.x - farPlain.x) <= 1);
     CHECK(std::abs(farTinted.y - farPlain.y) <= 1);
     CHECK(farTinted.z < farPlain.z - kCut);
+}
+
+namespace {
+
+// The renderer's BRDF lookup table, read back through REQUIRE.
+std::vector<glm::vec2> brdfLookupTable() {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "BRDF lookup table test", .hidden = true});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+    auto table = real::render::detail::readBrdfLookupTable(*renderer);
+    REQUIRE(table.has_value());
+    constexpr auto kSize = static_cast<std::size_t>(real::render::detail::kBrdfLookupTableSize);
+    REQUIRE(table->size() == kSize * kSize);
+    return std::move(*table);
+}
+
+// Matches a float within margin of the expected value; Catch compares in double.
+Catch::Matchers::WithinAbsMatcher near(float expected, double margin) {
+    return Catch::Matchers::WithinAbs(static_cast<double>(expected), margin);
+}
+
+// The texel at column x, N·V, and row y, roughness.
+glm::vec2 texelAt(const std::vector<glm::vec2>& table, int x, int y) {
+    constexpr int kSize = real::render::detail::kBrdfLookupTableSize;
+    return table.at((static_cast<std::size_t>(y) * kSize) + static_cast<std::size_t>(x));
+}
+
+// The N·V or roughness at the centre of a texel's column or row.
+float texelCentre(int index) {
+    return (static_cast<float>(index) + 0.5F) /
+           static_cast<float>(real::render::detail::kBrdfLookupTableSize);
+}
+
+// The same integral as the table's, worked out independently of its importance sampling: the
+// specular BRDF × N·L summed over a fine grid of directions L in spherical coordinates around the
+// normal, in double precision, with the midpoint rule.
+glm::dvec2 integratedByQuadrature(double nDotV, double roughness) {
+    constexpr int kSteps = 1024;
+    constexpr double kPi = std::numbers::pi;
+    const double alpha = roughness * roughness;
+    const double alphaSquared = alpha * alpha;
+    const glm::dvec3 towardsView{std::sqrt(1.0 - (nDotV * nDotV)), 0.0, nDotV};
+    const double thetaStep = (kPi / 2.0) / kSteps;
+    const double phiStep = (2.0 * kPi) / kSteps;
+    glm::dvec2 scaleBias{0.0};
+    for (int i = 0; i < kSteps; ++i) {
+        const double theta = (i + 0.5) * thetaStep;
+        for (int j = 0; j < kSteps; ++j) {
+            const double phi = (j + 0.5) * phiStep;
+            const glm::dvec3 towardsLight{std::sin(theta) * std::cos(phi),
+                                          std::sin(theta) * std::sin(phi), std::cos(theta)};
+            const glm::dvec3 halfVector = glm::normalize(towardsView + towardsLight);
+            const double nDotL = towardsLight.z;
+            const double nDotH = halfVector.z;
+            const double vDotH = glm::dot(towardsView, halfVector);
+            const double denominator = (nDotH * nDotH * (alphaSquared - 1.0)) + 1.0;
+            const double distribution = alphaSquared / (kPi * denominator * denominator);
+            const double visibility =
+                0.5 / ((nDotL * std::sqrt((nDotV * nDotV * (1.0 - alphaSquared)) + alphaSquared)) +
+                       (nDotV * std::sqrt((nDotL * nDotL * (1.0 - alphaSquared)) + alphaSquared)));
+            const double fresnel = std::pow(1.0 - vDotH, 5.0);
+            const double weight =
+                distribution * visibility * nDotL * std::sin(theta) * thetaStep * phiStep;
+            scaleBias += glm::dvec2{(1.0 - fresnel) * weight, fresnel * weight};
+        }
+    }
+    return scaleBias;
+}
+
+} // namespace
+
+TEST_CASE("The BRDF lookup table is what the CPU reference integrates", "[render][gpu][brdf]") {
+    const std::vector<glm::vec2> table = brdfLookupTable();
+
+    // The GPU and the CPU take the same samples, so they differ only in float rounding and in the
+    // 16-bit floats' last bit, which is under 0.0005 for values below 1.
+    for (int y = 0; y < real::render::detail::kBrdfLookupTableSize; y += 7) {
+        for (int x = 0; x < real::render::detail::kBrdfLookupTableSize; x += 7) {
+            CAPTURE(x, y);
+            const glm::vec2 actual = texelAt(table, x, y);
+            const glm::vec2 expected = shading::brdfLookupTableTexel(x, y);
+            CHECK_THAT(actual.x, near(expected.x, 1e-3));
+            CHECK_THAT(actual.y, near(expected.y, 1e-3));
+        }
+    }
+}
+
+TEST_CASE("The BRDF lookup table agrees with Karis's analytic fit", "[render][gpu][brdf]") {
+    const std::vector<glm::vec2> table = brdfLookupTable();
+
+    // Only roughly: Karis fitted the table of a different visibility term, Schlick's approximation
+    // of the separable Smith term with k = α / 2, which keeps less light than the height-correlated
+    // one at high roughness near grazing and more at middling roughness head-on. The two part by
+    // up to 0.24 there, where the quadrature test below confirms the table. The grid leaves out
+    // N·V below 0.1, where the fit's grazing term falls away from both.
+    constexpr double kTolerance = 0.25;
+    for (int y = 0; y < real::render::detail::kBrdfLookupTableSize; y += 4) {
+        for (int x = 0; x < real::render::detail::kBrdfLookupTableSize; x += 4) {
+            const float nDotV = texelCentre(x);
+            if (nDotV < 0.1F) {
+                continue;
+            }
+            CAPTURE(nDotV, texelCentre(y));
+            const glm::vec2 actual = texelAt(table, x, y);
+            const glm::vec2 fit = shading::karisEnvironmentBrdf(texelCentre(y), nDotV);
+            CHECK_THAT(actual.x, near(fit.x, kTolerance));
+            CHECK_THAT(actual.y, near(fit.y, kTolerance));
+        }
+    }
+
+    // Head-on and as smooth as the table goes, a mirror reflects all of F0 and adds nothing.
+    constexpr int kLast = real::render::detail::kBrdfLookupTableSize - 1;
+    CHECK_THAT(texelAt(table, kLast, 0).x, Catch::Matchers::WithinAbs(1.0, 0.002));
+    CHECK_THAT(texelAt(table, kLast, 0).y, Catch::Matchers::WithinAbs(0.0, 0.002));
+}
+
+TEST_CASE("The BRDF lookup table holds the integral's known values", "[render][gpu][brdf]") {
+    const std::vector<glm::vec2> table = brdfLookupTable();
+    constexpr int kLast = real::render::detail::kBrdfLookupTableSize - 1;
+    // The texel whose centre is nearest N·V = 0.5, roughness = 0.5: 63.5 / 128 = 0.496.
+    constexpr int kHalf = (real::render::detail::kBrdfLookupTableSize / 2) - 1;
+
+    SECTION("a mirror's, from Schlick's Fresnel alone") {
+        // As roughness goes to 0 every microfacet faces along N, L is V mirrored, Vis × 4 N·L N·V
+        // is 1, and the integral is F at V·H = N·V: scale 1 − (1 − N·V)^5, bias (1 − N·V)^5. The
+        // first row's roughness, 1/256, is close enough.
+        const float nDotV = texelCentre(kHalf);
+        const float bias = std::pow(1.0F - nDotV, 5.0F);
+        CHECK_THAT(texelAt(table, kHalf, 0).x, near(1.0F - bias, 0.002));
+        CHECK_THAT(texelAt(table, kHalf, 0).y, near(bias, 0.002));
+    }
+
+    SECTION("the roughest head-on, in closed form") {
+        // At roughness 1, D = 1/π and Vis = 1 / (2 (N·L + N·V)), so head-on the BRDF × N·L
+        // integrates to 2π × ∫ μ / (2π (μ + 1)) dμ over 0 to 1 = 1 − ln 2 for F = 1, the sum of
+        // the scale and the bias. The last texel's centre is 1/256 short of N·V = 1 and roughness
+        // 1, which raises it by about 0.005.
+        const glm::vec2 corner = texelAt(table, kLast, kLast);
+        CHECK_THAT(corner.x + corner.y, Catch::Matchers::WithinAbs(1.0 - std::numbers::ln2, 0.01));
+    }
+
+    SECTION("at N·V = 0.5 and roughness 0.5, and at the roughest near grazing, from quadrature") {
+        // Within what 1024 samples and 16-bit floats leave: the two differ by about 0.002 here.
+        for (const auto [x, y] : {std::pair{kHalf, kHalf}, std::pair{16, 124}}) {
+            CAPTURE(texelCentre(x), texelCentre(y));
+            const glm::dvec2 expected = integratedByQuadrature(static_cast<double>(texelCentre(x)),
+                                                               static_cast<double>(texelCentre(y)));
+            CHECK_THAT(texelAt(table, x, y).x, Catch::Matchers::WithinAbs(expected.x, 0.005));
+            CHECK_THAT(texelAt(table, x, y).y, Catch::Matchers::WithinAbs(expected.y, 0.005));
+        }
+    }
 }

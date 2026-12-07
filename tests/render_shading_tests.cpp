@@ -96,12 +96,16 @@ TEST_CASE("A metal has no diffuse light and reflects in its base colour", "[rend
     CHECK_THAT(ratio.z, WithinAbs(static_cast<double>(ratio.x), 1e-6));
 }
 
-TEST_CASE("The environment BRDF of a rough dielectric does not depend on the view",
-          "[render][shading]") {
-    // At roughness 1 Karis's fit loses its dependence on N·V, which the tests that are not about
-    // lighting rely on to see one colour across a whole surface.
-    const glm::vec3 headOn = shading::environmentBrdf(shading::kDielectricF0, 1.0F, 1.0F);
-    const glm::vec3 grazing = shading::environmentBrdf(shading::kDielectricF0, 1.0F, 0.1F);
-
-    CHECK(headOn == grazing);
+TEST_CASE("A mirror's environment BRDF is Schlick's Fresnel at the view angle", "[render][shading]") {
+    // As roughness goes to 0, every microfacet faces along the normal, so the integral over the
+    // lobe is F at V·H = N·V. The table's smoothest row, at roughness 1/256, is close enough.
+    const glm::vec3 f0{0.9F, 0.6F, 0.2F};
+    for (const float nDotV : {0.2F, 0.5F, 0.8F, 0.99F}) {
+        CAPTURE(nDotV);
+        const glm::vec3 expected = shading::schlickFresnel(f0, nDotV);
+        const glm::vec3 actual = shading::environmentBrdf(f0, 0.0F, nDotV);
+        CHECK_THAT(actual.x, WithinAbs(static_cast<double>(expected.x), 0.005));
+        CHECK_THAT(actual.y, WithinAbs(static_cast<double>(expected.y), 0.005));
+        CHECK_THAT(actual.z, WithinAbs(static_cast<double>(expected.z), 0.005));
+    }
 }

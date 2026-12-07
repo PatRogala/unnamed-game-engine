@@ -147,19 +147,29 @@ real_compile_shader(real_engine
     SOURCE render/shaders/mesh.hlsl
     ENTRY vertexMain
     PROFILE vs_6_6
-    NAME kMeshVertexShader)
+    NAME kMeshVertexShader
+    DEPENDS render/shaders/brdf.hlsl)
 
 real_compile_shader(real_engine
     SOURCE render/shaders/mesh.hlsl
     ENTRY pixelMain
     PROFILE ps_6_6
-    NAME kMeshPixelShader)
+    NAME kMeshPixelShader
+    DEPENDS render/shaders/brdf.hlsl)
 
 real_compile_shader(real_engine
     SOURCE render/shaders/mesh.hlsl
     ENTRY shadowVertexMain
     PROFILE vs_6_6
-    NAME kShadowVertexShader)
+    NAME kShadowVertexShader
+    DEPENDS render/shaders/brdf.hlsl)
+
+real_compile_shader(real_engine
+    SOURCE render/shaders/brdf_lookup_table.hlsl
+    ENTRY computeMain
+    PROFILE cs_6_6
+    NAME kBrdfLookupTableShader
+    DEPENDS render/shaders/brdf.hlsl)
 
 real_compile_shader(real_engine
     SOURCE render/shaders/tone_map.hlsl

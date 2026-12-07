@@ -10,6 +10,8 @@
 // mesh's structured buffer, which it finds in the descriptor heap at the index the renderer passes
 // as a root constant, and the pixel shader finds its textures the same way.
 
+#include "brdf.hlsl"
+
 // Must match real::render::Vertex byte for byte; a structured buffer packs it tightly, 48 bytes.
 struct Vertex {
     float3 position; // the mesh's local space
@@ -98,6 +100,8 @@ struct FrameConstants {
     uint shadowMapIndex;
     // The spacing of the 3 × 3 grid of shadow map comparisons, in texture coordinates.
     float shadowFilterSpacing;
+    // Where the view of the BRDF lookup table is in the descriptor heap.
+    uint brdfLookupTableIndex;
 };
 
 ConstantBuffer<DrawConstants> draw : register(b0);
@@ -105,9 +109,10 @@ ConstantBuffer<FrameConstants> frame : register(b1);
 // The root signature's static samplers. The first is linear between texels and mip levels, 8x
 // anisotropic, repeating outside 0 to 1. The second compares the four shadow map texels around a
 // point with a depth, with GREATER_EQUAL for reversed-Z, blends the four results bilinearly, and
-// counts a point outside the map as lit.
+// counts a point outside the map as lit. The third is bilinear, clamped to the edge texels.
 SamplerState textureSampler : register(s0);
 SamplerComparisonState shadowSampler : register(s1);
+SamplerState clampedSampler : register(s2);
 
 // What the vertex shader hands the rasterizer.
 struct Interpolated {
@@ -169,11 +174,9 @@ float4 shadowVertexMain(uint vertexId : SV_VertexID) : SV_Position {
     return mul(draw.clipFromLocal, float4(vertices[vertexId].position, 1.0));
 }
 
-static const float kPi = 3.14159265358979;
-
-// The BRDF is glTF 2.0's metallic-roughness model, as its Appendix B describes it:
-// https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#appendix-b-brdf-implementation
-// tests/shading_reference.hpp computes the same on the CPU for the tests to check against.
+// The BRDF is glTF 2.0's metallic-roughness model, as its Appendix B describes it; brdf.hlsl holds
+// its specular part. tests/shading_reference.hpp computes the same on the CPU for the tests to
+// check against.
 
 // At a roughness of 0, GGX is infinitely sharp: 0 / 0 where N·H = 1. Filament clamps to the same
 // value (for 16-bit floats in its case); here it only keeps the highlight finite, and a light
@@ -188,38 +191,14 @@ float3 diffuseBrdf(float3 diffuseColor) {
     return diffuseColor / kPi;
 }
 
-// The Trowbridge-Reitz (GGX) distribution of microfacet normals, with alpha = roughness²: how
-// densely they face the half vector, at cos θ = N·H from the surface's normal.
-float ggxDistribution(float nDotH, float alpha) {
-    const float alphaSquared = alpha * alpha;
-    const float denominator = nDotH * nDotH * (alphaSquared - 1.0) + 1.0;
-    return alphaSquared / (kPi * denominator * denominator);
-}
-
-// The height-correlated Smith masking-shadowing term divided by 4 N·L N·V, which the specular
-// BRDF has in its denominator.
-float smithVisibility(float nDotL, float nDotV, float alpha) {
-    const float alphaSquared = alpha * alpha;
-    const float towardsView = nDotL * sqrt(nDotV * nDotV * (1.0 - alphaSquared) + alphaSquared);
-    const float towardsLight = nDotV * sqrt(nDotL * nDotL * (1.0 - alphaSquared) + alphaSquared);
-    return 0.5 / (towardsView + towardsLight);
-}
-
-// Schlick's approximation of Fresnel reflectance: f0 at normal incidence, rising to 1 at grazing.
-float3 schlickFresnel(float3 f0, float vDotH) {
-    return f0 + (1.0 - f0) * pow(1.0 - vDotH, 5.0);
-}
-
 // The fraction of a uniform environment's light a surface reflects as specular, integrated over
-// the GGX lobe: Brian Karis's analytic fit, "Physically Based Shading on Mobile", Unreal Engine
-// blog, 2014, https://www.unrealengine.com/blog/physically-based-shading-on-mobile
+// the GGX lobe: F0 × scale + bias, with the scale and the bias looked up in the BRDF lookup table
+// at (N·V, roughness), filtered bilinearly between its texels' centres and clamped at its edges
+// (docs/adr/0029-image-based-lighting-from-an-hdr-environment.md).
 float3 environmentBrdf(float3 f0, float roughness, float nDotV) {
-    const float4 c0 = float4(-1.0, -0.0275, -0.572, 0.022);
-    const float4 c1 = float4(1.0, 0.0425, 1.04, -0.04);
-    const float4 r = roughness * c0 + c1;
-    const float a004 = min(r.x * r.x, exp2(-9.28 * nDotV)) * r.x + r.y;
-    const float2 ab = float2(-1.04, 1.04) * a004 + r.zw;
-    return f0 * ab.x + ab.y;
+    const Texture2D<float2> table = ResourceDescriptorHeap[frame.brdfLookupTableIndex];
+    const float2 scaleBias = table.SampleLevel(clampedSampler, float2(nDotV, roughness), 0.0);
+    return f0 * scaleBias.x + scaleBias.y;
 }
 
 // The way the surface faces at the pixel, in world space: the normal texture's direction, which is
@@ -317,7 +296,7 @@ static const float3 kCascadeTints[kCascadeCount] = {
 // arriving with the same luminance L from the whole hemisphere above a surface gives it an
 // illuminance of π × L, which the Lambert BRDF's 1/π cancels, so the ambient diffuse term is
 // diffuseColor × L. Its specular term looks the hemisphere up in the direction of the mirror
-// reflection and scales it by the environment BRDF, which is rough but costs no lookup table.
+// reflection and scales it by the environment BRDF, the split sum's lookup table.
 // Occlusion darkens both ambient terms, as glTF asks, but not the directional light: it stands for
 // how much of the sky and the ground a point sees, and a directional light comes from one way only,
 // where the shadow map hides it instead. Shadows darken only the directional light. The light the
