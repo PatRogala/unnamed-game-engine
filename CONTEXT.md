@@ -237,6 +237,29 @@ that direction, not on where the surface is. Its strength is the illuminance it 
 facing it, in lux.
 _Avoid_: Sun, light (on its own), point light (which comes from one place)
 
+**Shadow map**:
+A depth image rendered from the directional light, recording how far the light gets before it
+hits something. A point the camera sees is in shadow when the shadow map records something nearer
+the light than the point. Only the directional light casts shadows; ambient light never does.
+_Avoid_: Shadow texture, depth map (which could be the camera's), light map (which is baked light)
+
+**Cascade**:
+One slice of the camera's view, between two distances from the camera, with a shadow map of its
+own. Nearer cascades cover less of the scene with the same number of texels, so shadows close to
+the camera are sharper than far ones.
+_Avoid_: Split (which is the distance between two cascades), level, LOD
+
+**Shadow distance**:
+How far from the camera shadows reach. Beyond it, everything is lit as if nothing blocked the
+directional light.
+_Avoid_: Shadow range, far plane (which belongs to the camera)
+
+**Shadow acne**:
+Stripes of false shadow on a lit surface, where the surface shadows itself because the shadow map
+cannot store its depth precisely enough. It is avoided by comparing a point with the shadow map as
+if it were slightly nearer the light than it is.
+_Avoid_: Self-shadowing (which can be correct), z-fighting (which is between two surfaces)
+
 **Ambient light**:
 Light that arrives from every direction at once, standing in for the light the sky and the ground
 scatter back into the scene. It has a sky colour for surfaces facing up and a ground colour for
