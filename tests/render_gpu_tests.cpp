@@ -582,7 +582,8 @@ namespace {
 // against what the CPU reference of the shader computes (tests/shading_reference.hpp). Their
 // colours and light strengths keep every result below 1, where the back buffer would clip it.
 // Their ambient light has the same sky and ground, so it does not depend on the way the square
-// faces.
+// faces. They turn shadows off, as the reference has none: a lit surface may shadow itself where
+// the shadow map cannot hold its depth precisely enough (see "shadow acne" in CONTEXT.md).
 const glm::vec4 kLitBaseColor{0.5F, 0.4F, 0.3F, 1.0F};
 const glm::vec3 kLitAmbient{0.2F, 0.15F, 0.1F};
 const glm::vec3 kLitLightColor{0.6F, 0.7F, 0.8F};
@@ -605,6 +606,7 @@ glm::ivec4 litSquareCentre(real::render::Renderer& renderer, const real::render:
                                                 .drawables = drawables,
                                                 .light = light,
                                                 .ambient = ambient,
+                                                .shadows = {.enabled = false},
                                                 .toneMapper = real::render::ToneMapper::None});
     REQUIRE(capture.has_value());
     return pixelAt(*capture, ndcOf(glm::vec3{transform[3]}, *capture));
@@ -744,6 +746,7 @@ TEST_CASE("Each EV100 step up halves the light that reaches the back buffer",
          .drawables = drawables,
          .light = light,
          .ambient = {.sky = 4.0F * kLitAmbient, .ground = 4.0F * kLitAmbient},
+         .shadows = {.enabled = false},
          .toneMapper = real::render::ToneMapper::None});
     REQUIRE(capture.has_value());
 
@@ -1446,7 +1449,7 @@ real::render::Mesh tangentSquare(real::render::Renderer& renderer, glm::vec4 tan
 }
 
 // The pixel at the centre of the mesh, drawn with the material where the transform puts it, lit
-// by kSlantedLight and kLitAmbientLight.
+// by kSlantedLight and kLitAmbientLight, with shadows off as in the lighting tests.
 glm::ivec4 slantlyLitCentre(real::render::Renderer& renderer, const real::render::Mesh& mesh,
                             const real::render::Material& material, glm::mat4 transform) {
     const std::array drawables{
@@ -1455,6 +1458,7 @@ glm::ivec4 slantlyLitCentre(real::render::Renderer& renderer, const real::render
                                                 .drawables = drawables,
                                                 .light = kSlantedLight,
                                                 .ambient = kLitAmbientLight,
+                                                .shadows = {.enabled = false},
                                                 .toneMapper = real::render::ToneMapper::None});
     REQUIRE(capture.has_value());
     return pixelAt(*capture, ndcOf(glm::vec3{transform[3]}, *capture));
@@ -1591,4 +1595,183 @@ TEST_CASE("A mirrored drawable's normal texture tilts its normal as the mirror i
     CHECK_FALSE(within(
         pixel, bytesOf(referenceAt(material, unmirrored, kSquareCentre, kSlantedLight).total()),
         3));
+}
+
+namespace {
+
+// The shadow tests (docs/adr/0028-directional-light-shadows.md) look from rightAngleCamera() at a
+// level floor a metre below it, lit by the lighting tests' light travelling straight down, with a
+// small level square held above the floor three metres ahead, which casts its shadow on the floor
+// straight below it. Both face up, towards the light, and their corners are given in world space
+// with no transform, so that the floor's depth seen from the light is the same in the shadow map as
+// where the floor is shaded.
+constexpr float kFloorHeight = -1.0F;
+const glm::vec3 kUnderTheCaster{0.0F, kFloorHeight, -3.0F};
+// To the side of kUnderTheCaster, where nothing stands between the floor and the light.
+const glm::vec3 kBesideTheCaster{1.5F, kFloorHeight, -3.0F};
+const glm::vec3 kFacingUp{0.0F, 1.0F, 0.0F};
+
+const real::render::DirectionalLight kOverheadLight{
+    .direction = {0.0F, -1.0F, 0.0F}, .color = kLitLightColor, .illuminance = kLitIlluminance};
+
+// A level square facing up, centre where it is, reaching halfSize metres to each side along X and
+// Z, its corners in world space.
+real::render::Mesh levelSquare(real::render::Renderer& renderer, glm::vec3 centre, float halfSize) {
+    const auto at = [&centre](float x, float z) {
+        return real::render::Vertex{.position = centre + glm::vec3{x, 0.0F, z},
+                                    .normal = {0.0F, 1.0F, 0.0F},
+                                    .uv = {0.0F, 0.0F}};
+    };
+    // Counterclockwise seen from above: +X then -Z turns left, towards +Y.
+    const std::array corners{at(-halfSize, halfSize), at(halfSize, halfSize),
+                             at(halfSize, -halfSize), at(-halfSize, -halfSize)};
+    constexpr std::array<std::uint32_t, 6> kIndices{0, 1, 2, 0, 2, 3};
+    return makeMesh(renderer, corners, kIndices);
+}
+
+// The floor: 20 metres wide and 30 deep, from the camera forward.
+real::render::Mesh floorUnderTheCamera(real::render::Renderer& renderer) {
+    return levelSquare(renderer, {0.0F, kFloorHeight, -15.0F}, 15.0F);
+}
+
+// A frame of the floor and the given caster, lit by kOverheadLight and kLitAmbientLight, with the
+// given shadows, and nothing tone mapped.
+real::render::FrameCapture captureShadowScene(real::render::Renderer& renderer,
+                                              const real::render::Mesh& floor,
+                                              const real::render::Mesh& caster,
+                                              const real::render::Shadows& shadows) {
+    const real::render::Material material = matte(kLitBaseColor);
+    const std::array drawables{
+        real::render::Drawable{.mesh = &floor, .material = material},
+        real::render::Drawable{.mesh = &caster, .material = material},
+    };
+    auto capture = renderer.captureFrame({.camera = rightAngleCamera(),
+                                          .drawables = drawables,
+                                          .light = kOverheadLight,
+                                          .ambient = kLitAmbientLight,
+                                          .shadows = shadows,
+                                          .toneMapper = real::render::ToneMapper::None});
+    REQUIRE(capture.has_value());
+    return std::move(*capture);
+}
+
+// What the reference gives the floor at a point, lit by kOverheadLight and kLitAmbientLight.
+shading::Shading floorAt(glm::vec3 point) {
+    return referenceAt(matte(kLitBaseColor), kFacingUp, point, kOverheadLight);
+}
+
+// Only the ambient light: what the reference says a point in shadow gets.
+glm::ivec4 shadowedFloorAt(glm::vec3 point) {
+    const shading::Shading reference = floorAt(point);
+    return bytesOf(reference.ambientDiffuse + reference.ambientSpecular);
+}
+
+glm::ivec4 litFloorAt(glm::vec3 point) {
+    return bytesOf(floorAt(point).total());
+}
+
+} // namespace
+
+TEST_CASE("A square held above the floor shadows the floor below it from the directional light",
+          "[render][gpu][shadows]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "shadow test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const real::render::Mesh floor = floorUnderTheCamera(*renderer);
+    const real::render::Mesh caster =
+        levelSquare(*renderer, kUnderTheCaster + glm::vec3{0.0F, 0.5F, 0.0F}, 0.3F);
+    const real::render::FrameCapture capture =
+        captureShadowScene(*renderer, floor, caster, real::render::Shadows{});
+
+    // The two differ, or the test could not tell shadow from light.
+    REQUIRE(shadowedFloorAt(kUnderTheCaster) != litFloorAt(kUnderTheCaster));
+    CHECK(closeTo(pixelAt(capture, ndcOf(kUnderTheCaster, capture)),
+                  shadowedFloorAt(kUnderTheCaster)));
+    CHECK(
+        closeTo(pixelAt(capture, ndcOf(kBesideTheCaster, capture)), litFloorAt(kBesideTheCaster)));
+}
+
+TEST_CASE("Something above the camera's view still shadows what the camera sees",
+          "[render][gpu][shadows]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "shadow test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    // Six metres up, three ahead: twice as high as the right-angle view reaches there.
+    const glm::vec3 casterCentre = kUnderTheCaster + glm::vec3{0.0F, 7.0F, 0.0F};
+    REQUIRE(casterCentre.y / -casterCentre.z > 1.0F);
+    const real::render::Mesh floor = floorUnderTheCamera(*renderer);
+    const real::render::Mesh caster = levelSquare(*renderer, casterCentre, 0.3F);
+    const real::render::FrameCapture capture =
+        captureShadowScene(*renderer, floor, caster, real::render::Shadows{});
+
+    CHECK(closeTo(pixelAt(capture, ndcOf(kUnderTheCaster, capture)),
+                  shadowedFloorAt(kUnderTheCaster)));
+}
+
+TEST_CASE("Beyond the shadow distance a point is lit, whatever stands between it and the light",
+          "[render][gpu][shadows]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "shadow test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const real::render::Mesh floor = floorUnderTheCamera(*renderer);
+    const real::render::Mesh caster =
+        levelSquare(*renderer, kUnderTheCaster + glm::vec3{0.0F, 0.5F, 0.0F}, 0.3F);
+    // The point under the caster is three metres in front of the camera.
+    const real::render::FrameCapture capture =
+        captureShadowScene(*renderer, floor, caster, {.enabled = true, .distance = 2.0F});
+
+    CHECK(closeTo(pixelAt(capture, ndcOf(kUnderTheCaster, capture)), litFloorAt(kUnderTheCaster)));
+}
+
+TEST_CASE("With shadows off, nothing blocks the directional light", "[render][gpu][shadows]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "shadow test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const real::render::Mesh floor = floorUnderTheCamera(*renderer);
+    const real::render::Mesh caster =
+        levelSquare(*renderer, kUnderTheCaster + glm::vec3{0.0F, 0.5F, 0.0F}, 0.3F);
+    const real::render::FrameCapture capture =
+        captureShadowScene(*renderer, floor, caster, {.enabled = false});
+
+    CHECK(closeTo(pixelAt(capture, ndcOf(kUnderTheCaster, capture)), litFloorAt(kUnderTheCaster)));
+    CHECK(
+        closeTo(pixelAt(capture, ndcOf(kBesideTheCaster, capture)), litFloorAt(kBesideTheCaster)));
+}
+
+TEST_CASE("A renderer with a smaller shadow map still casts shadows", "[render][gpu][shadows]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "shadow test"});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window, {.shadowMapSize = 512});
+    REQUIRE(renderer.has_value());
+
+    const real::render::Mesh floor = floorUnderTheCamera(*renderer);
+    // A larger caster, so that it still covers several of the coarser texels, each about 0.4 m
+    // across in this view.
+    const real::render::Mesh caster =
+        levelSquare(*renderer, kUnderTheCaster + glm::vec3{0.0F, 0.5F, 0.0F}, 0.8F);
+    const real::render::FrameCapture capture =
+        captureShadowScene(*renderer, floor, caster, real::render::Shadows{});
+
+    CHECK(closeTo(pixelAt(capture, ndcOf(kUnderTheCaster, capture)),
+                  shadowedFloorAt(kUnderTheCaster)));
+    CHECK(
+        closeTo(pixelAt(capture, ndcOf(kBesideTheCaster, capture)), litFloorAt(kBesideTheCaster)));
 }

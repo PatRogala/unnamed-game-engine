@@ -58,13 +58,20 @@ The sandbox's frame, with the actions in bold:
 | 5    | **`ClearDepthStencilView`**                | Fills the `depth buffer` with 0, the depth of points infinitely far away (reversed-Z).        |
 |      | `SetDescriptorHeaps`                       | Makes the `shader descriptors` heap the one `ResourceDescriptorHeap[]` reads in shaders.      |
 |      | `SetGraphicsRootSignature`                 | Binds the `bindless root signature`.                                                          |
+|      | `SetGraphicsRootConstantBufferView`        | Points the pixel shader at this frame slot's part of the `frame constants` buffer: the shadow map's matrix, the way towards the light, its illuminance in lux, the ambient light's sky and ground luminances in nits, the camera's exposure, position and forward direction, and the shadow settings. |
+| 6    | **`ClearDepthStencilView`**                | Fills the `shadow map` with 0: nothing blocks the light yet. This and the shadow pass below are left out of a frame with shadows off ([ADR-0028](adr/0028-directional-light-shadows.md)). |
+|      | `SetPipelineState`, `OMSetRenderTargets`   | Binds the `shadow pipeline`, which has no pixel shader, and draws into the `shadow map` alone, with no render target. |
+|      | `RSSetViewports`, `RSSetScissorRects`      | Map clip space to the whole shadow map, 2048×2048 texels by default.                          |
+|      | **`DrawIndexedInstanced(n, 1, 0, 0, 0)`**  | **The shadow pass**: each drawable's mesh again, seen from the light, depth only. Each draw's root constants hold its `shadowClipFromWorld × transform` and its mesh's descriptor index. |
+|      | `Barrier`                                  | Moves the `shadow map` from `LAYOUT_DEPTH_STENCIL_WRITE` to `LAYOUT_SHADER_RESOURCE`, for the mesh pipeline's pixel shader to compare with. |
 |      | `RSSetViewports`, `RSSetScissorRects`      | Map clip space to the whole target, here 1280×720 pixels.                                     |
 |      | `SetPipelineState`                         | Binds the `mesh pipeline`.                                                                    |
 |      | `OMSetRenderTargets`                       | Draws into the `hdr target`, with the depth buffer.                                           |
 |      | `IASetPrimitiveTopology`                   | Every three indices form one triangle (`TRIANGLELIST`).                                       |
-|      | `SetGraphicsRoot32BitConstants`            | Writes the frame constants once: the way towards the light, its illuminance in lux, the ambient light's sky and ground luminances in nits and the camera's exposure. Then, before each draw, the drawable's `clipFromLocal`, its base colour, and its mesh's descriptor index. |
+|      | `SetGraphicsRoot32BitConstants`            | Before each draw, the drawable's `clipFromLocal`, its transform, its material's values and its mesh's and textures' descriptor indices. |
 |      | `IASetIndexBuffer`                         | Binds the mesh's indices, which follow its vertices in the mesh's buffer.                     |
 |      | **`DrawIndexedInstanced(n, 1, 0, 0, 0)`**  | **A draw call**: the mesh's n indices, one instance. One per drawable, each after its own `SetGraphicsRoot32BitConstants` and `IASetIndexBuffer`. |
+|      | `Barrier`                                  | Moves the `shadow map` back to `LAYOUT_DEPTH_STENCIL_WRITE`, ready for the next frame.        |
 |      | `Barrier`                                  | Moves the `hdr target` from `LAYOUT_RENDER_TARGET` to `LAYOUT_SHADER_RESOURCE`, for the tone map pass to read. |
 |      | `Barrier`                                  | Moves the back buffer from `LAYOUT_COMMON` (as presenting left it) to `LAYOUT_RENDER_TARGET`. |
 |      | `SetPipelineState`, `OMSetRenderTargets`   | Binds the `tone map pipeline` and draws into the current back buffer, without a depth buffer. |
@@ -101,8 +108,9 @@ draw ran with, stage by stage:
   assembler reads the indices and hands each one to the vertex shader as `SV_VertexID`
   ([ADR-0022](adr/0022-meshes-materials-and-textures-on-the-gpu.md)).
 - **VS (vertex shader)**: `vertexMain` from `src/render/shaders/mesh.hlsl`. The root signature
-  has one parameter, a block of 32-bit root constants: the drawable's `clipFromLocal` matrix, its
-  material's base colour, and the descriptor index the shader reads its mesh's vertices through. The root signature has the flag
+  has two parameters: a block of 32-bit root constants, with the drawable's `clipFromLocal` matrix,
+  its material's values and the descriptor index the shader reads its mesh's vertices through; and
+  a constant buffer view of the frame's constants, which only the pixel shader reads. It has the flag
   `CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED` and no descriptor tables, which is what makes
   `ResourceDescriptorHeap[index]` legal. Because no buffer is bound through a table, RenderDoc
   lists none under the stage's resources; the buffer is found through the heap instead.
@@ -110,7 +118,9 @@ draw ran with, stage by stage:
   the engine's front-face convention (see *Front face* in `CONTEXT.md`): a triangle whose corners
   appear clockwise on screen is culled.
 - **PS (pixel shader)**: `pixelMain`, which lights the material's base colour with the frame's
-  light and hemisphere ambient light and multiplies the result by the camera's exposure.
+  light, darkened where the `shadow map` says something blocks it, and hemisphere ambient light,
+  and multiplies the result by the camera's exposure. The shadow map is read through the heap and
+  compared through the root signature's second static sampler.
 - **OM (output merger)**: one render target, the `hdr target` (`R16G16B16A16_FLOAT`), blending
   off, and the `depth buffer` (`D32_FLOAT`), tested with `GREATER` for reversed-Z
   ([ADR-0017](adr/0017-depth-buffer-with-reversed-z.md)).
@@ -130,8 +140,8 @@ Empty Items** list what is hidden.
 The **Resource Inspector** lists the objects the frame uses, under the names the renderer gives
 them with `SetName`: `direct queue`, `frame fence`, `frame command list`, the frame slot's command
 allocator, the back buffer the frame drew into (for example `back buffer 2`), `back buffer views`,
-`depth buffer`, `hdr target`, `shader descriptors`, `bindless root signature`, `mesh pipeline`,
-`tone map pipeline`, and the buffers
+`depth buffer`, `shadow map`, `frame constants`, `hdr target`, `shader descriptors`,
+`bindless root signature`, `shadow pipeline`, `mesh pipeline`, `tone map pipeline`, and the buffers
 of the meshes the frame draws, `mesh 0`, `mesh 1` and so on, in the order they were created. Each
 mesh's `mesh N upload` buffer is gone by the time a frame is drawn: it was released once
 `createMesh` had copied it. Objects the frame does not touch, such as the other back buffers, are

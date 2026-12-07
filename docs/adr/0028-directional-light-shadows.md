@@ -60,6 +60,9 @@ The terms **shadow map**, **cascade**, **shadow distance** and **shadow acne** a
 
 - Every frame gains a depth pass per cascade, drawing every drawable from the light, before the
   scene is drawn. GPU time includes it.
+- The shadow map's matrix does not fit in the root signature beside the draw constants, which use
+  45 of its 64 values, so the frame's constants move out of root constants into a small constant
+  buffer, one per frame in flight, that the root signature points to.
 - The renderer keeps a four-layer shadow map array for as long as it lives (64 MiB at 2048 × 2048).
 - The lighting formula in `FrameDesc` multiplies the directional light's term by how much of the
   light reaches the point; GPU tests of shading without shadows turn shadows off or keep nothing

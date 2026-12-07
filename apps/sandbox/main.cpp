@@ -581,10 +581,13 @@ constexpr std::array kToneMapperChoices{
 // The Rendering panel: how frames are presented and how the exposed scene is tone mapped. Turning
 // vsync on or off applies from this frame on and is logged (docs/adr/0020-turning-vsync-off.md),
 // as does picking another tone mapper
-// (docs/adr/0026-physically-based-shading-in-physical-light-units.md), and turning the model's
-// normal maps off and on, to compare (docs/adr/0027-mikktspace-for-tangents.md). Call it between
-// the tool UI's beginFrame() and endFrame().
-void showRenderingPanel(bool& vsync, real::render::ToneMapper& toneMapper, bool& normalMapping) {
+// (docs/adr/0026-physically-based-shading-in-physical-light-units.md), turning the model's normal
+// maps off and on, to compare (docs/adr/0027-mikktspace-for-tangents.md), and turning shadows off
+// and on (docs/adr/0028-directional-light-shadows.md); the shadow distance applies without being
+// logged, as it changes on every frame it is dragged. Call it between the tool UI's beginFrame()
+// and endFrame().
+void showRenderingPanel(bool& vsync, real::render::ToneMapper& toneMapper, bool& normalMapping,
+                        real::render::Shadows& shadows) {
     const ImGuiViewport& viewport = *ImGui::GetMainViewport();
     const float margin = ImGui::GetFontSize() / 2.0F;
     // In the bottom-left corner, out of the way of the camera panel above it.
@@ -616,6 +619,21 @@ void showRenderingPanel(bool& vsync, real::render::ToneMapper& toneMapper, bool&
     }
     if (ImGui::Checkbox("Normal maps", &normalMapping)) {
         REAL_LOG_INFO(Application, "normal maps {}", normalMapping ? "on" : "off");
+    }
+
+    ImGui::SeparatorText("Shadows");
+    if (ImGui::Checkbox("Shadows", &shadows.enabled)) {
+        REAL_LOG_INFO(Application, "shadows {}", shadows.enabled ? "on" : "off");
+    }
+    // From a table top to a wide landscape; well beyond any near plane the camera panel allows. The
+    // further shadows reach, the coarser they get.
+    constexpr float kMinShadowDistance = 1.0F;   // metres
+    constexpr float kMaxShadowDistance = 500.0F; // metres
+    float distance = shadows.distance;
+    if (ImGui::SliderFloat("Distance", &distance, kMinShadowDistance, kMaxShadowDistance, "%.1f m",
+                           ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic) &&
+        std::isfinite(distance)) {
+        shadows.distance = distance;
     }
     ImGui::End();
 }
@@ -1118,6 +1136,7 @@ bool run(const Options& options) {
     CubeSurface cubeSurface;
     real::render::ToneMapper toneMapper = real::render::FrameDesc{}.toneMapper;
     bool normalMapping = true;
+    real::render::Shadows shadows;
     bool vsync = options.vsync;
     if (!vsync) {
         REAL_LOG_INFO(Application, "vsync off");
@@ -1159,7 +1178,7 @@ bool run(const Options& options) {
         // Panels dock to the window's edges; the scene stays visible in the middle.
         ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
         showCameraPanel(editorCamera, startingView, startingPivotDistance);
-        showRenderingPanel(vsync, toneMapper, normalMapping);
+        showRenderingPanel(vsync, toneMapper, normalMapping, shadows);
         showLightingPanel(lighting, editorCamera);
         showMaterialPanel(cubeSurface);
         showStatsOverlay(stats.latest(), vsync);
@@ -1177,6 +1196,7 @@ bool run(const Options& options) {
                                             .drawables = scene->drawables,
                                             .light = directionalLight(lighting),
                                             .ambient = ambientLight(lighting),
+                                            .shadows = shadows,
                                             .toneMapper = toneMapper,
                                             .ui = ui->endFrame(),
                                             .vsync = vsync};
