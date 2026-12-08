@@ -14,6 +14,7 @@ enum class Error : std::uint8_t {
     AccessDenied,
     NotAFile,
     ReadFailed,
+    WriteFailed,
 };
 
 // A short lowercase description, such as "not found", for log messages.
@@ -22,8 +23,8 @@ enum class Error : std::uint8_t {
 namespace detail {
 
 // Maps an operating-system or standard-library failure to the io error that describes it.
-// Anything without a more specific error becomes ReadFailed.
-[[nodiscard]] Error fromErrorCode(std::error_code code) noexcept;
+// Anything without a more specific error becomes `otherwise`, such as ReadFailed for a read.
+[[nodiscard]] Error fromErrorCode(std::error_code code, Error otherwise) noexcept;
 
 } // namespace detail
 
