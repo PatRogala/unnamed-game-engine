@@ -14,6 +14,8 @@ std::string_view toString(Error error) noexcept {
         return "not a file";
     case Error::ReadFailed:
         return "read failed";
+    case Error::WriteFailed:
+        return "write failed";
     }
     REAL_UNREACHABLE();
 }
@@ -22,14 +24,14 @@ namespace detail {
 
 // Comparing with std::errc goes through the code's category, which maps Win32 codes such as
 // ERROR_PATH_NOT_FOUND to their portable equivalent.
-Error fromErrorCode(std::error_code code) noexcept {
+Error fromErrorCode(std::error_code code, Error otherwise) noexcept {
     if (code == std::errc::no_such_file_or_directory) {
         return Error::NotFound;
     }
     if (code == std::errc::permission_denied) {
         return Error::AccessDenied;
     }
-    return Error::ReadFailed;
+    return otherwise;
 }
 
 } // namespace detail
