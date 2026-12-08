@@ -3,10 +3,12 @@
 
 #include "real/asset/hdr_image.hpp"
 #include "real/render/renderer.hpp"
+#include "real/scene/lighting.hpp"
 
 #include <array>
 #include <cstddef>
 #include <optional>
+#include <string>
 #include <string_view>
 
 namespace real::editor {
@@ -23,6 +25,9 @@ inline constexpr std::array kEnvironmentChoices{
     EnvironmentChoice{.name = "Studio", .file = "studio_small_09_2k.hdr"},
 };
 
+// The index into kEnvironmentChoices of the choice whose file is panorama, if any.
+[[nodiscard]] std::optional<std::size_t> environmentChoice(std::string_view panorama);
+
 // How bright an environment is made, as render::EnvironmentDesc takes it: the illuminance in lux
 // it gives a surface facing up, and the luminance ceiling its panorama's sun is clamped to.
 struct EnvironmentBrightness {
@@ -31,6 +36,9 @@ struct EnvironmentBrightness {
 
     bool operator==(const EnvironmentBrightness&) const = default;
 };
+
+// How bright the scene asks its environment to be made.
+[[nodiscard]] EnvironmentBrightness brightnessOf(const scene::Environment& environment);
 
 // An environment, the panorama it was made from and how bright it was made, so that it can be made
 // again at another brightness without reading the file again. A 2K panorama keeps 24 MiB of floats.
@@ -49,35 +57,22 @@ using Environments = std::array<std::optional<LoadedEnvironment>, kEnvironmentCh
 // outlive them.
 [[nodiscard]] Environments createEnvironments(render::Renderer& renderer);
 
-// What the Lighting panel edits about the environment, as render::FrameDesc takes it.
-struct EnvironmentSettings {
-    // An index into kEnvironmentChoices; none shows no environment.
-    std::optional<std::size_t> choice;
-    // In radians; positive turns the environment counterclockwise seen from above.
-    float yaw = 0.0F;
-    bool shown = true;
-    // How bright the chosen environment is to be made.
-    EnvironmentBrightness brightness;
-    // What the brightness sliders show. It becomes the brightness once a slider is let go, rather
-    // than on every step of a drag, since making an environment takes a while.
-    EnvironmentBrightness editedBrightness;
-};
+// The scene's default environment, with the panorama of the first environment that could be made;
+// none if none could.
+[[nodiscard]] scene::Environment defaultEnvironment(const Environments& environments);
 
-// The first environment that could be made, shown as the background at the default brightness and
-// yaw; no choice if none could.
-[[nodiscard]] EnvironmentSettings defaultEnvironmentSettings(const Environments& environments);
-
-// The environment the settings choose, if it could be made; otherwise null. Borrowed from
-// environments.
+// The environment made from the scene's panorama, if the editor offers it and it could be made;
+// otherwise null. Borrowed from environments.
 [[nodiscard]] const render::Environment* chosenEnvironment(const Environments& environments,
-                                                           const EnvironmentSettings& settings);
+                                                           const scene::Environment& environment);
 
-// Makes the chosen environment again if it was made at another brightness than the settings ask
+// Makes the chosen environment again if it was made at another brightness than the scene's asks
 // for. The old one is destroyed right away; the renderer frees its GPU memory once no frame in
 // flight still uses it. If the new one cannot be made, it is logged, the old one stays, and the
-// settings go back to its brightness.
+// scene's brightness and editedBrightness, what the Lighting panel's sliders show, go back to its
+// brightness.
 void matchBrightness(render::Renderer& renderer, Environments& environments,
-                     EnvironmentSettings& settings);
+                     scene::Environment& environment, EnvironmentBrightness& editedBrightness);
 
 } // namespace real::editor
 
