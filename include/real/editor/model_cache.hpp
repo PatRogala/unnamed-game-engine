@@ -49,10 +49,17 @@ struct CachedModel {
 void appendModelDrawables(const CachedModel& model, const glm::mat4& worldFromModel,
                           std::vector<render::Drawable>& drawables);
 
-// The models the editor shows, each loaded once and kept, keyed by the file path a scene object
-// names, as given (docs/adr/0031-editing-scenes.md). Objects that show the same file share its
-// model. A model stays cached when no object shows it any more. Must be destroyed before the
-// renderer its models were created with.
+// The key the model cache files the model at path under: path made absolute, with `.`, `..` and
+// redundant separators removed, and, for the part of it that exists, symbolic links resolved and
+// letters in the case the file system stores them, so that every spelling of one file gives the
+// same key (docs/adr/0032-saving-and-loading-scenes.md). Reads the file system but never throws
+// on its failures: a path that cannot be made absolute is its own key.
+[[nodiscard]] std::filesystem::path modelCacheKey(const std::filesystem::path& path);
+
+// The models the editor shows, each loaded once and kept under its modelCacheKey(). Objects that
+// show the same file, by any spelling of its path, share its model; each object still names the
+// file as it was given. A model stays cached when no object shows it any more. Must be destroyed
+// before the renderer its models were created with.
 class ModelCache {
   public:
     // How a model missing from the cache is loaded: loadCachedModel() with the editor's renderer,
@@ -61,14 +68,15 @@ class ModelCache {
 
     explicit ModelCache(Loader loader);
 
-    // The model at path, loaded with the loader the first time it is asked for and taken from the
-    // cache after that. A failed load is not cached, so asking again tries again. Valid as long as
-    // the cache.
+    // The model at path, loaded with the loader, given path as it is, the first time any spelling
+    // of its file is asked for, and taken from the cache after that. A failed load is not cached,
+    // so asking again tries again. Valid as long as the cache.
     [[nodiscard]] std::expected<std::reference_wrapper<const CachedModel>, Error>
     load(const std::filesystem::path& path);
 
-    // The model at path if it has been loaded, otherwise nullptr. Never loads. Valid as long as the
-    // cache.
+    // The model at path if load() has succeeded with this spelling of it, otherwise nullptr. Never
+    // loads and never reads the file system, so it is cheap enough to call for every object every
+    // frame. Valid as long as the cache.
     [[nodiscard]] const CachedModel* find(const std::filesystem::path& path) const;
 
   private:
@@ -76,6 +84,8 @@ class ModelCache {
     // Elements of an unordered_map stay where they are as others are added, so the drawables and
     // references handed out stay valid.
     std::unordered_map<std::filesystem::path, CachedModel> m_models;
+    // The key of each spelling load() has succeeded with, so that find() need not compute it.
+    std::unordered_map<std::filesystem::path, std::filesystem::path> m_keys;
 };
 
 // Replaces drawables with the scene's: one for each placed mesh of each object, in the scene's

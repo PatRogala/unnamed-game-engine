@@ -17,7 +17,11 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <fstream>
 #include <optional>
+#include <random>
+#include <string>
+#include <system_error>
 #include <vector>
 
 // The cache is given a loader that needs no GPU: its models' meshes are left off the GPU, which
@@ -27,6 +31,7 @@
 using real::editor::Bounds;
 using real::editor::CachedModel;
 using real::editor::ModelCache;
+using real::editor::modelCacheKey;
 
 namespace {
 
@@ -74,7 +79,170 @@ struct CountingLoader {
     }
 };
 
+// A fresh directory under the system temporary directory, removed with its contents when the
+// object is destroyed.
+class TemporaryDirectory {
+  public:
+    TemporaryDirectory()
+        : m_path(std::filesystem::temp_directory_path() /
+                 ("real_model_cache_tests_" + std::to_string(std::random_device{}()))) {
+        std::filesystem::create_directories(m_path);
+    }
+
+    TemporaryDirectory(const TemporaryDirectory&) = delete;
+    TemporaryDirectory& operator=(const TemporaryDirectory&) = delete;
+    TemporaryDirectory(TemporaryDirectory&&) = delete;
+    TemporaryDirectory& operator=(TemporaryDirectory&&) = delete;
+
+    ~TemporaryDirectory() {
+        std::error_code ignored;
+        std::filesystem::remove_all(m_path, ignored);
+    }
+
+    [[nodiscard]] const std::filesystem::path& path() const {
+        return m_path;
+    }
+
+  private:
+    std::filesystem::path m_path;
+};
+
+// Makes path the working directory for as long as it lives, then restores the one before.
+class WorkingDirectory {
+  public:
+    explicit WorkingDirectory(const std::filesystem::path& path)
+        : m_previous(std::filesystem::current_path()) {
+        std::filesystem::current_path(path);
+    }
+
+    WorkingDirectory(const WorkingDirectory&) = delete;
+    WorkingDirectory& operator=(const WorkingDirectory&) = delete;
+    WorkingDirectory(WorkingDirectory&&) = delete;
+    WorkingDirectory& operator=(WorkingDirectory&&) = delete;
+
+    ~WorkingDirectory() {
+        std::error_code ignored;
+        std::filesystem::current_path(m_previous, ignored);
+    }
+
+  private:
+    std::filesystem::path m_previous;
+};
+
+// Creates an empty file at path.
+void touch(const std::filesystem::path& path) {
+    const std::ofstream file(path);
+    REQUIRE(file.good());
+}
+
 } // namespace
+
+TEST_CASE("a model cache key is absolute and normal", "[editor][model_cache]") {
+    const TemporaryDirectory directory;
+    std::filesystem::create_directories(directory.path() / "models");
+    touch(directory.path() / "models" / "crate.glb");
+    const WorkingDirectory working{directory.path()};
+
+    const std::filesystem::path key = modelCacheKey("models/crate.glb");
+
+    REQUIRE(key.is_absolute());
+    REQUIRE(key == key.lexically_normal());
+    REQUIRE(key.filename() == "crate.glb");
+    REQUIRE(std::filesystem::equivalent(key, directory.path() / "models" / "crate.glb"));
+}
+
+TEST_CASE("every spelling of a file's path gives one model cache key", "[editor][model_cache]") {
+    const TemporaryDirectory directory;
+    std::filesystem::create_directories(directory.path() / "models");
+    touch(directory.path() / "models" / "crate.glb");
+    const WorkingDirectory working{directory.path()};
+
+    const std::filesystem::path key = modelCacheKey(directory.path() / "models" / "crate.glb");
+
+    REQUIRE(modelCacheKey("models/crate.glb") == key);
+    REQUIRE(modelCacheKey("./models/crate.glb") == key);
+    REQUIRE(modelCacheKey("models/../models/./crate.glb") == key);
+    REQUIRE(modelCacheKey("models//crate.glb") == key);
+#ifdef _WIN32
+    // Windows' file systems ignore case, so these name the same file there.
+    REQUIRE(modelCacheKey("MODELS/Crate.GLB") == key);
+    REQUIRE(modelCacheKey("models\\crate.glb") == key);
+#endif
+}
+
+TEST_CASE("a non-ASCII path gives one model cache key for every spelling",
+          "[editor][model_cache]") {
+    const TemporaryDirectory directory;
+    // Polish names, with letters outside ASCII.
+    const std::filesystem::path folder{u8"\u0141\u00F3d\u017A"};
+    const std::filesystem::path file{u8"\u017C\u00F3\u0142w.glb"};
+    std::filesystem::create_directories(directory.path() / folder);
+    touch(directory.path() / folder / file);
+    const WorkingDirectory working{directory.path()};
+
+    const std::filesystem::path key = modelCacheKey(folder / file);
+
+    REQUIRE(key.is_absolute());
+    REQUIRE(key.filename() == file);
+    REQUIRE(modelCacheKey(directory.path() / folder / "." / file) == key);
+    REQUIRE(modelCacheKey(folder / ".." / folder / file) == key);
+#ifdef _WIN32
+    // The upper case of the same names, which the file system takes for the same file.
+    REQUIRE(modelCacheKey(std::filesystem::path{u8"\u0141\u00D3D\u0179"} /
+                          std::filesystem::path{u8"\u017B\u00D3\u0141W.GLB"}) == key);
+#endif
+}
+
+TEST_CASE("a missing file's model cache key is still absolute and normal",
+          "[editor][model_cache]") {
+    const TemporaryDirectory directory;
+    const WorkingDirectory working{directory.path()};
+
+    const std::filesystem::path key = modelCacheKey("absent/../missing.glb");
+
+    REQUIRE(key.is_absolute());
+    REQUIRE(key == key.lexically_normal());
+    REQUIRE(key == modelCacheKey("missing.glb"));
+    REQUIRE(key.filename() == "missing.glb");
+}
+
+TEST_CASE("an empty path is its own model cache key", "[editor][model_cache]") {
+    REQUIRE(modelCacheKey({}).empty());
+}
+
+TEST_CASE("the model cache loads a file once whatever its path's spelling",
+          "[editor][model_cache]") {
+    const TemporaryDirectory directory;
+    touch(directory.path() / "crate.glb");
+    const WorkingDirectory working{directory.path()};
+    std::size_t loads = 0;
+    ModelCache cache{CountingLoader{.loads = &loads}};
+
+    const auto plain = cache.load("crate.glb");
+    const auto dotted = cache.load("./crate.glb");
+    const auto absolute = cache.load(directory.path() / "sub" / ".." / "crate.glb");
+
+    REQUIRE(plain.has_value());
+    REQUIRE(dotted.has_value());
+    REQUIRE(absolute.has_value());
+    REQUIRE(loads == 1);
+    REQUIRE(&plain->get() == &dotted->get());
+    REQUIRE(&plain->get() == &absolute->get());
+    REQUIRE(cache.find("crate.glb") == &plain->get());
+    REQUIRE(cache.find("./crate.glb") == &plain->get());
+}
+
+TEST_CASE("the model cache's find knows only spellings it has loaded", "[editor][model_cache]") {
+    const TemporaryDirectory directory;
+    touch(directory.path() / "crate.glb");
+    const WorkingDirectory working{directory.path()};
+    std::size_t loads = 0;
+    ModelCache cache{CountingLoader{.loads = &loads}};
+
+    REQUIRE(cache.load("crate.glb").has_value());
+
+    REQUIRE(cache.find("./crate.glb") == nullptr);
+}
 
 TEST_CASE("the model cache loads a path once when two objects use it", "[editor][model_cache]") {
     real::scene::Scene scene;
