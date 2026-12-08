@@ -31,8 +31,8 @@ inline constexpr UINT kFrameConstantsParameter = 1;
 // three rows of its transform (12), its material's base colour (4), the indices in the descriptor
 // heap of its mesh's vertex buffer and of its base colour texture, its metallic and roughness, the
 // indices of its metallic-roughness, emissive and occlusion textures, its occlusion strength, its
-// emissive luminance (3), its normal scale, and the index of its normal texture.
-inline constexpr UINT kDrawConstantCount = 45;
+// emissive luminance (3), its normal scale, the index of its normal texture, and its alpha cutoff.
+inline constexpr UINT kDrawConstantCount = 46;
 // How many 32-bit values the tone map pass sets in the draw constants' root parameter: the frame's
 // clear colour, the index in the descriptor heap of the high dynamic range target, and the tone
 // mapper.
@@ -89,23 +89,37 @@ enum class Culling : std::uint8_t {
 // How many values Culling has, for tables of pipelines indexed by it.
 inline constexpr std::size_t kCullingCount = 2;
 
+// Whether a drawable's pipeline leaves pixels out by their coverage (see "coverage" and "cut-out"
+// in CONTEXT.md). A cut-out material's discards those whose coverage is below its cutoff; every
+// other material's ignores coverage and has no discard, so that the GPU can test depth before it
+// shades (docs/adr/0030-cut-out-and-transparent-materials.md).
+enum class Coverage : std::uint8_t {
+    Ignored,
+    CutOut,
+};
+
+// How many values Coverage has, for tables of pipelines indexed by it.
+inline constexpr std::size_t kCoverageCount = 2;
+
 // The pipeline that draws FrameDesc's drawables into a render target and a depth buffer of the
-// given formats: no input layout, counterclockwise front faces, the given culling, and a
-// reversed-Z depth test that keeps the nearer, greater depth (docs/math-conventions.md). Fails
-// with PipelineCreationFailed.
+// given formats: no input layout, counterclockwise front faces, the given culling, a reversed-Z
+// depth test that keeps the nearer, greater depth (docs/math-conventions.md), and the pixel shader
+// for the given coverage. Fails with PipelineCreationFailed.
 [[nodiscard]] std::expected<ComPtr<ID3D12PipelineState>, Error>
 createMeshPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
-                   DXGI_FORMAT renderTargetFormat, DXGI_FORMAT depthFormat, Culling culling);
+                   DXGI_FORMAT renderTargetFormat, DXGI_FORMAT depthFormat, Coverage coverage,
+                   Culling culling);
 
 // The pipeline that draws FrameDesc's drawables into the shadow map, a depth buffer of the given
-// format, from the light: depth only, with no pixel shader and no render target, the given culling,
-// and otherwise the mesh pipeline's reversed-Z depth test. Its rasterizer pushes each depth away
-// from the light by Shadows' constantDepthBias and slopeScaledDepthBias, neither negative. Fails
-// with PipelineCreationFailed.
+// format, from the light: no render target, the given culling, and otherwise the mesh pipeline's
+// reversed-Z depth test. Ignoring coverage, it is depth only, with no pixel shader; cutting out,
+// its pixel shader discards where coverage is below the cutoff. Its rasterizer pushes each depth
+// away from the light by Shadows' constantDepthBias and slopeScaledDepthBias, neither negative.
+// Fails with PipelineCreationFailed.
 [[nodiscard]] std::expected<ComPtr<ID3D12PipelineState>, Error>
 createShadowPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
-                     DXGI_FORMAT depthFormat, Culling culling, int constantDepthBias,
-                     float slopeScaledDepthBias);
+                     DXGI_FORMAT depthFormat, Coverage coverage, Culling culling,
+                     int constantDepthBias, float slopeScaledDepthBias);
 
 // The pipeline that draws the environment behind the scene into a render target and a depth buffer
 // of the given formats with one full-screen triangle at depth 0: no input layout, no culling, and a

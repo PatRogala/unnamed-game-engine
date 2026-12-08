@@ -242,14 +242,15 @@ class Environment {
 };
 
 // How a material's coverage decides what of it is drawn (see "coverage", "cut-out" and
-// "transparent" in CONTEXT.md, and docs/adr/0030-cut-out-and-transparent-materials.md). For now
-// every surface is still drawn opaque, whatever its mode.
+// "transparent" in CONTEXT.md, and docs/adr/0030-cut-out-and-transparent-materials.md).
 enum class AlphaMode : std::uint8_t {
     // Drawn whole; coverage is ignored.
     Opaque,
-    // Drawn only where coverage is at least the material's alpha cutoff.
+    // Drawn only where coverage is at least the material's alpha cutoff, in the scene and in the
+    // shadow map, so that it casts a shadow in its cut shape. Drawn with the opaque surfaces,
+    // writing depth; what is left out shows whatever lies behind it.
     Cutout,
-    // Blended over what is behind it by coverage.
+    // Blended over what is behind it by coverage. For now it is still drawn opaque.
     Transparent,
 };
 
@@ -415,8 +416,9 @@ struct FrameDesc {
     // Drawn over the clear colour with a depth test: where triangles overlap, the nearer one
     // covers the others whatever their order, and of two at the same depth the one drawn first
     // stays (docs/adr/0017-depth-buffer-with-reversed-z.md). Only front faces are drawn, and back
-    // faces too where the material is double-sided. Borrowed only until renderFrame() or
-    // captureFrame() returns.
+    // faces too where the material is double-sided; a cut-out material's pixels only where its
+    // coverage reaches its alpha cutoff. Borrowed only until renderFrame() or captureFrame()
+    // returns.
     // The initializer lets a frame be described as {.clearColor = ...} without clang warning that
     // drawables is missing; clang-tidy calls it redundant.
     std::span<const Drawable> drawables{}; // NOLINT(readability-redundant-member-init)

@@ -2910,3 +2910,224 @@ TEST_CASE("A double-sided square casts a shadow whichever side faces the light, 
                       litFloorAt(kUnderTheCaster)));
     }
 }
+
+namespace {
+
+// The cut-out tests (docs/adr/0030-cut-out-and-transparent-materials.md) give a square a texture
+// whose alpha changes across it, from left to right.
+
+real::render::Material cutOut(real::render::Material material, float alphaCutoff) {
+    material.alphaMode = real::render::AlphaMode::Cutout;
+    material.alphaCutoff = alphaCutoff;
+    return material;
+}
+
+// A texture one texel high whose texels are white with the given alphas, left to right, with its
+// full mip chain, each level's texels the average of the two above them. The count of alphas must
+// be a power of 2.
+real::render::Texture alphaRow(real::render::Renderer& renderer,
+                               std::span<const std::uint8_t> alphas) {
+    REQUIRE(std::has_single_bit(alphas.size()));
+    std::vector<std::vector<Texel>> levels;
+    std::vector<Texel> level;
+    for (const std::uint8_t alpha : alphas) {
+        level.push_back({255, 255, 255, alpha});
+    }
+    while (true) {
+        levels.push_back(level);
+        if (level.size() == 1) {
+            break;
+        }
+        std::vector<Texel> next;
+        for (std::size_t index = 0; index < level.size(); index += 2) {
+            const int sum = level.at(index).at(3) + level.at(index + 1).at(3);
+            next.push_back({255, 255, 255, static_cast<std::uint8_t>((sum + 1) / 2)});
+        }
+        level = std::move(next);
+    }
+    return makeTexture(renderer, {static_cast<int>(alphas.size()), 1}, levels);
+}
+
+// Eight texels, the left four transparent and the right four opaque.
+constexpr std::array<std::uint8_t, 8> kLeftHalfClear{0, 0, 0, 0, 255, 255, 255, 255};
+
+// A square one metre across facing +Z, centred on its local origin, its texture's u running from 0
+// on its left edge to 1 on its right one.
+real::render::Mesh texturedSquare(real::render::Renderer& renderer) {
+    const auto at = [](float x, float y) {
+        return real::render::Vertex{
+            .position = {x, y, 0.0F}, .normal = {0.0F, 0.0F, 1.0F}, .uv = {x + 0.5F, 0.5F - y}};
+    };
+    const std::array corners{at(-0.5F, -0.5F), at(0.5F, -0.5F), at(0.5F, 0.5F), at(-0.5F, 0.5F)};
+    constexpr std::array<std::uint32_t, 6> kIndices{0, 1, 2, 0, 2, 3};
+    return makeMesh(renderer, corners, kIndices);
+}
+
+// levelSquare(), its texture's u running from 0 on its -X edge to 1 on its +X one.
+real::render::Mesh texturedLevelSquare(real::render::Renderer& renderer, glm::vec3 centre,
+                                       float halfSize) {
+    const auto at = [&centre, halfSize](float x, float z) {
+        return real::render::Vertex{.position = centre + glm::vec3{x, 0.0F, z},
+                                    .normal = {0.0F, 1.0F, 0.0F},
+                                    .uv = {((x / halfSize) + 1.0F) / 2.0F, 0.0F}};
+    };
+    const std::array corners{at(-halfSize, halfSize), at(halfSize, halfSize),
+                             at(halfSize, -halfSize), at(-halfSize, -halfSize)};
+    constexpr std::array<std::uint32_t, 6> kIndices{0, 1, 2, 0, 2, 3};
+    return makeMesh(renderer, corners, kIndices);
+}
+
+// The base colour the cut-out tests draw with, and the clear colour behind it.
+const glm::vec4 kCutOutBaseColor{0.6F, 0.3F, 0.1F, 1.0F};
+const glm::vec4 kBehindColor{0.0F, 0.0F, 1.0F, 1.0F};
+
+// The fraction of the pixels across the middle row of texturedSquare() at kTriangleOffset that
+// show something other than kBehindColor, leaving out the pixel at each edge, which the square
+// covers only in part.
+double coveredFraction(const real::render::FrameCapture& capture) {
+    const float left = ndcOf(kTriangleOffset - glm::vec3{0.5F, 0.0F, 0.0F}, capture).x;
+    const float right = ndcOf(kTriangleOffset + glm::vec3{0.5F, 0.0F, 0.0F}, capture).x;
+    const auto column = [&capture](float ndcX) {
+        return static_cast<int>((ndcX + 1.0F) / 2.0F * static_cast<float>(capture.pixelSize.x));
+    };
+    const glm::ivec4 behind = expectedBytes(kBehindColor);
+    const float y = ndcOf(kTriangleOffset, capture).y;
+    int covered = 0;
+    int total = 0;
+    for (int x = column(left) + 1; x < column(right); ++x) {
+        const float ndcX =
+            ((static_cast<float>(x) + 0.5F) / static_cast<float>(capture.pixelSize.x) * 2.0F) -
+            1.0F;
+        ++total;
+        if (!closeTo(pixelAt(capture, {ndcX, y}), behind)) {
+            ++covered;
+        }
+    }
+    return static_cast<double>(covered) / static_cast<double>(total);
+}
+
+} // namespace
+
+TEST_CASE("A cut-out square is drawn only where its texture's alpha reaches the cutoff",
+          "[render][gpu][cut_out]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "cut-out test", .hidden = true});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const real::render::Texture texture = alphaRow(*renderer, kLeftHalfClear);
+    const real::render::Mesh square = texturedSquare(*renderer);
+    const std::array drawables{
+        real::render::Drawable{.mesh = &square,
+                               .material = cutOut(matte(kCutOutBaseColor, &texture), 0.5F),
+                               .transform = translation(kTriangleOffset)}};
+    const auto capture = renderer->captureFrame(unlitFrame(drawables, kBehindColor));
+    REQUIRE(capture.has_value());
+
+    const glm::vec3 quarter{0.25F, 0.0F, 0.0F};
+    CHECK(closeTo(pixelAt(*capture, ndcOf(kTriangleOffset - quarter, *capture)),
+                  expectedBytes(kBehindColor)));
+    CHECK(closeTo(pixelAt(*capture, ndcOf(kTriangleOffset + quarter, *capture)),
+                  expectedBytes(unlit(kCutOutBaseColor, kTriangleOffset + quarter))));
+}
+
+TEST_CASE("The alpha cutoff moves a cut-out's edge along an alpha gradient",
+          "[render][gpu][cut_out]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "cut-out test", .hidden = true});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    // Each texel's alpha is the u of its centre, so that filtering between texel centres makes the
+    // alpha at any u from the first centre to the last that u.
+    constexpr std::size_t kTexels = 64;
+    std::array<std::uint8_t, kTexels> gradient{};
+    for (std::size_t index = 0; index < kTexels; ++index) {
+        const double u = (static_cast<double>(index) + 0.5) / static_cast<double>(kTexels);
+        gradient.at(index) = static_cast<std::uint8_t>(std::lround(u * 255.0));
+    }
+    const real::render::Texture texture = alphaRow(*renderer, gradient);
+    const real::render::Mesh square = texturedSquare(*renderer);
+
+    const auto fractionCovered = [&](float alphaCutoff) {
+        const std::array drawables{real::render::Drawable{
+            .mesh = &square,
+            .material = cutOut(matte(kCutOutBaseColor, &texture), alphaCutoff),
+            .transform = translation(kTriangleOffset)}};
+        const auto capture = renderer->captureFrame(unlitFrame(drawables, kBehindColor));
+        REQUIRE(capture.has_value());
+        return coveredFraction(*capture);
+    };
+
+    // Within two texels: the wrapping sampler blends the first and last texels across the
+    // square's left edge, and pixels are not texels.
+    constexpr double kTwoTexels = 2.0 / static_cast<double>(kTexels);
+    CHECK_THAT(fractionCovered(0.25F), Catch::Matchers::WithinAbs(0.75, kTwoTexels));
+    CHECK_THAT(fractionCovered(0.75F), Catch::Matchers::WithinAbs(0.25, kTwoTexels));
+}
+
+TEST_CASE("A cut-out square's shadow has its cut shape", "[render][gpu][cut_out][shadows]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "cut-out test", .hidden = true});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const real::render::Texture texture = alphaRow(*renderer, kLeftHalfClear);
+    const real::render::Mesh floor = floorUnderTheCamera(*renderer);
+    const real::render::Mesh caster =
+        texturedLevelSquare(*renderer, kUnderTheCaster + glm::vec3{0.0F, 0.5F, 0.0F}, 0.3F);
+    const glm::vec3 underClearHalf = kUnderTheCaster - glm::vec3{0.15F, 0.0F, 0.0F};
+    const glm::vec3 underOpaqueHalf = kUnderTheCaster + glm::vec3{0.15F, 0.0F, 0.0F};
+    REQUIRE(shadowedFloorAt(underClearHalf) != litFloorAt(underClearHalf));
+
+    SECTION("cut out") {
+        const real::render::FrameCapture capture =
+            captureShadowScene(*renderer, floor, caster, real::render::Shadows{},
+                               cutOut(matte(kLitBaseColor, &texture), 0.5F));
+        CHECK(
+            closeTo(pixelAt(capture, ndcOf(underClearHalf, capture)), litFloorAt(underClearHalf)));
+        CHECK(closeTo(pixelAt(capture, ndcOf(underOpaqueHalf, capture)),
+                      shadowedFloorAt(underOpaqueHalf)));
+    }
+    SECTION("opaque, with the same texture") {
+        const real::render::FrameCapture capture = captureShadowScene(
+            *renderer, floor, caster, real::render::Shadows{}, matte(kLitBaseColor, &texture));
+        CHECK(closeTo(pixelAt(capture, ndcOf(underClearHalf, capture)),
+                      shadowedFloorAt(underClearHalf)));
+        CHECK(closeTo(pixelAt(capture, ndcOf(underOpaqueHalf, capture)),
+                      shadowedFloorAt(underOpaqueHalf)));
+    }
+}
+
+TEST_CASE("An opaque square is drawn whole, however low its coverage is below its cutoff",
+          "[render][gpu][cut_out]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "cut-out test", .hidden = true});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const real::render::Texture texture = alphaRow(*renderer, kLeftHalfClear);
+    const real::render::Mesh square = texturedSquare(*renderer);
+    // Coverage is 0.2 on the right half and 0 on the left, both below the cutoff.
+    real::render::Material material = matte({glm::vec3{kCutOutBaseColor}, 0.2F}, &texture);
+    material.alphaCutoff = 0.5F;
+    REQUIRE(material.alphaMode == real::render::AlphaMode::Opaque);
+    const std::array drawables{real::render::Drawable{
+        .mesh = &square, .material = material, .transform = translation(kTriangleOffset)}};
+    const auto capture = renderer->captureFrame(unlitFrame(drawables, kBehindColor));
+    REQUIRE(capture.has_value());
+
+    for (const glm::vec3 offset : {glm::vec3{-0.25F, 0.0F, 0.0F}, glm::vec3{0.25F, 0.0F, 0.0F}}) {
+        const glm::vec3 point = kTriangleOffset + offset;
+        CHECK(closeTo(pixelAt(*capture, ndcOf(point, *capture)),
+                      expectedBytes(unlit(kCutOutBaseColor, point))));
+    }
+}

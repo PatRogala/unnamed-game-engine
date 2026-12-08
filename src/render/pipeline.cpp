@@ -8,6 +8,7 @@
 #include <array>
 #include <limits>
 #include <span>
+#include <string>
 #include <string_view>
 
 #include "shaders/kBackgroundPixelShader.h"
@@ -16,10 +17,12 @@
 #include "shaders/kConvolveIrradianceShader.h"
 #include "shaders/kCopyCubeShader.h"
 #include "shaders/kDownsampleCubeShader.h"
+#include "shaders/kMeshCutoutPixelShader.h"
 #include "shaders/kMeshPixelShader.h"
 #include "shaders/kMeshVertexShader.h"
 #include "shaders/kPanoramaToCubeShader.h"
 #include "shaders/kPrefilterSpecularShader.h"
+#include "shaders/kShadowCutoutPixelShader.h"
 #include "shaders/kShadowVertexShader.h"
 #include "shaders/kToneMapPixelShader.h"
 #include "shaders/kToneMapVertexShader.h"
@@ -90,6 +93,20 @@ D3D12_CULL_MODE cullMode(Culling culling) {
         return D3D12_CULL_MODE_NONE;
     }
     REAL_UNREACHABLE();
+}
+
+// A drawable pipeline's name, as debugging tools show it: what it draws, after its coverage and
+// culling where they are not the usual ones, such as "cut-out double-sided mesh pipeline".
+std::wstring drawablePipelineName(Coverage coverage, Culling culling, std::wstring_view pipeline) {
+    std::wstring name;
+    if (coverage == Coverage::CutOut) {
+        name += L"cut-out ";
+    }
+    if (culling == Culling::None) {
+        name += L"double-sided ";
+    }
+    name += pipeline;
+    return name;
 }
 
 std::expected<ComPtr<ID3D12PipelineState>, Error>
@@ -275,25 +292,32 @@ std::expected<ComPtr<ID3D12RootSignature>, Error> createComputeRootSignature(ID3
 
 std::expected<ComPtr<ID3D12PipelineState>, Error>
 createMeshPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
-                   DXGI_FORMAT renderTargetFormat, DXGI_FORMAT depthFormat, Culling culling) {
+                   DXGI_FORMAT renderTargetFormat, DXGI_FORMAT depthFormat, Coverage coverage,
+                   Culling culling) {
     D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = meshPipelineDesc(rootSignature, depthFormat);
     desc.VS = bytecode(kMeshVertexShader);
-    desc.PS = bytecode(kMeshPixelShader);
+    desc.PS = coverage == Coverage::CutOut ? bytecode(kMeshCutoutPixelShader)
+                                           : bytecode(kMeshPixelShader);
     desc.NumRenderTargets = 1;
     desc.RTVFormats[0] = renderTargetFormat;
     desc.RasterizerState.CullMode = cullMode(culling);
-    return createPipeline(
-        device, desc, culling == Culling::None ? L"double-sided mesh pipeline" : L"mesh pipeline");
+    return createPipeline(device, desc,
+                          drawablePipelineName(coverage, culling, L"mesh pipeline").c_str());
 }
 
 std::expected<ComPtr<ID3D12PipelineState>, Error>
 createShadowPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
-                     DXGI_FORMAT depthFormat, Culling culling, int constantDepthBias,
-                     float slopeScaledDepthBias) {
+                     DXGI_FORMAT depthFormat, Coverage coverage, Culling culling,
+                     int constantDepthBias, float slopeScaledDepthBias) {
     REAL_ASSERT(constantDepthBias >= 0 && slopeScaledDepthBias >= 0.0F,
                 "a depth bias pushes depths away from the light, so it must not be negative");
     D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = meshPipelineDesc(rootSignature, depthFormat);
     desc.VS = bytecode(kShadowVertexShader);
+    // Depth only, unless coverage cuts pixels out; with no render target, the pixel shader's only
+    // effect is to discard.
+    if (coverage == Coverage::CutOut) {
+        desc.PS = bytecode(kShadowCutoutPixelShader);
+    }
     desc.RasterizerState.CullMode = cullMode(culling);
     // The shadow map is reversed-Z (docs/adr/0028-directional-light-shadows.md): nearer the light
     // is a greater depth, so pushing a depth away from the light makes it smaller, and the biases
@@ -302,8 +326,7 @@ createShadowPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
     desc.RasterizerState.SlopeScaledDepthBias = -slopeScaledDepthBias;
     desc.RasterizerState.DepthBiasClamp = 0.0F;
     return createPipeline(device, desc,
-                          culling == Culling::None ? L"double-sided shadow pipeline"
-                                                   : L"shadow pipeline");
+                          drawablePipelineName(coverage, culling, L"shadow pipeline").c_str());
 }
 
 std::expected<ComPtr<ID3D12PipelineState>, Error>
