@@ -13,10 +13,15 @@ add_library(real_engine STATIC
     asset/hdr_image.cpp
     asset/image.cpp
     asset/model.cpp
+    editor/camera_steering.cpp
     editor/editor_camera.cpp
+    editor/environments.cpp
     editor/framing.cpp
     editor/input_ownership.cpp
     editor/light_direction.cpp
+    editor/lighting.cpp
+    editor/lighting_panel.cpp
+    editor/stats_overlay.cpp
     frame_clock.cpp
     frame_stats.cpp
     io/error.cpp

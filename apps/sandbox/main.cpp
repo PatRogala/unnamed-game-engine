@@ -1,12 +1,16 @@
 #include "real/assert.hpp"
 #include "real/asset/error.hpp"
-#include "real/asset/hdr_image.hpp"
 #include "real/asset/image.hpp"
 #include "real/asset/model.hpp"
+#include "real/editor/camera_steering.hpp"
 #include "real/editor/editor_camera.hpp"
+#include "real/editor/environments.hpp"
 #include "real/editor/framing.hpp"
 #include "real/editor/input_ownership.hpp"
-#include "real/editor/light_direction.hpp"
+#include "real/editor/lighting.hpp"
+#include "real/editor/lighting_panel.hpp"
+#include "real/editor/pinned_panel.hpp"
+#include "real/editor/stats_overlay.hpp"
 #include "real/frame_clock.hpp"
 #include "real/frame_stats.hpp"
 #include "real/log.hpp"
@@ -37,15 +41,12 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
-#include <format>
 #include <iterator>
 #include <limits>
 #include <memory>
 #include <numbers>
 #include <optional>
-#include <ranges>
 #include <span>
-#include <string>
 #include <string_view>
 #include <system_error>
 #include <utility>
@@ -454,150 +455,6 @@ std::optional<PlacedModel> addModel(real::render::Renderer& renderer,
                        .normalTextures = std::move(normalTextures)};
 }
 
-// The fly camera's controls (README.md#running-the-sandbox). They steer only while flying;
-// otherwise the keys, the mouse and the wheel are left to the tool UI or to the other drags. Keys
-// are physical keys, so WASD stays in place on any keyboard layout.
-real::editor::FlyCameraInput flyCameraInput(const real::platform::InputState& input,
-                                            real::editor::CameraDrag drag) {
-    using real::platform::Key;
-    if (drag != real::editor::CameraDrag::Fly) {
-        return {};
-    }
-    const auto axis = [&input](Key positive, Key negative) {
-        return (input.isHeld(positive) ? 1.0F : 0.0F) - (input.isHeld(negative) ? 1.0F : 0.0F);
-    };
-    return {.move = {axis(Key::D, Key::A), axis(Key::E, Key::Q), axis(Key::W, Key::S)},
-            .look = input.mouseDelta(),
-            .speedSteps = input.wheelDelta(),
-            .fast = input.isHeld(Key::LeftShift) || input.isHeld(Key::RightShift)};
-}
-
-// Decides whether a camera drag or the tool UI gets this frame's input
-// (real/editor/input_ownership.hpp), updates drag to the camera drag that runs this frame, and
-// returns what else the arbitration decided: whether the application's shortcuts apply and
-// whether the wheel dollies. The right button flies, Alt with the left button orbits and the
-// middle button pans. Every drag is mouse capture, so the mouse can turn the camera past the
-// window's edges; since capture alone does not tell which drag runs, drag remembers it. If capture
-// fails, or the window loses focus and the platform ends it, the drag ends and its button has to be
-// pressed again. Call it after the tool UI's beginFrame(), which decides what the tool UI wants
-// this frame.
-real::editor::InputOwnership arbitrateInput(real::platform::Platform& platform,
-                                            real::editor::CameraDrag& drag) {
-    using real::editor::CameraDrag;
-    using real::platform::Key;
-    using real::platform::MouseButton;
-    const real::platform::InputState& input = platform.input();
-    ImGuiIO& io = ImGui::GetIO();
-    const real::editor::InputOwnership ownership = real::editor::arbitrateInput(
-        {.drag = input.isMouseCaptured() ? drag : CameraDrag::None,
-         .flyButtonPressed = input.wasPressed(MouseButton::Right),
-         .flyButtonHeld = input.isHeld(MouseButton::Right),
-         .orbitButtonPressed = input.wasPressed(MouseButton::Left),
-         .orbitButtonHeld = input.isHeld(MouseButton::Left),
-         .orbitModifierHeld = input.isHeld(Key::LeftAlt) || input.isHeld(Key::RightAlt),
-         .panButtonPressed = input.wasPressed(MouseButton::Middle),
-         .panButtonHeld = input.isHeld(MouseButton::Middle),
-         .toolUiWantsMouse = io.WantCaptureMouse,
-         .toolUiWantsKeyboard = io.WantCaptureKeyboard});
-
-    if (ownership.drag == CameraDrag::None) {
-        platform.endMouseCapture();
-    } else if (!input.isMouseCaptured()) {
-        if (auto captured = platform.beginMouseCapture(); !captured) {
-            REAL_LOG_WARN(Application, "could not capture the mouse: {}",
-                          real::platform::toString(captured.error()));
-        }
-    }
-
-    drag = input.isMouseCaptured() ? ownership.drag : CameraDrag::None;
-
-    // During a drag, the tool UI neither hovers nor clicks what is under the hidden cursor, and a
-    // text field that has the keyboard gets none of the keys that steer the camera. ImGui reads
-    // these flags in its next NewFrame(), from the next frame on.
-    constexpr ImGuiConfigFlags kNoInput = ImGuiConfigFlags_NoMouse | ImGuiConfigFlags_NoKeyboard;
-    if (input.isMouseCaptured()) {
-        io.ConfigFlags |= kNoInput;
-    } else {
-        io.ConfigFlags &= ~kNoInput;
-    }
-    return ownership;
-}
-
-// Steers editorCamera with this frame's input: by the camera drag that runs, if any, and by the
-// wheel when it dollies. windowHeight is the window size's height.
-void steerCamera(real::editor::EditorCamera& editorCamera, const real::platform::InputState& input,
-                 real::editor::CameraDrag drag, bool wheelDollies, int windowHeight,
-                 std::chrono::nanoseconds frameTime) {
-    using real::editor::CameraDrag;
-    editorCamera.update(flyCameraInput(input, drag), frameTime);
-    if (drag == CameraDrag::Orbit) {
-        editorCamera.orbit(input.mouseDelta());
-    }
-    // A minimized window has no height, and nothing to pan in.
-    if (drag == CameraDrag::Pan && windowHeight > 0) {
-        editorCamera.pan(input.mouseDelta(), static_cast<float>(windowHeight));
-    }
-    if (wheelDollies) {
-        editorCamera.dolly(input.wheelDelta());
-    }
-}
-
-// A time in milliseconds, right-aligned to the same width as a missing one ("--"), so that the
-// overlay's columns stay put while the numbers change.
-std::string milliseconds(std::chrono::nanoseconds time) {
-    return std::format("{:6.2f}", std::chrono::duration<double, std::milli>(time).count());
-}
-
-// One line of the stats overlay for one kind of time: its average and its longest.
-std::string timeLine(std::string_view label, const std::optional<real::TimeSummary>& summary) {
-    if (!summary) {
-        return std::format("{} {:>6} ms  max {:>6}", label, "--", "--");
-    }
-    return std::format("{} {} ms  max {}", label, milliseconds(summary->average),
-                       milliseconds(summary->longest));
-}
-
-// The stats overlay (see CONTEXT.md): fixed in the window's top-right corner, without a title,
-// and letting every click through to the scene. Shows "--" for what has not been measured yet.
-// With vsync off it says so, since the numbers are then no longer limited by the display.
-// Call it between the tool UI's beginFrame() and endFrame().
-void showStatsOverlay(const std::optional<real::FrameSummary>& summary, bool vsync) {
-    const ImGuiViewport& viewport = *ImGui::GetMainViewport();
-    // Half a line from the corner, so that the margin grows with the display scale like the text.
-    const float margin = ImGui::GetFontSize() / 2.0F;
-    ImGui::SetNextWindowPos(
-        {viewport.WorkPos.x + viewport.WorkSize.x - margin, viewport.WorkPos.y + margin},
-        ImGuiCond_Always, {1.0F, 0.0F});
-    constexpr float kBackgroundAlpha = 0.35F;
-    ImGui::SetNextWindowBgAlpha(kBackgroundAlpha);
-    constexpr ImGuiWindowFlags kFlags =
-        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoDocking |
-        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
-        ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing |
-        ImGuiWindowFlags_NoNav;
-    if (ImGui::Begin("##stats overlay", nullptr, kFlags)) {
-        const std::string frameLine =
-            summary ? std::format("{:4.0f} FPS {} ms", summary->framesPerSecond,
-                                  milliseconds(summary->frameTime.average))
-                    : std::format("{:>4} FPS {:>6} ms", "--", "--");
-        ImGui::TextUnformatted(frameLine.c_str());
-        const std::string cpuLine =
-            timeLine("CPU", summary ? std::optional{summary->cpuTime} : std::nullopt);
-        ImGui::TextUnformatted(cpuLine.c_str());
-        const std::string gpuLine = timeLine("GPU", summary ? summary->gpuTime : std::nullopt);
-        ImGui::TextUnformatted(gpuLine.c_str());
-        if (!vsync) {
-            ImGui::TextUnformatted("vsync off");
-        }
-    }
-    ImGui::End();
-}
-
-// Each panel is pinned to a corner of the window, placed again every frame so that it follows the
-// window's edges when the window is resized, and sized to its contents.
-constexpr ImGuiWindowFlags kPinnedPanelFlags =
-    ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoDocking;
-
 // The tone mappers the Rendering panel offers, in the order it lists them, with their names.
 struct ToneMapperChoice {
     real::render::ToneMapper toneMapper;
@@ -678,7 +535,7 @@ void showRenderingPanel(bool& vsync, real::render::ToneMapper& toneMapper, bool&
     ImGui::SetNextWindowPos(
         {viewport.WorkPos.x + margin, viewport.WorkPos.y + viewport.WorkSize.y - margin},
         ImGuiCond_Always, {0.0F, 1.0F});
-    if (!ImGui::Begin("Rendering", nullptr, kPinnedPanelFlags)) {
+    if (!ImGui::Begin("Rendering", nullptr, real::editor::kPinnedPanelFlags)) {
         ImGui::End();
         return;
     }
@@ -710,414 +567,6 @@ void showRenderingPanel(bool& vsync, real::render::ToneMapper& toneMapper, bool&
     ImGui::End();
 }
 
-// A light's colour as the Lighting panel edits it: a tint whose brightest channel is 1 and a
-// strength, so that the strength can have a logarithmic slider of its own. Linear, not
-// sRGB-encoded.
-struct TintedStrength {
-    glm::vec3 tint{1.0F, 1.0F, 1.0F};
-    float strength = 0.0F;
-};
-
-TintedStrength splitStrength(glm::vec3 color) {
-    const float strength = std::max({color.x, color.y, color.z});
-    return {.tint = strength > 0.0F ? color / strength : glm::vec3{1.0F, 1.0F, 1.0F},
-            .strength = strength};
-}
-
-// What the Lighting panel edits: the frame's directional light as where it is in the sky, a colour
-// and an illuminance in lux, and the ambient light's sky and ground, each a colour and a luminance
-// in nits. Colours are linear, not sRGB-encoded, each channel from 0 to 1.
-struct Lighting {
-    // In radians, as real::editor::lightDirection() takes them: elevation from 0 at the horizon to
-    // pi/2 straight overhead, azimuth from 0 towards -Z, turning clockwise seen from above.
-    float elevation = 0.0F;
-    float azimuth = 0.0F;
-    glm::vec3 color{1.0F, 1.0F, 1.0F};
-    float illuminance = 0.0F;
-    TintedStrength sky;
-    TintedStrength ground;
-};
-
-real::render::DirectionalLight directionalLight(const Lighting& lighting) {
-    return {.direction = real::editor::lightDirection(lighting.elevation, lighting.azimuth),
-            .color = lighting.color,
-            .illuminance = lighting.illuminance};
-}
-
-real::render::AmbientLight ambientLight(const Lighting& lighting) {
-    return {.sky = lighting.sky.tint * lighting.sky.strength,
-            .ground = lighting.ground.tint * lighting.ground.strength};
-}
-
-// A time of day the Lighting panel offers: a directional light where it stands in the sky, in
-// degrees as the panel shows them, and an ambient light, in real-world units, and the exposure, in
-// EV100, that a photographer would pick for them. Real light from noon to sunset spans more than
-// the tone mapper can hold at one exposure, so a preset sets the camera's too.
-struct LightingPreset {
-    const char* name = "";
-    float elevationDegrees = 0.0F;
-    float azimuthDegrees = 0.0F;
-    glm::vec3 color{1.0F, 1.0F, 1.0F};
-    float illuminance = 0.0F;
-    real::render::AmbientLight ambient;
-    float ev100 = 0.0F;
-};
-
-// Noon is the sandbox's default: the renderer's default light's colour and strength, its ambient
-// light and the camera's default exposure, with the light 45 degrees up, to the right of and
-// behind the starting camera, so that from there shadows fall to the left of what casts them
-// rather than hidden behind it. Overcast and sunset are typical values for their skies, with
-// exposures that show a mid-grey surface about as bright as noon does.
-const std::array kLightingPresets{
-    LightingPreset{.name = "Noon",
-                   .elevationDegrees = 45.0F,
-                   .azimuthDegrees = 120.0F,
-                   .color = real::render::DirectionalLight{}.color,
-                   .illuminance = real::render::DirectionalLight{}.illuminance,
-                   .ambient = real::render::AmbientLight{},
-                   .ev100 = real::render::Camera{}.ev100},
-    // The sun is hidden, high behind the camera; what is left of it through the clouds still gives
-    // the scene a side that is a little brighter. The light comes mostly from a grey sky.
-    LightingPreset{
-        .name = "Overcast",
-        .elevationDegrees = 63.0F,
-        .azimuthDegrees = 180.0F,
-        .color = {1.0F, 1.0F, 1.0F},
-        .illuminance = 2'000.0F,
-        .ambient = {.sky = {3'900.0F, 4'000.0F, 4'200.0F}, .ground = {800.0F, 800.0F, 750.0F}},
-        .ev100 = 12.0F},
-    // A low, orange sun about 5 degrees above the horizon, from behind the camera's left, under
-    // a dim sky that is still blue overhead.
-    LightingPreset{.name = "Sunset",
-                   .elevationDegrees = 5.0F,
-                   .azimuthDegrees = 225.0F,
-                   .color = {1.0F, 0.5F, 0.25F},
-                   .illuminance = 8'000.0F,
-                   .ambient = {.sky = {300.0F, 300.0F, 450.0F}, .ground = {80.0F, 60.0F, 40.0F}},
-                   .ev100 = 11.0F},
-};
-
-Lighting lightingOf(const LightingPreset& preset) {
-    return {.elevation = glm::radians(preset.elevationDegrees),
-            .azimuth = glm::radians(preset.azimuthDegrees),
-            .color = preset.color,
-            .illuminance = preset.illuminance,
-            .sky = splitStrength(preset.ambient.sky),
-            .ground = splitStrength(preset.ambient.ground)};
-}
-
-Lighting defaultLighting() {
-    return lightingOf(kLightingPresets.front());
-}
-
-// A panorama the Lighting panel offers as the environment, from the assets folder next to the
-// executable (assets/README.md).
-struct EnvironmentChoice {
-    const char* name = "";
-    std::string_view file;
-};
-
-constexpr std::array kEnvironmentChoices{
-    EnvironmentChoice{.name = "Sunny", .file = "qwantani_noon_puresky_2k.hdr"},
-    EnvironmentChoice{.name = "Studio", .file = "studio_small_09_2k.hdr"},
-};
-
-// How bright an environment is made, as EnvironmentDesc takes it: the illuminance in lux it gives
-// a surface facing up, and the luminance ceiling its panorama's sun is clamped to.
-struct EnvironmentBrightness {
-    float illuminance = real::render::EnvironmentDesc{}.illuminance;
-    float luminanceCeiling = real::render::EnvironmentDesc{}.luminanceCeiling;
-
-    bool operator==(const EnvironmentBrightness&) const = default;
-};
-
-// An environment, the panorama it was made from and how bright it was made, so that it can be made
-// again at another brightness without reading the file again. A 2K panorama keeps 24 MiB of floats.
-struct LoadedEnvironment {
-    real::asset::HdrImage panorama;
-    real::render::Environment environment;
-    EnvironmentBrightness brightness;
-};
-
-// One environment per choice, made at start-up at the default brightness; empty where the panorama
-// could not be loaded or the environment made.
-using Environments = std::array<std::optional<LoadedEnvironment>, kEnvironmentChoices.size()>;
-
-// Makes an environment of the panorama as bright as asked, logging why it could not be made.
-std::optional<real::render::Environment> makeEnvironment(real::render::Renderer& renderer,
-                                                         const real::asset::HdrImage& panorama,
-                                                         EnvironmentBrightness brightness,
-                                                         std::string_view name) {
-    auto environment =
-        renderer.createEnvironment({.size = panorama.size,
-                                    .pixels = panorama.pixels,
-                                    .illuminance = brightness.illuminance,
-                                    .luminanceCeiling = brightness.luminanceCeiling});
-    if (!environment) {
-        REAL_LOG_ERROR(Application, "could not make an environment of '{}': {}", name,
-                       real::render::toString(environment.error()));
-        return std::nullopt;
-    }
-    return std::move(*environment);
-}
-
-// Makes the environments at the default brightness, logging why any could not be made. The
-// renderer must outlive them.
-Environments createEnvironments(real::render::Renderer& renderer) {
-    Environments environments;
-    const auto directory = real::platform::executableDirectory();
-    if (!directory) {
-        REAL_LOG_ERROR(Application, "could not find the panoramas: {}",
-                       real::platform::toString(directory.error()));
-        return environments;
-    }
-    for (auto&& [made, choice] : std::views::zip(environments, kEnvironmentChoices)) {
-        const std::filesystem::path path = *directory / "assets" / choice.file;
-        auto panorama = real::asset::loadHdrImage(path);
-        if (!panorama) {
-            REAL_LOG_ERROR(Application, "could not load the panorama '{}': {}", path.string(),
-                           real::asset::toString(panorama.error()));
-            continue;
-        }
-        const EnvironmentBrightness brightness;
-        auto environment = makeEnvironment(renderer, *panorama, brightness, path.string());
-        if (!environment) {
-            continue;
-        }
-        made.emplace(LoadedEnvironment{.panorama = std::move(*panorama),
-                                       .environment = std::move(*environment),
-                                       .brightness = brightness});
-    }
-    return environments;
-}
-
-// What the Lighting panel edits about the environment, as FrameDesc takes it.
-struct EnvironmentSettings {
-    // An index into kEnvironmentChoices; none shows no environment.
-    std::optional<std::size_t> choice;
-    // In radians; positive turns the environment counterclockwise seen from above.
-    float yaw = 0.0F;
-    bool shown = true;
-    // How bright the chosen environment is to be made.
-    EnvironmentBrightness brightness;
-    // What the brightness sliders show. It becomes the brightness once a slider is let go, rather
-    // than on every step of a drag, since making an environment takes a while.
-    EnvironmentBrightness editedBrightness;
-};
-
-// The first environment that could be made, shown as the background.
-EnvironmentSettings defaultEnvironmentSettings(const Environments& environments) {
-    const auto made = std::ranges::find_if(
-        environments, [](const auto& environment) { return environment.has_value(); });
-    EnvironmentSettings settings;
-    if (made != environments.end()) {
-        settings.choice = static_cast<std::size_t>(made - environments.begin());
-    }
-    return settings;
-}
-
-// The environment the settings pick, if it could be made.
-const real::render::Environment* chosenEnvironment(const Environments& environments,
-                                                   const EnvironmentSettings& settings) {
-    if (!settings.choice) {
-        return nullptr;
-    }
-    const std::optional<LoadedEnvironment>& loaded = environments.at(*settings.choice);
-    return loaded ? &loaded->environment : nullptr;
-}
-
-// Makes the chosen environment again if it was made at another brightness than the settings ask
-// for. The old one is destroyed right away; the renderer frees its GPU memory once no frame in
-// flight still uses it. If the new one cannot be made, the old one stays, and the settings go back
-// to its brightness.
-void matchBrightness(real::render::Renderer& renderer, Environments& environments,
-                     EnvironmentSettings& settings) {
-    if (!settings.choice) {
-        return;
-    }
-    std::optional<LoadedEnvironment>& chosen = environments.at(*settings.choice);
-    if (!chosen || chosen->brightness == settings.brightness) {
-        return;
-    }
-    LoadedEnvironment& loaded = *chosen;
-    const char* const name = kEnvironmentChoices.at(*settings.choice).name;
-    auto remade = makeEnvironment(renderer, loaded.panorama, settings.brightness, name);
-    if (!remade) {
-        settings.brightness = loaded.brightness;
-        settings.editedBrightness = loaded.brightness;
-        return;
-    }
-    loaded.environment = std::move(*remade);
-    loaded.brightness = settings.brightness;
-    REAL_LOG_INFO(Application, "environment {} made again at {:.0f} lux, clamped at {}", name,
-                  settings.brightness.illuminance, settings.brightness.luminanceCeiling);
-}
-
-// The Lighting panel's environment controls: which environment, if any, its yaw in degrees,
-// whether it is shown behind the scene, and how bright it is made. A choice whose environment
-// could not be made is greyed out.
-void showEnvironmentControls(EnvironmentSettings& settings, const Environments& environments) {
-    const char* const current =
-        settings.choice ? kEnvironmentChoices.at(*settings.choice).name : "None";
-    if (ImGui::BeginCombo("Environment", current)) {
-        if (ImGui::Selectable("None", !settings.choice) && settings.choice) {
-            settings.choice.reset();
-            REAL_LOG_INFO(Application, "no environment");
-        }
-        for (std::size_t index = 0; index < kEnvironmentChoices.size(); ++index) {
-            const bool selected = settings.choice == index;
-            ImGui::BeginDisabled(!environments.at(index).has_value());
-            if (ImGui::Selectable(kEnvironmentChoices.at(index).name, selected) && !selected) {
-                settings.choice = index;
-                REAL_LOG_INFO(Application, "environment {}", kEnvironmentChoices.at(index).name);
-            }
-            ImGui::EndDisabled();
-            if (selected) {
-                ImGui::SetItemDefaultFocus();
-            }
-        }
-        ImGui::EndCombo();
-    }
-    float yaw = settings.yaw;
-    if (ImGui::SliderAngle("Yaw", &yaw, -180.0F, 180.0F, "%.1f deg",
-                           ImGuiSliderFlags_AlwaysClamp) &&
-        std::isfinite(yaw)) {
-        settings.yaw = yaw;
-    }
-    if (ImGui::BeginItemTooltip()) {
-        ImGui::TextUnformatted("Turns the environment about +Y, counterclockwise seen from\n"
-                               "above: at 90 deg what was towards +X is towards -Z");
-        ImGui::EndTooltip();
-    }
-    ImGui::Checkbox("Show as background", &settings.shown);
-
-    // Logarithmic, as the panel's other light strengths are. Neither may reach 0.
-    constexpr ImGuiSliderFlags kLogarithmic =
-        ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp;
-    const auto applyWhenLetGo = [](float edited, float& applied) {
-        if (ImGui::IsItemDeactivatedAfterEdit() && std::isfinite(edited)) {
-            applied = edited;
-        }
-    };
-    ImGui::SliderFloat("Env. illuminance", &settings.editedBrightness.illuminance, 100.0F,
-                       150'000.0F, "%.0f lux", kLogarithmic);
-    applyWhenLetGo(settings.editedBrightness.illuminance, settings.brightness.illuminance);
-    if (ImGui::BeginItemTooltip()) {
-        ImGui::TextUnformatted("What the environment gives a surface facing up, once its sun is\n"
-                               "clamped away. A clear sky gives about 16 000 lux.");
-        ImGui::EndTooltip();
-    }
-    ImGui::SliderFloat("Clamp ceiling", &settings.editedBrightness.luminanceCeiling, 0.1F,
-                       1'000'000.0F, "%.2f", kLogarithmic);
-    applyWhenLetGo(settings.editedBrightness.luminanceCeiling,
-                   settings.brightness.luminanceCeiling);
-    if (ImGui::BeginItemTooltip()) {
-        ImGui::TextUnformatted(
-            "The luminance, in the panorama's own units, above which its pixels\n"
-            "are dimmed, to keep its sun from lighting the scene a second time");
-        ImGui::EndTooltip();
-    }
-}
-
-// The Lighting panel: the light's elevation and azimuth in degrees, its colour and illuminance in
-// lux, and the ambient light's sky and ground, each a colour and a luminance in nits, applied from
-// this frame on, so that normals and shadows can be checked by moving the light
-// (docs/adr/0026-physically-based-shading-in-physical-light-units.md,
-// docs/adr/0028-directional-light-shadows.md). Each preset button sets all of them and
-// editorCamera's exposure. Below them, the environment's controls
-// (docs/adr/0029-image-based-lighting-from-an-hdr-environment.md), which the presets leave alone.
-// While an environment is chosen it lights the scene instead of the ambient light, whose controls
-// are then greyed out. Call it between the tool UI's beginFrame() and endFrame().
-void showLightingPanel(Lighting& lighting, real::editor::EditorCamera& editorCamera,
-                       EnvironmentSettings& environment, const Environments& environments) {
-    const ImGuiViewport& viewport = *ImGui::GetMainViewport();
-    const float margin = ImGui::GetFontSize() / 2.0F;
-    // In the bottom-right corner, out of the way of the other panels and the stats overlay.
-    ImGui::SetNextWindowPos({viewport.WorkPos.x + viewport.WorkSize.x - margin,
-                             viewport.WorkPos.y + viewport.WorkSize.y - margin},
-                            ImGuiCond_Always, {1.0F, 1.0F});
-    if (!ImGui::Begin("Lighting", nullptr, kPinnedPanelFlags)) {
-        ImGui::End();
-        return;
-    }
-
-    // As in the camera panel, an edit typed as "inf" or "nan" is dropped.
-    const auto finite = [](auto... values) { return (std::isfinite(values) && ...); };
-    constexpr ImGuiSliderFlags kClamp = ImGuiSliderFlags_AlwaysClamp;
-    // The values are linear, so ImGui's colour swatches show them darker than they are drawn.
-    constexpr ImGuiColorEditFlags kLinear = ImGuiColorEditFlags_Float;
-    // Shown while the mouse rests on the control drawn last.
-    const auto explain = [](const char* text) {
-        if (ImGui::BeginItemTooltip()) {
-            ImGui::TextUnformatted(text);
-            ImGui::EndTooltip();
-        }
-    };
-
-    float elevation = lighting.elevation;
-    if (ImGui::SliderAngle("Elevation", &elevation, 0.0F, 90.0F, "%.1f deg", kClamp) &&
-        finite(elevation)) {
-        lighting.elevation = elevation;
-    }
-    explain("0 deg on the horizon, 90 deg straight overhead");
-    float azimuth = lighting.azimuth;
-    if (ImGui::SliderAngle("Azimuth", &azimuth, 0.0F, 360.0F, "%.1f deg", kClamp) &&
-        finite(azimuth)) {
-        lighting.azimuth = azimuth;
-    }
-    explain("0 deg towards -Z, where the camera looks with no yaw; turns clockwise\n"
-            "seen from above, so 90 deg is towards +X");
-    glm::vec3 color = lighting.color;
-    if (ImGui::ColorEdit3("Colour", &color.x, kLinear) && finite(color.x, color.y, color.z)) {
-        lighting.color = color;
-    }
-    // Logarithmic, since light in the real world spans many orders of magnitude: from a dim room
-    // to a clear sun, from a night sky to a bright day's.
-    constexpr ImGuiSliderFlags kLogarithmic = ImGuiSliderFlags_Logarithmic | kClamp;
-    constexpr float kMaxIlluminance = 150'000.0F; // lux, a little above the brightest sun
-    float illuminance = lighting.illuminance;
-    if (ImGui::SliderFloat("Illuminance", &illuminance, 0.0F, kMaxIlluminance, "%.0f lux",
-                           kLogarithmic) &&
-        finite(illuminance)) {
-        lighting.illuminance = illuminance;
-    }
-    constexpr float kMaxLuminance = 20'000.0F; // nits, a little above a bright sky
-    const auto editTintedStrength = [&](const char* colorLabel, const char* strengthLabel,
-                                        TintedStrength& light) {
-        glm::vec3 tint = light.tint;
-        if (ImGui::ColorEdit3(colorLabel, &tint.x, kLinear) && finite(tint.x, tint.y, tint.z)) {
-            light.tint = tint;
-        }
-        float strength = light.strength;
-        if (ImGui::SliderFloat(strengthLabel, &strength, 0.0F, kMaxLuminance, "%.0f nits",
-                               kLogarithmic) &&
-            finite(strength)) {
-            light.strength = strength;
-        }
-    };
-    const bool environmentLights = chosenEnvironment(environments, environment) != nullptr;
-    ImGui::BeginDisabled(environmentLights);
-    editTintedStrength("Sky colour", "Sky luminance", lighting.sky);
-    editTintedStrength("Ground colour", "Ground luminance", lighting.ground);
-    if (environmentLights) {
-        ImGui::TextUnformatted("The environment lights the scene instead");
-    }
-    ImGui::EndDisabled();
-
-    for (const LightingPreset& preset : kLightingPresets) {
-        if (&preset != kLightingPresets.data()) {
-            ImGui::SameLine();
-        }
-        if (ImGui::Button(preset.name)) {
-            lighting = lightingOf(preset);
-            editorCamera.setExposure(preset.ev100);
-        }
-    }
-    ImGui::SeparatorText("Environment");
-    showEnvironmentControls(environment, environments);
-    ImGui::End();
-}
-
 // The alpha modes the Material panel offers, in the order it lists them, with their names.
 struct AlphaModeChoice {
     real::render::AlphaMode alphaMode;
@@ -1144,7 +593,7 @@ void showMaterialPanel(CubeSurface& surface) {
     ImGui::SetNextWindowPos({viewport.WorkPos.x + viewport.WorkSize.x - margin,
                              viewport.WorkPos.y + (viewport.WorkSize.y / 2.0F)},
                             ImGuiCond_Always, {1.0F, 0.5F});
-    if (!ImGui::Begin("Cube material", nullptr, kPinnedPanelFlags)) {
+    if (!ImGui::Begin("Cube material", nullptr, real::editor::kPinnedPanelFlags)) {
         ImGui::End();
         return;
     }
@@ -1211,7 +660,7 @@ void showCameraPanel(real::editor::EditorCamera& editorCamera,
     const float margin = ImGui::GetFontSize() / 2.0F;
     ImGui::SetNextWindowPos({viewport.WorkPos.x + margin, viewport.WorkPos.y + margin},
                             ImGuiCond_Always);
-    if (!ImGui::Begin("Camera", nullptr, kPinnedPanelFlags)) {
+    if (!ImGui::Begin("Camera", nullptr, real::editor::kPinnedPanelFlags)) {
         ImGui::End();
         return;
     }
@@ -1471,14 +920,15 @@ bool run(const Options& options) {
 
     // Failing to make one leaves it out of the Lighting panel. Like the scene, created after the
     // renderer, so that they are destroyed before it.
-    Environments environments = createEnvironments(*renderer);
-    EnvironmentSettings environmentSettings = defaultEnvironmentSettings(environments);
+    real::editor::Environments environments = real::editor::createEnvironments(*renderer);
+    real::editor::EnvironmentSettings environmentSettings =
+        real::editor::defaultEnvironmentSettings(environments);
 
     const auto [startingView, startingPivotDistance] =
         startingCamera(model ? std::optional{model->bounds} : std::nullopt, window->pixelSize());
     real::editor::EditorCamera editorCamera{startingView, startingPivotDistance};
     real::editor::CameraDrag cameraDrag = real::editor::CameraDrag::None;
-    Lighting lighting = defaultLighting();
+    real::editor::Lighting lighting = real::editor::defaultLighting();
     CubeSurface cubeSurface;
     real::render::ToneMapper toneMapper = real::render::FrameDesc{}.toneMapper;
     bool normalMapping = true;
@@ -1509,7 +959,8 @@ bool run(const Options& options) {
         }
 
         ui->beginFrame();
-        const real::editor::InputOwnership ownership = arbitrateInput(*platform, cameraDrag);
+        const real::editor::InputOwnership ownership =
+            real::editor::arbitrateInput(*platform, cameraDrag);
 
         if (ownership.shortcuts && platform->input().wasPressed(real::platform::Key::Escape)) {
             REAL_LOG_INFO(Application, "Escape pressed");
@@ -1518,17 +969,17 @@ bool run(const Options& options) {
 
         // Steering first, so the camera panel shows where the camera was steered this frame and
         // an edit in it is what gets rendered.
-        steerCamera(editorCamera, platform->input(), cameraDrag, ownership.wheelDollies,
-                    window->windowSize().y, frameTime);
+        real::editor::steerCamera(editorCamera, platform->input(), cameraDrag,
+                                  ownership.wheelDollies, window->windowSize().y, frameTime);
 
         // Panels dock to the window's edges; the scene stays visible in the middle.
         ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
         showCameraPanel(editorCamera, startingView, startingPivotDistance);
         showRenderingPanel(vsync, toneMapper, normalMapping, shadows);
-        showLightingPanel(lighting, editorCamera, environmentSettings, environments);
-        matchBrightness(*renderer, environments, environmentSettings);
+        real::editor::showLightingPanel(lighting, editorCamera, environmentSettings, environments);
+        real::editor::matchBrightness(*renderer, environments, environmentSettings);
         showMaterialPanel(cubeSurface);
-        showStatsOverlay(stats.latest(), vsync);
+        real::editor::showStatsOverlay(stats.latest(), vsync);
 
         const float seconds = std::chrono::duration<float>(runTime).count();
         placeCubes(*scene, seconds);
@@ -1542,9 +993,9 @@ bool run(const Options& options) {
             .clearColor = {0.01F, 0.02F, 0.08F, 1.0F},
             .camera = editorCamera.camera(),
             .drawables = scene->drawables,
-            .light = directionalLight(lighting),
-            .ambient = ambientLight(lighting),
-            .environment = chosenEnvironment(environments, environmentSettings),
+            .light = real::editor::directionalLight(lighting),
+            .ambient = real::editor::ambientLight(lighting),
+            .environment = real::editor::chosenEnvironment(environments, environmentSettings),
             .environmentYaw = environmentSettings.yaw,
             .showEnvironment = environmentSettings.shown,
             .shadows = shadows,

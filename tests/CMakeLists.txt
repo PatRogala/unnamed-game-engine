@@ -7,10 +7,14 @@ add_executable(real_engine_tests
     assert_tests.cpp
     asset_image_tests.cpp
     asset_model_tests.cpp
+    editor_camera_steering_tests.cpp
     editor_camera_tests.cpp
+    editor_environments_tests.cpp
     editor_framing_tests.cpp
     editor_input_ownership_tests.cpp
     editor_light_direction_tests.cpp
+    editor_lighting_tests.cpp
+    editor_stats_overlay_tests.cpp
     frame_clock_tests.cpp
     frame_stats_tests.cpp
     io_file_tests.cpp
