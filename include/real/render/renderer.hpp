@@ -250,7 +250,10 @@ enum class AlphaMode : std::uint8_t {
     // shadow map, so that it casts a shadow in its cut shape. Drawn with the opaque surfaces,
     // writing depth; what is left out shows whatever lies behind it.
     Cutout,
-    // Blended over what is behind it by coverage. For now it is still drawn opaque.
+    // Blended over what is behind it by coverage: lit × coverage + behind × (1 − coverage), with
+    // all of its light, highlights and emission too, multiplied by coverage. Drawn after the opaque
+    // and cut-out surfaces and the environment, testing depth without writing it, farthest first
+    // as FrameDesc::drawables says. It casts no shadow, but is shadowed.
     Transparent,
 };
 
@@ -407,18 +410,34 @@ enum class ToneMapper : std::uint8_t {
 // What the application wants in one frame.
 struct FrameDesc {
     // Linear, not sRGB-encoded: what the back buffer shows where no drawable covers it and no
-    // environment is shown. It is a colour for the display, not light in the scene, so it is
+    // environment is shown, and behind transparent drawables where only they cover it, blended with
+    // their tone mapped colour by their coverage. It is a colour for the display, not light in the
+    // scene, so it is
     // neither exposed nor tone mapped; the back buffer's view encodes it
     // (docs/adr/0011-presenting-to-the-window.md).
     glm::vec4 clearColor{0.0F, 0.0F, 0.0F, 1.0F};
     // Where the drawables are seen from. The renderer fits its view to the window's shape.
     Camera camera{};
-    // Drawn over the clear colour with a depth test: where triangles overlap, the nearer one
-    // covers the others whatever their order, and of two at the same depth the one drawn first
-    // stays (docs/adr/0017-depth-buffer-with-reversed-z.md). Only front faces are drawn, and back
-    // faces too where the material is double-sided; a cut-out material's pixels only where its
-    // coverage reaches its alpha cutoff. Borrowed only until renderFrame() or captureFrame()
-    // returns.
+    // Drawn over the clear colour with a depth test, in this order
+    // (docs/adr/0030-cut-out-and-transparent-materials.md):
+    //   1. the shadow pass: every drawable but the transparent ones, which cast no shadows, into
+    //      the shadow maps;
+    //   2. the opaque and cut-out drawables, in any order: where triangles overlap, the nearer one
+    //      covers the others, and of two at the same depth the one drawn first stays
+    //      (docs/adr/0017-depth-buffer-with-reversed-z.md);
+    //   3. the environment, where nothing yet covers a pixel;
+    //   4. the transparent drawables, each blended over what is drawn before it, farthest first
+    //      by how far the centre of its mesh's bounds, moved by its transform, lies in front of the
+    //      camera along its line of sight, and in the order given here where that is equal. They
+    //      are hidden by nearer opaque surfaces but hide nothing; triangles within one mesh are not
+    //      sorted, so drawables that cross one another, or a concave mesh, may blend in the wrong
+    //      order;
+    //   5. tone mapping, over the clear colour where the scene leaves a pixel partly or wholly
+    //      uncovered.
+    // Only front faces are drawn, and back faces too where the material is double-sided: a
+    // transparent one's back faces first, then its front faces. A cut-out material's pixels are
+    // drawn only where its coverage reaches its alpha cutoff. Borrowed only until renderFrame() or
+    // captureFrame() returns.
     // The initializer lets a frame be described as {.clearColor = ...} without clang warning that
     // drawables is missing; clang-tidy calls it redundant.
     std::span<const Drawable> drawables{}; // NOLINT(readability-redundant-member-init)
@@ -463,7 +482,8 @@ struct FrameDesc {
     // first. With shadows off, beyond the shadow distance and outside the shadow map it is 1.
     // Ambient and emitted light are never shadowed. The sum
     // direct + ambient + emitted is multiplied by the cascade's tint if Shadows::tintCascades is
-    // set, then by the camera's exposureMultiplier(), and then tone mapped.
+    // set, then by the camera's exposureMultiplier(); a transparent material's is then blended by
+    // its coverage, baseColor.a × the base colour texture's alpha, and the result tone mapped.
     DirectionalLight light{};
     AmbientLight ambient{};
     // What is seen around the scene

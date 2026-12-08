@@ -8,15 +8,17 @@
 // way the material's normal texture says (docs/adr/0027-mikktspace-for-tangents.md), in the
 // directional light's shadow (docs/adr/0028-directional-light-shadows.md), a back face of a
 // double-sided material lit as if it faced the other way, and a cut-out material left out where its
-// coverage is below its cutoff (docs/adr/0030-cut-out-and-transparent-materials.md); and the same
-// meshes into each cascade's shadow map, cut-outs in their cut shape. There is no input layout: the
+// coverage is below its cutoff and a transparent one blended by its coverage
+// (docs/adr/0030-cut-out-and-transparent-materials.md); and the same meshes, other than transparent
+// ones, into each cascade's shadow map, cut-outs in their cut shape. There is no input layout: the
 // vertex shader reads its vertex from the mesh's structured buffer, which it finds in the
 // descriptor heap at the index the renderer passes as a root constant, and the pixel shader finds
 // its textures the same way.
 //
-// The scene's pixel shader is compiled twice: as it is for opaque materials, and with CUTOUT
-// defined for cut-out ones. Only the second discards pixels, since a pixel shader that may discard
-// stops the GPU testing depth before it runs.
+// The scene's pixel shader is compiled three times: as it is for opaque materials, with CUTOUT
+// defined for cut-out ones, and with TRANSPARENT defined for transparent ones. Only the second
+// discards pixels, since a pixel shader that may discard stops the GPU testing depth before it
+// runs; only the third writes the coverage as alpha.
 
 #include "brdf.hlsl"
 
@@ -392,10 +394,12 @@ static const float3 kCascadeTints[kCascadeCount] = {
 //
 // The result is exposed before it is written (pre-exposure), so the high dynamic range target
 // holds small values that fit its 16-bit floats; the tone map pass then turns them into the back
-// buffer's colours. Every pixel drawn is opaque, so alpha is written as 1: the target is cleared to
-// an alpha of 0, and the tone map pass shows the clear colour where nothing was drawn. Compiled with
-// CUTOUT, it first discards the pixel if the coverage is below the material's cutoff; without it,
-// coverage is ignored.
+// buffer's colours. An opaque or cut-out pixel writes an alpha of 1: the target is cleared to an
+// alpha of 0, and the tone map pass shows the clear colour where nothing was drawn. Compiled with
+// CUTOUT, it first discards the pixel if the coverage is below the material's cutoff. Compiled with
+// TRANSPARENT, it writes the coverage as alpha instead, and the pipeline's blend multiplies the
+// whole colour by it and adds what is behind times 1 − coverage; the target's alpha gathers how
+// much of the pixel is covered the same way. Otherwise coverage is ignored.
 // Only a double-sided material's pipeline draws back faces; each is shaded with its mesh's normal
 // flipped, and everything worked out from it with it: the normal texture's direction, the shadow's
 // normal offset, and the lighting.
@@ -462,5 +466,9 @@ float4 pixelMain(Interpolated input, bool isFrontFace : SV_IsFrontFace) : SV_Tar
     if (frame.tintCascades != 0 && cascade != kNoCascade) {
         color *= kCascadeTints[cascade];
     }
+#ifdef TRANSPARENT
+    return float4(color * frame.exposure, baseColor.a);
+#else
     return float4(color * frame.exposure, 1.0);
+#endif
 }

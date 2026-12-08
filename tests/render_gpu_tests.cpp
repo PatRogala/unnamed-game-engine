@@ -3131,3 +3131,242 @@ TEST_CASE("An opaque square is drawn whole, however low its coverage is below it
                       expectedBytes(unlit(kCutOutBaseColor, point))));
     }
 }
+
+namespace {
+
+// The transparent tests (docs/adr/0030-cut-out-and-transparent-materials.md) draw surfaces that
+// only give off light, with every light off and nothing tone mapped, so that each shows exactly its
+// emissive luminance and blending can be checked against the formula.
+
+// A material whose surface is black but gives off the given luminance, blended by the given
+// coverage.
+real::render::Material glowing(glm::vec3 emissive, float coverage) {
+    real::render::Material material = matte({0.0F, 0.0F, 0.0F, coverage});
+    material.emissive = emissive;
+    material.alphaMode = real::render::AlphaMode::Transparent;
+    return material;
+}
+
+// The same, drawn whole.
+real::render::Material opaqueGlowing(glm::vec3 emissive) {
+    real::render::Material material = glowing(emissive, 1.0F);
+    material.alphaMode = real::render::AlphaMode::Opaque;
+    return material;
+}
+
+// A frame seen by rightAngleCamera() with no directional or ambient light and nothing tone mapped,
+// so that each surface shows its emissive luminance alone.
+real::render::FrameDesc darkFrame(std::span<const real::render::Drawable> drawables,
+                                  glm::vec4 clearColor) {
+    return {.clearColor = clearColor,
+            .camera = rightAngleCamera(),
+            .drawables = drawables,
+            .light = {.direction = {0.0F, -1.0F, 0.0F}, .illuminance = 0.0F},
+            .ambient = {.sky = {0.0F, 0.0F, 0.0F}, .ground = {0.0F, 0.0F, 0.0F}},
+            .toneMapper = real::render::ToneMapper::None};
+}
+
+// a × coverage + b × (1 − coverage), as an opaque colour.
+glm::vec4 blended(glm::vec3 a, glm::vec3 b, float coverage) {
+    return {(a * coverage) + (b * (1.0F - coverage)), 1.0F};
+}
+
+// Whether every pixel of two captures of the same size is within one step of the other's.
+bool samePixels(const real::render::FrameCapture& a, const real::render::FrameCapture& b) {
+    if (a.pixelSize != b.pixelSize || a.pixels.size() != b.pixels.size()) {
+        return false;
+    }
+    for (std::size_t index = 0; index < a.pixels.size(); ++index) {
+        if (std::abs(static_cast<int>(a.pixels.at(index)) - static_cast<int>(b.pixels.at(index))) >
+            1) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// A cube reaching halfSize metres from its local origin along each axis, each face's corners
+// counterclockwise seen from outside, its normals facing out.
+real::render::Mesh cube(real::render::Renderer& renderer, float halfSize) {
+    // Each face's normal, and two axes along it whose cross product is the normal, so that going
+    // round (−u −v), (+u −v), (+u +v), (−u +v) is counterclockwise seen from outside.
+    struct Face {
+        glm::vec3 normal;
+        glm::vec3 u;
+        glm::vec3 v;
+    };
+    constexpr glm::vec3 kX{1.0F, 0.0F, 0.0F};
+    constexpr glm::vec3 kY{0.0F, 1.0F, 0.0F};
+    constexpr glm::vec3 kZ{0.0F, 0.0F, 1.0F};
+    constexpr std::array kFaces{Face{kX, kY, kZ},  Face{-kX, kZ, kY}, Face{kY, kZ, kX},
+                                Face{-kY, kX, kZ}, Face{kZ, kX, kY},  Face{-kZ, kY, kX}};
+    std::vector<real::render::Vertex> vertices;
+    std::vector<std::uint32_t> indices;
+    for (const Face& face : kFaces) {
+        const auto first = static_cast<std::uint32_t>(vertices.size());
+        for (const glm::vec2 corner : {glm::vec2{-1.0F, -1.0F}, glm::vec2{1.0F, -1.0F},
+                                       glm::vec2{1.0F, 1.0F}, glm::vec2{-1.0F, 1.0F}}) {
+            const glm::vec3 position =
+                (face.normal + (face.u * corner.x) + (face.v * corner.y)) * halfSize;
+            vertices.push_back({.position = position, .normal = face.normal, .uv = {0.0F, 0.0F}});
+        }
+        for (const std::uint32_t index : {0U, 1U, 2U, 0U, 2U, 3U}) {
+            indices.push_back(first + index);
+        }
+    }
+    return makeMesh(renderer, vertices, indices);
+}
+
+const glm::vec3 kGlowA{0.8F, 0.2F, 0.1F};
+const glm::vec3 kGlowB{0.1F, 0.7F, 0.2F};
+const glm::vec4 kClearB{0.0F, 0.2F, 0.6F, 1.0F};
+
+} // namespace
+
+TEST_CASE("A transparent square of coverage 0.5 shows the average of its colour and the clear "
+          "colour",
+          "[render][gpu][transparent]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "transparent test", .hidden = true});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const real::render::Mesh square = texturedSquare(*renderer);
+    const std::array drawables{real::render::Drawable{.mesh = &square,
+                                                      .material = glowing(kGlowA, 0.5F),
+                                                      .transform = translation(kTriangleOffset)}};
+    const auto capture = renderer->captureFrame(darkFrame(drawables, kClearB));
+    REQUIRE(capture.has_value());
+
+    CHECK(closeTo(pixelAt(*capture, ndcOf(kTriangleOffset, *capture)),
+                  expectedBytes(blended(kGlowA, glm::vec3{kClearB}, 0.5F))));
+    // Where it does not reach, the clear colour shows as it is.
+    CHECK(closeTo(pixelAt(*capture, {0.0F, 0.9F}), expectedBytes(kClearB)));
+}
+
+TEST_CASE("Two overlapping transparent squares look the same whichever is given first",
+          "[render][gpu][transparent]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "transparent test", .hidden = true});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const real::render::Mesh square = texturedSquare(*renderer);
+    const real::render::Drawable nearer{.mesh = &square,
+                                        .material = glowing(kGlowA, 0.5F),
+                                        .transform = translation({0.0F, 0.0F, -1.0F})};
+    const real::render::Drawable farther{.mesh = &square,
+                                         .material = glowing(kGlowB, 0.5F),
+                                         .transform = translation({0.0F, 0.0F, -2.0F})};
+
+    const std::array nearFirst{nearer, farther};
+    const auto nearFirstCapture = renderer->captureFrame(darkFrame(nearFirst, kClearB));
+    REQUIRE(nearFirstCapture.has_value());
+    const std::array farFirst{farther, nearer};
+    const auto farFirstCapture = renderer->captureFrame(darkFrame(farFirst, kClearB));
+    REQUIRE(farFirstCapture.has_value());
+
+    CHECK(samePixels(*nearFirstCapture, *farFirstCapture));
+    // The farther over the clear colour, then the nearer over both.
+    const glm::vec4 behind = blended(kGlowB, glm::vec3{kClearB}, 0.5F);
+    CHECK(closeTo(pixelAt(*nearFirstCapture, {0.0F, 0.0F}),
+                  expectedBytes(blended(kGlowA, glm::vec3{behind}, 0.5F))));
+}
+
+TEST_CASE("A transparent square behind an opaque one is hidden by it, and in front blends over it",
+          "[render][gpu][transparent]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "transparent test", .hidden = true});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const real::render::Mesh square = texturedSquare(*renderer);
+    const real::render::Drawable opaque{.mesh = &square,
+                                        .material = opaqueGlowing(kGlowB),
+                                        .transform = translation({0.0F, 0.0F, -1.0F})};
+
+    SECTION("behind") {
+        const std::array drawables{
+            real::render::Drawable{.mesh = &square,
+                                   .material = glowing(kGlowA, 0.5F),
+                                   .transform = translation({0.0F, 0.0F, -2.0F})},
+            opaque};
+        const auto capture = renderer->captureFrame(darkFrame(drawables, kClearB));
+        REQUIRE(capture.has_value());
+        CHECK(closeTo(pixelAt(*capture, {0.0F, 0.0F}), expectedBytes({kGlowB, 1.0F})));
+    }
+    SECTION("in front") {
+        const std::array drawables{
+            real::render::Drawable{.mesh = &square,
+                                   .material = glowing(kGlowA, 0.5F),
+                                   .transform = translation({0.0F, 0.0F, -0.75F})},
+            opaque};
+        const auto capture = renderer->captureFrame(darkFrame(drawables, kClearB));
+        REQUIRE(capture.has_value());
+        CHECK(
+            closeTo(pixelAt(*capture, {0.0F, 0.0F}), expectedBytes(blended(kGlowA, kGlowB, 0.5F))));
+    }
+}
+
+TEST_CASE("A transparent square between the light and the floor casts no shadow",
+          "[render][gpu][transparent][shadows]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "transparent test", .hidden = true});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const real::render::Mesh floor = floorUnderTheCamera(*renderer);
+    const real::render::Mesh caster =
+        levelSquare(*renderer, kUnderTheCaster + glm::vec3{0.0F, 0.5F, 0.0F}, 0.3F);
+    real::render::Material transparent = matte({glm::vec3{kLitBaseColor}, 0.5F});
+    transparent.alphaMode = real::render::AlphaMode::Transparent;
+    const real::render::FrameCapture capture =
+        captureShadowScene(*renderer, floor, caster, real::render::Shadows{}, transparent);
+
+    REQUIRE(shadowedFloorAt(kUnderTheCaster) != litFloorAt(kUnderTheCaster));
+    CHECK(closeTo(pixelAt(capture, ndcOf(kUnderTheCaster, capture)), litFloorAt(kUnderTheCaster)));
+}
+
+TEST_CASE("A double-sided transparent cube shows its back faces through its front faces, each "
+          "blended once",
+          "[render][gpu][transparent][double_sided]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "transparent test", .hidden = true});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const real::render::Mesh box = cube(*renderer, 0.5F);
+    const glm::mat4 ahead = translation({0.0F, 0.0F, -3.0F});
+    const glm::vec3 behindIt{kClearB};
+
+    SECTION("double-sided") {
+        real::render::Material material = glowing(kGlowA, 0.5F);
+        material.doubleSided = true;
+        const std::array drawables{
+            real::render::Drawable{.mesh = &box, .material = material, .transform = ahead}};
+        const auto capture = renderer->captureFrame(darkFrame(drawables, kClearB));
+        REQUIRE(capture.has_value());
+        // The back face over the clear colour, then the front face over both.
+        const glm::vec4 backFace = blended(kGlowA, behindIt, 0.5F);
+        CHECK(closeTo(pixelAt(*capture, {0.0F, 0.0F}),
+                      expectedBytes(blended(kGlowA, glm::vec3{backFace}, 0.5F))));
+    }
+    SECTION("single-sided") {
+        const std::array drawables{real::render::Drawable{
+            .mesh = &box, .material = glowing(kGlowA, 0.5F), .transform = ahead}};
+        const auto capture = renderer->captureFrame(darkFrame(drawables, kClearB));
+        REQUIRE(capture.has_value());
+        CHECK(closeTo(pixelAt(*capture, {0.0F, 0.0F}),
+                      expectedBytes(blended(kGlowA, behindIt, 0.5F))));
+    }
+}

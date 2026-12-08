@@ -1126,13 +1126,15 @@ struct AlphaModeChoice {
 constexpr std::array kAlphaModeChoices{
     AlphaModeChoice{.alphaMode = real::render::AlphaMode::Opaque, .name = "Opaque"},
     AlphaModeChoice{.alphaMode = real::render::AlphaMode::Cutout, .name = "Cut-out"},
+    AlphaModeChoice{.alphaMode = real::render::AlphaMode::Transparent, .name = "Transparent"},
 };
 
 // The Material panel: the cubes' metallic and roughness, from 0 to 1, applied from this frame on,
 // to see how the BRDF looks across its range
 // (docs/adr/0026-physically-based-shading-in-physical-light-units.md); whether they are
 // double-sided, seen from inside a cube once the camera moves into it; and their alpha mode, alpha
-// cutoff and base colour alpha, which cut whole cubes out once the alpha falls below the cutoff
+// cutoff and base colour alpha, which cut whole cubes out once the alpha falls below the cutoff, or
+// let what is behind transparent cubes show through them
 // (docs/adr/0030-cut-out-and-transparent-materials.md). Call it between the tool UI's beginFrame()
 // and endFrame().
 void showMaterialPanel(CubeSurface& surface) {

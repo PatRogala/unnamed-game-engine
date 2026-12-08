@@ -110,6 +110,28 @@ createMeshPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
                    DXGI_FORMAT renderTargetFormat, DXGI_FORMAT depthFormat, Coverage coverage,
                    Culling culling);
 
+// Which faces a transparent drawable's pipeline draws, culling the others. A single-sided
+// transparent drawable is drawn once, front faces only; a double-sided one twice, back faces first,
+// so that a convex mesh's far side never covers its near side
+// (docs/adr/0030-cut-out-and-transparent-materials.md).
+enum class Face : std::uint8_t {
+    Front,
+    Back,
+};
+
+// How many values Face has, for tables of pipelines indexed by it.
+inline constexpr std::size_t kFaceCount = 2;
+
+// The pipeline that blends transparent drawables over what the target already holds, by their
+// coverage: the colour as lit × α + target × (1 − α), and alpha, how much of the pixel is covered,
+// as α + target × (1 − α). Like the mesh pipeline, but drawing only the given faces, with the
+// transparent pixel shader, and testing depth without writing it, so that a transparent surface
+// hides neither what lies behind it nor another transparent surface drawn later. Fails with
+// PipelineCreationFailed.
+[[nodiscard]] std::expected<ComPtr<ID3D12PipelineState>, Error>
+createTransparentPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
+                          DXGI_FORMAT renderTargetFormat, DXGI_FORMAT depthFormat, Face drawn);
+
 // The pipeline that draws FrameDesc's drawables into the shadow map, a depth buffer of the given
 // format, from the light: no render target, the given culling, and otherwise the mesh pipeline's
 // reversed-Z depth test. Ignoring coverage, it is depth only, with no pixel shader; cutting out,

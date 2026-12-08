@@ -19,6 +19,7 @@
 #include "shaders/kDownsampleCubeShader.h"
 #include "shaders/kMeshCutoutPixelShader.h"
 #include "shaders/kMeshPixelShader.h"
+#include "shaders/kMeshTransparentPixelShader.h"
 #include "shaders/kMeshVertexShader.h"
 #include "shaders/kPanoramaToCubeShader.h"
 #include "shaders/kPrefilterSpecularShader.h"
@@ -303,6 +304,31 @@ createMeshPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
     desc.RasterizerState.CullMode = cullMode(culling);
     return createPipeline(device, desc,
                           drawablePipelineName(coverage, culling, L"mesh pipeline").c_str());
+}
+
+std::expected<ComPtr<ID3D12PipelineState>, Error>
+createTransparentPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
+                          DXGI_FORMAT renderTargetFormat, DXGI_FORMAT depthFormat, Face drawn) {
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = meshPipelineDesc(rootSignature, depthFormat);
+    desc.VS = bytecode(kMeshVertexShader);
+    desc.PS = bytecode(kMeshTransparentPixelShader);
+    desc.NumRenderTargets = 1;
+    desc.RTVFormats[0] = renderTargetFormat;
+    desc.RasterizerState.CullMode =
+        drawn == Face::Front ? D3D12_CULL_MODE_BACK : D3D12_CULL_MODE_FRONT;
+    desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    // The pixel shader writes the lit colour and the coverage as alpha, not multiplied by it.
+    D3D12_RENDER_TARGET_BLEND_DESC& blend = desc.BlendState.RenderTarget[0];
+    blend.BlendEnable = TRUE;
+    blend.SrcBlend = D3D12_BLEND_SRC_ALPHA;
+    blend.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+    blend.BlendOp = D3D12_BLEND_OP_ADD;
+    blend.SrcBlendAlpha = D3D12_BLEND_ONE;
+    blend.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+    blend.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+    return createPipeline(device, desc,
+                          drawn == Face::Front ? L"transparent mesh pipeline"
+                                               : L"transparent back-face mesh pipeline");
 }
 
 std::expected<ComPtr<ID3D12PipelineState>, Error>

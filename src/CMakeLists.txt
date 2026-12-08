@@ -169,6 +169,15 @@ real_compile_shader(real_engine
     DEFINES CUTOUT=1
     DEPENDS render/shaders/brdf.hlsl)
 
+# And for transparent materials, which writes the coverage as alpha for the blend to use.
+real_compile_shader(real_engine
+    SOURCE render/shaders/mesh.hlsl
+    ENTRY pixelMain
+    PROFILE ps_6_6
+    NAME kMeshTransparentPixelShader
+    DEFINES TRANSPARENT=1
+    DEPENDS render/shaders/brdf.hlsl)
+
 real_compile_shader(real_engine
     SOURCE render/shaders/mesh.hlsl
     ENTRY shadowVertexMain

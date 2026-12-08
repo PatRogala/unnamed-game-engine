@@ -258,7 +258,11 @@ less of its sun clamped away. While an environment is picked, it lights the scen
 ambient light, whose controls are greyed out: metals reflect it, sharply when smooth and blurred
 when rough ([ADR-0029](docs/adr/0029-image-based-lighting-from-an-hdr-environment.md)). Halfway down
 the right edge, the Cube material panel sets every cube's metallic and roughness, from 0 to 1, to
-see the whole range of the shading on one scene. The
+see the whole range of the shading on one scene, whether they are double-sided, and their alpha
+mode: *Opaque*, *Cut-out*, which leaves a cube out where its base colour alpha falls below the
+alpha cutoff, or *Transparent*, which blends it over what lies behind it by that alpha. The
+renderer draws transparent surfaces after everything opaque and the environment, farthest first,
+and they cast no shadows ([ADR-0030](docs/adr/0030-cut-out-and-transparent-materials.md)). The
 renderer logs the adapter it chose, the swap chain, the Direct3D 12 runtime it loaded, and which
 validation is on under the `render` category. The last line before shutdown gives the number of frames, the run time, and the average
 frame time:
@@ -271,7 +275,8 @@ A path given on the command line, absolute or relative to the working directory,
 model instead, such as `real_sandbox.exe assets\BoxTextured.glb` from the repository's root, or
 `assets\MetalRoughSpheres.glb`, whose spheres run from dielectric to metal one way and from
 smooth to rough the other, or `assets\BoomBox.glb`, whose dials glow with emission and whose
-crevices are darkened by occlusion. Emission is in nits, so against *Noon*'s exposure it is as
+crevices are darkened by occlusion, or `assets\AlphaBlendModeTest.glb` and
+`assets\CompareAlphaCoverage.glb`, which compare opaque, cut-out and transparent materials. Emission is in nits, so against *Noon*'s exposure it is as
 faint as a screen in the sun; *Sunset*, or a lower exposure, shows it. The
 build copies `assets/` next to the executable and the default model is found there, wherever the
 sandbox is started from. A model that cannot be loaded is logged as an error, and the sandbox runs
