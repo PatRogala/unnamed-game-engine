@@ -61,6 +61,11 @@ using Environments = std::array<std::optional<LoadedEnvironment>, kEnvironmentCh
 // none if none could.
 [[nodiscard]] scene::Environment defaultEnvironment(const Environments& environments);
 
+// If environment names a panorama the editor does not offer, as a hand-edited scene file may, makes
+// it name none, keeping its yaw and brightness, and returns a message for the user saying so.
+// Otherwise changes nothing and returns nothing.
+[[nodiscard]] std::optional<std::string> dropUnofferedPanorama(scene::Environment& environment);
+
 // The environment made from the scene's panorama, if the editor offers it and it could be made;
 // otherwise null. Borrowed from environments.
 [[nodiscard]] const render::Environment* chosenEnvironment(const Environments& environments,

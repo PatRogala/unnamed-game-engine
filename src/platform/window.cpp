@@ -4,6 +4,8 @@
 
 #include <SDL3/SDL.h>
 
+#include <string>
+
 namespace real::platform {
 
 void Window::Deleter::operator()(SDL_Window* window) const noexcept {
@@ -27,6 +29,17 @@ glm::ivec2 Window::pixelSize() const {
         SDL_GetWindowSizeInPixels(m_window.get(), &size.x, &size.y);
     REAL_ASSERT(succeeded, "SDL_GetWindowSizeInPixels only fails for an invalid window");
     return size;
+}
+
+std::string Window::title() const {
+    REAL_ASSERT(m_window != nullptr, "title on a moved-from window");
+    return SDL_GetWindowTitle(m_window.get());
+}
+
+void Window::setTitle(const std::string& title) {
+    REAL_ASSERT(m_window != nullptr, "setTitle on a moved-from window");
+    [[maybe_unused]] const bool succeeded = SDL_SetWindowTitle(m_window.get(), title.c_str());
+    REAL_ASSERT(succeeded, "SDL_SetWindowTitle only fails for an invalid window");
 }
 
 void* Window::nativeHandle() const {

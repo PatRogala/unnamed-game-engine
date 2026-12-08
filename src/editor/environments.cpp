@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <format>
 #include <ranges>
 #include <utility>
 
@@ -47,6 +48,17 @@ std::optional<std::size_t> environmentChoice(std::string_view panorama) {
         return std::nullopt;
     }
     return static_cast<std::size_t>(found - kEnvironmentChoices.begin());
+}
+
+std::optional<std::string> dropUnofferedPanorama(scene::Environment& environment) {
+    if (!environment.panorama || environmentChoice(*environment.panorama)) {
+        return std::nullopt;
+    }
+    std::string message =
+        std::format("The environment '{}' is not one the editor offers, so the scene has none.",
+                    *environment.panorama);
+    environment.panorama.reset();
+    return message;
 }
 
 EnvironmentBrightness brightnessOf(const scene::Environment& environment) {
