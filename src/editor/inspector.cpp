@@ -3,6 +3,7 @@
 #include "real/editor/outliner.hpp"
 #include "real/editor/pinned_panel.hpp"
 #include "real/editor/transform_components.hpp"
+#include "real/io/utf8_path.hpp"
 #include "real/scene/scene.hpp"
 
 #include <glm/mat4x4.hpp>
@@ -96,7 +97,7 @@ void showInspector(scene::Scene& scene, scene::ObjectId selection, InspectedTran
         isFinite(components.scale)) {
         scene.setTransform(selection, inspected.edit(selection, components));
     }
-    textDimmed(model.string());
+    textDimmed(io::toUtf8(model));
     ImGui::PopID();
     ImGui::End();
 }

@@ -4,7 +4,7 @@
 // Logging for engine code. Every message has a log category (the subsystem it comes from)
 // and a log level (how severe it is):
 //
-//   REAL_LOG_INFO(Core, "loaded {} meshes from {}", count, path.string());
+//   REAL_LOG_INFO(Core, "loaded {} meshes from {}", count, io::toUtf8(path));
 //
 // The category is a name from real::log::Category without its prefix. The format string
 // uses std::format syntax and is checked at compile time. Each category drops messages below

@@ -940,3 +940,60 @@ TEST_CASE("loadModel generates NormalTangentTest.glb's tangents with MikkTSpace"
         CHECK(std::abs(vertex.tangent.w) == 1.0F);
     }
 }
+
+namespace {
+
+// "ŁЖ日": Polish, Cyrillic and Japanese letters, which no one Windows code page holds together, so
+// converting it to the system's code page fails whatever the system's language.
+const std::filesystem::path kNonAsciiStem{u8"ŁЖ日"};
+constexpr std::string_view kNonAsciiStemUtf8{"\xC5\x81\xD0\x96\xE6\x97\xA5"};
+
+// The file name kNonAsciiStem with extension, such as ".png".
+std::filesystem::path nonAsciiFile(std::string_view extension) {
+    std::filesystem::path name = kNonAsciiStem;
+    name += extension;
+    return name;
+}
+
+} // namespace
+
+TEST_CASE("loadModel reads a model and an image named in letters outside ASCII", "[asset][model]") {
+    const TemporaryDirectory directory;
+    constexpr std::array<std::uint8_t, 4> kTexel{200, 100, 50, 255};
+    std::string png;
+    REQUIRE(stbi_write_png_to_func(appendTo, &png, 1, 1, 4, kTexel.data(), 4) != 0);
+    writeFile(directory.path() / nonAsciiFile(".png"), png);
+    writeFile(directory.path() / "model.bin",
+              {triangle().bytes().data(), triangle().bytes().size()});
+    const std::filesystem::path path = directory.path() / nonAsciiFile(".gltf");
+    // A URI writes the image's UTF-8 name with percent escapes.
+    writeFile(path, R"({
+        "asset": {"version": "2.0"},
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 0}]}],
+        "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
+        "textures": [{"source": 0}],
+        "images": [{"uri": "%C5%81%D0%96%E6%97%A5.png"}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                       "min": [0, 0, 0], "max": [1, 1, 0]}],
+        "bufferViews": [{"buffer": 0, "byteLength": 36}],
+        "buffers": [{"uri": "model.bin", "byteLength": 36}]
+    })");
+
+    const auto model = real::asset::loadModel(path);
+
+    REQUIRE(model.has_value());
+    REQUIRE(model->images.size() == 1);
+    CHECK(model->images.front().size == glm::ivec2{1, 1});
+}
+
+TEST_CASE("loadModel logs a model's name outside ASCII as UTF-8", "[asset][model]") {
+    const TemporaryDirectory directory;
+    const std::filesystem::path path = directory.path() / nonAsciiFile(".gltf");
+    writeFile(path, "not glTF at all");
+    const real::tests::CapturedLog log(real::log::Category::Asset);
+
+    CHECK(real::asset::loadModel(path).error() == real::asset::Error::InvalidModel);
+    CHECK_THAT(log.text(), ContainsSubstring(std::string{kNonAsciiStemUtf8} + ".gltf"));
+}

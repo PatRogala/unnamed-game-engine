@@ -9,7 +9,10 @@
 #include <SDL3/SDL_video.h>
 
 #include <functional>
+#include <span>
 #include <utility>
+
+#include "file_dialog.hpp"
 
 namespace real::platform::detail {
 
@@ -33,6 +36,15 @@ struct SdlAccess {
 
     static void clearEventObserver(Platform& platform) noexcept {
         platform.m_eventObserver = nullptr;
+    }
+
+    // Begins waiting for an open-file dialog as Platform::showOpenFileDialog() does, without
+    // showing one, for tests that stand in for the operating system's answer. Returns the userdata
+    // to call detail::answerFileDialog() with, exactly once.
+    [[nodiscard]] static void* awaitFileDialog(Platform& platform, const Window& window,
+                                               std::span<const FileFilter> filters,
+                                               FileChosen onChosen) {
+        return toUserdata(platform.awaitFileDialog(window, filters, std::move(onChosen)));
     }
 };
 

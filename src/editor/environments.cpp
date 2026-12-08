@@ -1,6 +1,7 @@
 #include "real/editor/environments.hpp"
 
 #include "real/asset/error.hpp"
+#include "real/io/utf8_path.hpp"
 #include "real/log.hpp"
 #include "real/platform/error.hpp"
 #include "real/platform/platform.hpp"
@@ -47,12 +48,12 @@ Environments createEnvironments(render::Renderer& renderer) {
         const std::filesystem::path path = *directory / "assets" / choice.file;
         auto panorama = asset::loadHdrImage(path);
         if (!panorama) {
-            REAL_LOG_ERROR(Editor, "could not load the panorama '{}': {}", path.string(),
+            REAL_LOG_ERROR(Editor, "could not load the panorama '{}': {}", io::toUtf8(path),
                            asset::toString(panorama.error()));
             continue;
         }
         const EnvironmentBrightness brightness;
-        auto environment = makeEnvironment(renderer, *panorama, brightness, path.string());
+        auto environment = makeEnvironment(renderer, *panorama, brightness, io::toUtf8(path));
         if (!environment) {
             continue;
         }

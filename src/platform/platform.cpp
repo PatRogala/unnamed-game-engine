@@ -1,6 +1,7 @@
 #include "real/platform/platform.hpp"
 
 #include "real/assert.hpp"
+#include "real/io/utf8_path.hpp"
 #include "real/log.hpp"
 #include "real/platform/key.hpp"
 
@@ -9,8 +10,13 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <memory>
+#include <optional>
+#include <span>
 #include <string_view>
 #include <utility>
+
+#include "file_dialog.hpp"
 
 namespace real::platform {
 namespace {
@@ -111,6 +117,7 @@ Platform::Platform() noexcept : m_ownsSdl(true) {}
 
 Platform::Platform(Platform&& other) noexcept
     : m_input(other.m_input), m_eventObserver(std::exchange(other.m_eventObserver, nullptr)),
+      m_fileDialog(std::exchange(other.m_fileDialog, std::nullopt)),
       m_ownsSdl(std::exchange(other.m_ownsSdl, false)) {}
 
 Platform::~Platform() {
@@ -216,6 +223,7 @@ std::vector<Event> Platform::pollEvents() {
             break;
         }
     }
+    deliverFileDialogAnswer();
     return events;
 }
 
@@ -258,18 +266,60 @@ void Platform::endMouseCapture() {
     }
 }
 
+void Platform::showOpenFileDialog(const Window& window, std::span<const FileFilter> filters,
+                                  FileChosen onChosen) {
+    std::shared_ptr<detail::FileDialogAnswer> answer =
+        awaitFileDialog(window, filters, std::move(onChosen));
+    // They stay valid as long as the answer, which the userdata keeps alive until SDL answers.
+    const std::span<const SDL_DialogFileFilter> sdlFilters = answer->sdlFilters();
+    // SDL may call answerFileDialog() before this returns, or later from another thread.
+    SDL_ShowOpenFileDialog(&detail::answerFileDialog, detail::toUserdata(std::move(answer)),
+                           window.m_window.get(), sdlFilters.data(),
+                           static_cast<int>(sdlFilters.size()), nullptr, false);
+}
+
+std::shared_ptr<detail::FileDialogAnswer>
+Platform::awaitFileDialog(const Window& window, std::span<const FileFilter> filters,
+                          FileChosen onChosen) {
+    REAL_ASSERT(m_ownsSdl, "showOpenFileDialog on a moved-from platform");
+    REAL_ASSERT(window.m_window != nullptr, "showOpenFileDialog over a moved-from window");
+    REAL_ASSERT(!m_fileDialog, "only one file dialog can be open at a time");
+    REAL_ASSERT(onChosen != nullptr, "a file dialog needs somewhere to send its answer");
+    const SDL_WindowID windowId = SDL_GetWindowID(window.m_window.get());
+    REAL_ASSERT(windowId != 0, "SDL_GetWindowID only fails for an invalid window");
+    auto answer = std::make_shared<detail::FileDialogAnswer>(filters);
+    m_fileDialog =
+        PendingFileDialog{.answer = answer, .windowId = windowId, .onChosen = std::move(onChosen)};
+    return answer;
+}
+
+void Platform::deliverFileDialogAnswer() {
+    if (!m_fileDialog) {
+        return;
+    }
+    if (SDL_GetWindowFromID(m_fileDialog->windowId) == nullptr) {
+        // The window it belongs to is gone, and whatever the user chooses was meant for it.
+        m_fileDialog.reset();
+        return;
+    }
+    std::optional<detail::FileDialogAnswer::Answer> answer = m_fileDialog->answer->take();
+    if (!answer) {
+        return;
+    }
+    // Forgotten before onChosen runs, so that onChosen can open another dialog.
+    FileChosen onChosen = std::move(m_fileDialog->onChosen);
+    m_fileDialog.reset();
+    onChosen(std::move(answer->path));
+}
+
 std::expected<std::filesystem::path, Error> executableDirectory() {
     const char* const basePath = SDL_GetBasePath();
     if (basePath == nullptr) {
         REAL_LOG_ERROR(Platform, "SDL_GetBasePath failed: {}", SDL_GetError());
         return std::unexpected(Error::ExecutableDirectoryUnknown);
     }
-    // SDL's paths are UTF-8, which only a char8_t string tells std::filesystem::path; a char
-    // string would be read in the system's code page.
-    const std::string_view utf8{basePath};
-    return std::filesystem::path{std::u8string_view{
-        reinterpret_cast<const char8_t*>(utf8.data()), // NOLINT(*-reinterpret-cast)
-        utf8.size()}};
+    // SDL's paths are UTF-8.
+    return io::pathFromUtf8(basePath);
 }
 
 } // namespace real::platform

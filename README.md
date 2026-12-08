@@ -326,6 +326,12 @@ the wheel dollies. The Lighting panel and the stats overlay are the sandbox's. A
 be loaded is logged as an error and named in a message in the middle of the window, which *OK* or
 Enter dismisses; no object is added for it, and the editor runs on. Closing the window quits.
 
+*File > Add model...* in the menu bar, or Ctrl+O, opens the operating system's dialog for choosing a
+`.gltf` or `.glb` file. The editor keeps running while it is open. The chosen model becomes a new
+object standing at the camera's pivot, named after its file, and is selected. A file the editor has
+already loaded, by the same path, is not loaded again. A model that cannot be loaded is reported as
+it is for the command line, and cancelling the dialog adds nothing.
+
 Clicking an object in the window with the left mouse button, without Alt, selects it, and
 clicking where no object is drawn clears the selection. The object picked is the one drawn
 nearest the camera under the cursor, exactly as drawn: through a cut-out's hole the click picks

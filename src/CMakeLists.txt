@@ -72,9 +72,11 @@ add_library(real_engine STATIC
     frame_stats.cpp
     io/error.cpp
     io/file.cpp
+    io/utf8_path.cpp
     language_standard.cpp
     log.cpp
     platform/error.cpp
+    platform/file_dialog.cpp
     platform/input_state.cpp
     platform/platform.cpp
     platform/window.cpp

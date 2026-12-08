@@ -8,10 +8,17 @@
 #include <glm/vec2.hpp>
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
+#include <optional>
+#include <string>
+#include <thread>
 #include <utility>
 #include <variant>
 #include <vector>
+
+#include "../src/platform/file_dialog.hpp"
+#include "../src/platform/sdl_access.hpp"
 
 // These tests create a real platform and window, but on SDL's offscreen video driver, which
 // needs no display or GPU, so they also run on CI machines.
@@ -45,6 +52,37 @@ SDL_Event keyEvent(SDL_Scancode scancode, bool down) {
     event.key.scancode = scancode;
     event.key.down = down;
     return event;
+}
+
+const std::array<real::platform::FileFilter, 1> kModelFilters{
+    real::platform::FileFilter{.name = "glTF models", .extensions = "gltf;glb"}};
+
+// Every answer an open-file dialog delivered, and on which thread.
+struct DeliveredAnswers {
+    std::vector<std::optional<std::filesystem::path>> paths;
+    std::vector<std::thread::id> threads;
+
+    [[nodiscard]] real::platform::FileChosen receiver() {
+        return [this](std::optional<std::filesystem::path> path) {
+            paths.push_back(std::move(path));
+            threads.push_back(std::this_thread::get_id());
+        };
+    }
+};
+
+// Begins waiting for an open-file dialog over window without showing one; the test answers it in
+// SDL's place with answerFrom().
+void* awaitFileDialog(real::platform::Platform& platform, const real::platform::Window& window,
+                      DeliveredAnswers& delivered) {
+    return real::platform::detail::SdlAccess::awaitFileDialog(platform, window, kModelFilters,
+                                                              delivered.receiver());
+}
+
+// Answers the dialog with files, a list ending in null, as SDL does: from a thread of its own.
+void answerFrom(void* userdata, const char* const* files) {
+    std::thread{[userdata, files] {
+        real::platform::detail::answerFileDialog(userdata, files, 0);
+    }}.join();
 }
 
 } // namespace
@@ -224,4 +262,87 @@ TEST_CASE("The executable directory is the folder the running executable is in",
     REQUIRE(directory.has_value());
     REQUIRE(directory->is_absolute());
     REQUIRE(std::filesystem::is_regular_file(*directory / "real_engine_tests.exe"));
+}
+
+TEST_CASE("The file chosen in an open-file dialog reaches the thread polling events",
+          "[platform][file_dialog]") {
+    auto platform = createOffscreenPlatform();
+    const auto window = platform.createWindow({.title = "test"});
+    REQUIRE(window.has_value());
+    DeliveredAnswers delivered;
+    void* const userdata = awaitFileDialog(platform, *window, delivered);
+
+    (void)platform.pollEvents();
+    CHECK(platform.isFileDialogOpen());
+    CHECK(delivered.paths.empty());
+
+    // A file named with letters outside ASCII, in UTF-8, as SDL hands over paths.
+    const std::array<const char*, 2> files{"C:/models/\xC5\x81\xC3\xB3"
+                                           "d\xC5\xBA.glb",
+                                           nullptr};
+    answerFrom(userdata, files.data());
+    (void)platform.pollEvents();
+
+    CHECK_FALSE(platform.isFileDialogOpen());
+    REQUIRE(delivered.paths.size() == 1);
+    CHECK(delivered.paths.front() == std::filesystem::path{u8"C:/models/\u0141\u00F3d\u017A.glb"});
+    CHECK(delivered.threads.front() == std::this_thread::get_id());
+
+    (void)platform.pollEvents();
+    CHECK(delivered.paths.size() == 1);
+}
+
+TEST_CASE("A cancelled or failed open-file dialog delivers no file", "[platform][file_dialog]") {
+    auto platform = createOffscreenPlatform();
+    const auto window = platform.createWindow({.title = "test"});
+    REQUIRE(window.has_value());
+    DeliveredAnswers delivered;
+
+    const std::array<const char*, 1> noFiles{nullptr};
+    answerFrom(awaitFileDialog(platform, *window, delivered), noFiles.data());
+    (void)platform.pollEvents();
+    // SDL answers a dialog that failed with no list at all.
+    answerFrom(awaitFileDialog(platform, *window, delivered), nullptr);
+    (void)platform.pollEvents();
+
+    CHECK_FALSE(platform.isFileDialogOpen());
+    REQUIRE(delivered.paths.size() == 2);
+    CHECK_FALSE(delivered.paths.at(0).has_value());
+    CHECK_FALSE(delivered.paths.at(1).has_value());
+}
+
+TEST_CASE("An open-file dialog's answer is dropped once its window is destroyed",
+          "[platform][file_dialog]") {
+    auto platform = createOffscreenPlatform();
+    DeliveredAnswers delivered;
+    void* userdata = nullptr;
+    {
+        const auto window = platform.createWindow({.title = "test"});
+        REQUIRE(window.has_value());
+        userdata = awaitFileDialog(platform, *window, delivered);
+    }
+
+    const std::array<const char*, 2> files{"C:/models/BoomBox.glb", nullptr};
+    answerFrom(userdata, files.data());
+    (void)platform.pollEvents();
+
+    CHECK_FALSE(platform.isFileDialogOpen());
+    CHECK(delivered.paths.empty());
+}
+
+TEST_CASE("An open-file dialog may be answered after the platform is destroyed",
+          "[platform][file_dialog]") {
+    DeliveredAnswers delivered;
+    void* userdata = nullptr;
+    {
+        auto platform = createOffscreenPlatform();
+        const auto window = platform.createWindow({.title = "test"});
+        REQUIRE(window.has_value());
+        userdata = awaitFileDialog(platform, *window, delivered);
+    }
+
+    const std::array<const char*, 2> files{"C:/models/BoomBox.glb", nullptr};
+    answerFrom(userdata, files.data());
+
+    CHECK(delivered.paths.empty());
 }
