@@ -28,13 +28,20 @@ InputState keysInput(std::initializer_list<Key> held, std::initializer_list<Key>
 
 } // namespace
 
-TEST_CASE("Delete, Ctrl+D and F are the scene's shortcuts", "[editor][scene_shortcuts]") {
+TEST_CASE("Delete, Ctrl+D, F and Ctrl+O are the scene's shortcuts", "[editor][scene_shortcuts]") {
     CHECK(sceneShortcut(keysInput({}, {Key::Delete}), true) == SceneShortcut::DeleteSelection);
     CHECK(sceneShortcut(keysInput({Key::LeftCtrl}, {Key::D}), true) ==
           SceneShortcut::DuplicateSelection);
     CHECK(sceneShortcut(keysInput({Key::RightCtrl}, {Key::D}), true) ==
           SceneShortcut::DuplicateSelection);
     CHECK(sceneShortcut(keysInput({}, {Key::F}), true) == SceneShortcut::FrameSelection);
+    CHECK(sceneShortcut(keysInput({Key::LeftCtrl}, {Key::O}), true) == SceneShortcut::AddModel);
+    CHECK(sceneShortcut(keysInput({Key::RightCtrl}, {Key::O}), true) == SceneShortcut::AddModel);
+}
+
+TEST_CASE("Ctrl must be held for O to add a model", "[editor][scene_shortcuts]") {
+    CHECK(sceneShortcut(keysInput({}, {Key::O}), true) == SceneShortcut::None);
+    CHECK(sceneShortcut(keysInput({Key::LeftCtrl}, {Key::O}), false) == SceneShortcut::None);
 }
 
 TEST_CASE("Ctrl must be held for D to duplicate and not for F to frame",
@@ -54,10 +61,12 @@ TEST_CASE("No shortcut applies while shortcuts do not", "[editor][scene_shortcut
     CHECK(sceneShortcut(keysInput({}, {Key::F}), false) == SceneShortcut::None);
 }
 
-TEST_CASE("Deleting wins over duplicating, and duplicating over framing",
+TEST_CASE("Deleting wins over duplicating, and duplicating over framing and adding a model",
           "[editor][scene_shortcuts]") {
     CHECK(sceneShortcut(keysInput({Key::LeftCtrl}, {Key::Delete, Key::D}), true) ==
           SceneShortcut::DeleteSelection);
     CHECK(sceneShortcut(keysInput({}, {Key::Delete, Key::F}), true) ==
           SceneShortcut::DeleteSelection);
+    CHECK(sceneShortcut(keysInput({Key::LeftCtrl}, {Key::D, Key::O}), true) ==
+          SceneShortcut::DuplicateSelection);
 }

@@ -2,6 +2,7 @@
 
 #include "real/assert.hpp"
 #include "real/io/file.hpp"
+#include "real/io/utf8_path.hpp"
 #include "real/log.hpp"
 
 // fastgltf's headers instantiate std::exchange with a narrowing conversion, and MSVC reports the
@@ -15,6 +16,7 @@
 #include <fastgltf/glm_element_traits.hpp>
 #include <fastgltf/tools.hpp>
 #include <fastgltf/types.hpp>
+#include <fastgltf/uri.hpp>
 #ifdef _MSC_VER
 #pragma warning(pop)
 #endif
@@ -66,7 +68,7 @@ class Omissions {
         for (const std::string& item : m_items) {
             list += list.empty() ? item : ", " + item;
         }
-        REAL_LOG_WARN(Asset, "{}: ignored what the engine cannot draw yet: {}", path.string(),
+        REAL_LOG_WARN(Asset, "{}: ignored what the engine cannot draw yet: {}", io::toUtf8(path),
                       list);
     }
 
@@ -467,10 +469,14 @@ std::expected<Image, Error> readImageFile(const std::filesystem::path& directory
                        source.uri->string());
         return std::unexpected(Error::ResourceUnreadable);
     }
-    const std::filesystem::path path = directory / source.uri->fspath();
+    // A URI writes characters outside ASCII, and spaces, as percent escapes of their UTF-8 bytes.
+    // fastgltf's own fspath() decodes neither the escapes nor the UTF-8: it builds the path from a
+    // char string, which Windows reads in the system's code page.
+    const std::filesystem::path path =
+        directory / io::pathFromUtf8(fastgltf::decodePercents(source.uri->path()));
     auto bytes = io::readFile(path);
     if (!bytes || source.fileByteOffset > bytes->size()) {
-        REAL_LOG_ERROR(Asset, "cannot read image {}", path.string());
+        REAL_LOG_ERROR(Asset, "cannot read image {}", io::toUtf8(path));
         return std::unexpected(Error::ResourceUnreadable);
     }
     return decodeImage(std::span<const std::byte>(*bytes).subspan(source.fileByteOffset), encoding);
@@ -723,7 +729,7 @@ std::expected<fastgltf::Asset, Error> parse(const std::filesystem::path& path,
                                             std::span<const std::byte> bytes) {
     auto data = fastgltf::GltfDataBuffer::FromBytes(bytes.data(), bytes.size());
     if (data.error() != fastgltf::Error::None) {
-        REAL_LOG_ERROR(Asset, "cannot load model {}: {}", path.string(),
+        REAL_LOG_ERROR(Asset, "cannot load model {}: {}", io::toUtf8(path),
                        fastgltf::getErrorMessage(data.error()));
         return std::unexpected(Error::InvalidModel);
     }
@@ -740,14 +746,14 @@ std::expected<fastgltf::Asset, Error> parse(const std::filesystem::path& path,
         // Checks what parsing does not, such as indices of one part into another being in range.
         if (const fastgltf::Error invalid = fastgltf::validate(asset.get());
             invalid != fastgltf::Error::None) {
-            REAL_LOG_ERROR(Asset, "{} is not valid glTF: {}", path.string(),
+            REAL_LOG_ERROR(Asset, "{} is not valid glTF: {}", io::toUtf8(path),
                            fastgltf::getErrorMessage(invalid));
             return std::unexpected(Error::InvalidModel);
         }
         return std::move(asset.get());
     }
 
-    REAL_LOG_ERROR(Asset, "cannot load model {}: {}", path.string(),
+    REAL_LOG_ERROR(Asset, "cannot load model {}: {}", io::toUtf8(path),
                    fastgltf::getErrorMessage(asset.error()));
     return std::unexpected(asset.error() == fastgltf::Error::MissingExternalFile
                                ? Error::ResourceUnreadable

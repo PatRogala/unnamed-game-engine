@@ -15,6 +15,7 @@
 #include "real/editor/stats_overlay.hpp"
 #include "real/frame_clock.hpp"
 #include "real/frame_stats.hpp"
+#include "real/io/utf8_path.hpp"
 #include "real/log.hpp"
 #include "real/platform/event.hpp"
 #include "real/platform/input_state.hpp"
@@ -27,6 +28,7 @@
 #include "real/tool_ui/context.hpp"
 
 #include <glm/geometric.hpp>
+#include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <glm/mat4x4.hpp>
 #include <glm/vec2.hpp>
@@ -48,6 +50,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -116,18 +119,71 @@ std::optional<Options> parseOptions(std::span<char* const> args) {
     return options;
 }
 
-// Adds an object showing the model at path to the scene, at the origin and named after the file's
-// stem. If the model cannot be loaded, the cache has logged why; no object is added, and a message
-// for the user saying so is added to messages instead.
-void addModel(real::scene::Scene& scene, real::editor::ModelCache& models,
-              const std::filesystem::path& path, std::vector<std::string>& messages) {
+// Adds an object showing the model at path to the scene, placed by transform and named after the
+// file's stem, and returns its ID. If the model cannot be loaded, the cache has logged why; no
+// object is added, a message for the user saying so is added to messages instead, and the ID is
+// kNoObject.
+real::scene::ObjectId addModel(real::scene::Scene& scene, real::editor::ModelCache& models,
+                               const std::filesystem::path& path, const glm::mat4& transform,
+                               std::vector<std::string>& messages) {
     const auto model = models.load(path);
     if (!model) {
-        messages.push_back(std::format("Could not load '{}': {}.", path.string(),
+        messages.push_back(std::format("Could not load '{}': {}.", real::io::toUtf8(path),
                                        real::editor::toString(model.error())));
+        return real::scene::kNoObject;
+    }
+    return scene.add(real::io::toUtf8(path.stem()), path, transform);
+}
+
+// Shows the operating system's dialog for choosing a glTF model over window, unless one is already
+// open. The path of the file the user chooses is added to chosen during a later frame's
+// pollEvents(); nothing is added if they cancel.
+void chooseModel(real::platform::Platform& platform, const real::platform::Window& window,
+                 std::vector<std::filesystem::path>& chosen) {
+    if (platform.isFileDialogOpen()) {
         return;
     }
-    scene.add(path.stem().string(), path, glm::mat4{1.0F});
+    const std::array filters{
+        real::platform::FileFilter{.name = "glTF models", .extensions = "gltf;glb"}};
+    platform.showOpenFileDialog(window, filters,
+                                [&chosen](std::optional<std::filesystem::path> path) {
+                                    if (path) {
+                                        chosen.push_back(std::move(*path));
+                                    }
+                                });
+}
+
+// Adds an object for each model in chosen, standing at pivot, where the user is looking, and
+// selects the last one added; then empties chosen.
+void addChosenModels(std::vector<std::filesystem::path>& chosen, const glm::vec3& pivot,
+                     real::scene::Scene& scene, real::editor::ModelCache& models,
+                     real::scene::ObjectId& selection, std::vector<std::string>& messages) {
+    for (const std::filesystem::path& path : chosen) {
+        const real::scene::ObjectId added =
+            addModel(scene, models, path, glm::translate(glm::mat4{1.0F}, pivot), messages);
+        if (added != real::scene::kNoObject) {
+            selection = added;
+        }
+    }
+    chosen.clear();
+}
+
+// Shows the editor's menu bar along the top of the window. Choosing "Add model" from it, or
+// addModelPressed, opens the file dialog for adding a model, unless one is already open.
+void showMenuBar(real::platform::Platform& platform, const real::platform::Window& window,
+                 bool addModelPressed, std::vector<std::filesystem::path>& chosenModels) {
+    bool addModel = addModelPressed;
+    if (ImGui::BeginMainMenuBar()) {
+        if (ImGui::BeginMenu("File")) {
+            addModel |=
+                ImGui::MenuItem("Add model...", "Ctrl+O", false, !platform.isFileDialogOpen());
+            ImGui::EndMenu();
+        }
+        ImGui::EndMainMenuBar();
+    }
+    if (addModel) {
+        chooseModel(platform, window, chosenModels);
+    }
 }
 
 // Shows the messages in a window in the middle of the screen until the user dismisses them, which
@@ -210,7 +266,8 @@ void frameObject(real::editor::EditorCamera& editorCamera, const real::scene::Sc
                                                  aspectRatioOf(pixelSize)));
 }
 
-// Applies the editing shortcut pressed this frame, if any, to the selection.
+// Applies the editing shortcut pressed this frame, if any, to the selection. Adding a model needs
+// the platform, so run() handles it.
 void applyShortcut(real::editor::SceneShortcut shortcut, real::scene::Scene& scene,
                    real::scene::ObjectId& selection, real::editor::EditorCamera& editorCamera,
                    const real::editor::ModelCache& models, glm::ivec2 pixelSize) {
@@ -229,6 +286,7 @@ void applyShortcut(real::editor::SceneShortcut shortcut, real::scene::Scene& sce
     case SceneShortcut::FrameSelection:
         frameObject(editorCamera, scene, models, selection, pixelSize);
         break;
+    case SceneShortcut::AddModel:
     case SceneShortcut::None:
         break;
     }
@@ -276,8 +334,10 @@ bool run(const Options& options) {
     real::scene::Scene scene;
     std::vector<std::string> messages;
     for (const std::filesystem::path& path : options.modelPaths) {
-        addModel(scene, models, path, messages);
+        addModel(scene, models, path, glm::mat4{1.0F}, messages);
     }
+    // The models chosen in the file dialog, added to the scene in the frame they arrive.
+    std::vector<std::filesystem::path> chosenModels;
 
     // Failing to make one leaves it out of the Lighting panel. Like the models, created after the
     // renderer, so that they are destroyed before it.
@@ -314,6 +374,7 @@ bool run(const Options& options) {
                 running = false;
             }
         }
+        addChosenModels(chosenModels, editorCamera.pivot(), scene, models, selection, messages);
 
         ui->beginFrame();
         const real::platform::InputState& input = platform->input();
@@ -321,14 +382,18 @@ bool run(const Options& options) {
             real::editor::arbitrateInput(*platform, cameraDrag, gizmo.mouse());
         real::editor::steerCamera(editorCamera, input, cameraDrag, ownership.wheelDollies,
                                   window->windowSize().y, frameTime);
-        applyShortcut(real::editor::sceneShortcut(input, ownership.shortcuts), scene, selection,
-                      editorCamera, models, window->pixelSize());
+        const real::editor::SceneShortcut shortcut =
+            real::editor::sceneShortcut(input, ownership.shortcuts);
+        applyShortcut(shortcut, scene, selection, editorCamera, models, window->pixelSize());
         if (const auto operation =
                 real::editor::gizmoOperationShortcut(input, ownership.shortcuts)) {
             gizmoSettings.operation = *operation;
         }
 
-        // Panels dock to the window's edges; the scene stays visible in the middle.
+        showMenuBar(*platform, *window, shortcut == real::editor::SceneShortcut::AddModel,
+                    chosenModels);
+        // Panels dock to the window's edges, below the menu bar; the scene stays visible in the
+        // middle.
         ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
         real::editor::showOutliner(scene, selection);
         real::editor::showInspector(scene, selection, inspected);

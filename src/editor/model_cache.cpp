@@ -3,6 +3,7 @@
 #include "real/assert.hpp"
 #include "real/asset/error.hpp"
 #include "real/asset/image.hpp"
+#include "real/io/utf8_path.hpp"
 #include "real/log.hpp"
 #include "real/scene/scene.hpp"
 
@@ -131,13 +132,13 @@ std::expected<CachedModel, Error> loadCachedModel(render::Renderer& renderer,
                                                   const std::filesystem::path& path) {
     auto model = asset::loadModel(path);
     if (!model) {
-        REAL_LOG_ERROR(Editor, "could not load the model '{}': {}", path.string(),
+        REAL_LOG_ERROR(Editor, "could not load the model '{}': {}", io::toUtf8(path),
                        asset::toString(model.error()));
         return std::unexpected{restate(model.error())};
     }
     const std::optional<Bounds> bounds = modelBounds(*model);
     if (!bounds) {
-        REAL_LOG_ERROR(Editor, "the model '{}' has nothing to draw", path.string());
+        REAL_LOG_ERROR(Editor, "the model '{}' has nothing to draw", io::toUtf8(path));
         return std::unexpected{Error::NothingToDraw};
     }
     auto gpu = uploadModel(renderer, *model);
@@ -145,7 +146,7 @@ std::expected<CachedModel, Error> loadCachedModel(render::Renderer& renderer,
         return std::unexpected{gpu.error()};
     }
     REAL_LOG_INFO(Editor, "loaded the model '{}': {} meshes, {} placements, {} images",
-                  path.string(), model->meshes.size(), model->placements.size(),
+                  io::toUtf8(path), model->meshes.size(), model->placements.size(),
                   model->images.size());
     return CachedModel{.model = std::move(*model), .gpu = std::move(*gpu), .bounds = *bounds};
 }

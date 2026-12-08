@@ -20,6 +20,9 @@ SceneShortcut sceneShortcut(const platform::InputState& input, bool shortcutsApp
     if (!ctrlHeld && input.wasPressed(Key::F)) {
         return SceneShortcut::FrameSelection;
     }
+    if (ctrlHeld && input.wasPressed(Key::O)) {
+        return SceneShortcut::AddModel;
+    }
     return SceneShortcut::None;
 }
 

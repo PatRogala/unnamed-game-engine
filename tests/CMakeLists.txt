@@ -24,6 +24,7 @@ add_executable(real_engine_tests
     frame_clock_tests.cpp
     frame_stats_tests.cpp
     io_file_tests.cpp
+    io_utf8_path_tests.cpp
     log_tests.cpp
     math_conventions_tests.cpp
     math_tests.cpp
