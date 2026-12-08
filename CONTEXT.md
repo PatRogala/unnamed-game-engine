@@ -333,7 +333,50 @@ included. It is known only once the GPU has finished that frame, so it arrives a
 after the CPU recorded it.
 _Avoid_: GPU frame time, render time, draw time
 
+### Scenes
+
+**Scene**:
+Everything placed in one world: a list of scene objects, without any parent and child between
+them. The directional light, the environment and the ambient light belong to the frame, not to the
+scene.
+_Avoid_: Level, map, world (which is the space), scene graph (it has no hierarchy)
+
+**Scene object**:
+One model placed in a scene: which model file it shows, the transform that places it, and a name.
+It keeps an identity of its own that no other object in the scene ever gets, even after it is
+deleted. Several scene objects may show the same model; each becomes its own drawables every frame.
+_Avoid_: Entity, actor, node, instance, game object, drawable (which lasts one frame)
+
 ### Tools
+
+**Editor**:
+The application for building scenes: adding models, placing them and changing them, with the tool
+UI. Unlike the sandbox, it shows only the scene it is editing.
+_Avoid_: Sandbox (the renderer's test bench), level editor, tool (on its own)
+
+**Selection**:
+The one scene object the editor's edits apply to, or none. It is chosen by clicking the object in
+the window or in the outliner, and it is drawn with an outline.
+_Avoid_: Focus, active object, highlight (which is how it looks)
+
+**Picking**:
+Finding which scene object is drawn under a point of the window, exactly as drawn: clicking
+through the hole in a cut-out picks what is behind it. It answers a frame or two after the click.
+_Avoid_: Hit testing, ray casting (a different technique), selection (which is the result)
+
+**Gizmo**:
+Handles drawn over the selection that move, rotate or scale it when dragged, along its own axes or
+the world's. While a gizmo drag runs it owns the mouse, as a camera drag does, and the two never
+run at once.
+_Avoid_: Manipulator, handle (which is one part of it), widget
+
+**Outliner**:
+The panel listing every scene object by name, where one can be selected.
+_Avoid_: Hierarchy (there is none), scene tree, object list
+
+**Inspector**:
+The panel showing the selection's name and transform as numbers that can be edited.
+_Avoid_: Properties, details panel
 
 **Tool UI**:
 The windows and controls the engine shows to the people building with it, to inspect and change
