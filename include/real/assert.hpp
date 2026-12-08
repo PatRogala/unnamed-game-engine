@@ -17,7 +17,7 @@
 #include <string_view>
 
 #ifndef REAL_ENABLE_ASSERTS
-#error "REAL_ENABLE_ASSERTS is not defined; link against the real::engine CMake target"
+#error "REAL_ENABLE_ASSERTS is not defined; link against the real::core CMake target"
 #endif
 
 namespace real::detail {

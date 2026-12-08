@@ -3,6 +3,7 @@ find_package(glm CONFIG REQUIRED)
 find_package(imgui CONFIG REQUIRED)
 find_package(imguizmo CONFIG REQUIRED)
 find_package(mikktspace CONFIG REQUIRED)
+find_package(nlohmann_json CONFIG REQUIRED)
 find_package(SDL3 CONFIG REQUIRED)
 # directx-headers is found by cmake/AgilitySdk.cmake.
 find_package(spdlog CONFIG REQUIRED)
@@ -24,12 +25,40 @@ target_compile_definitions(real_glm
         GLM_FORCE_XYZW_ONLY
         GLM_FORCE_DEPTH_ZERO_TO_ONE)
 
-# The scene subsystem: data only, so it depends on GLM and nothing else of the engine's
-# (docs/adr/0031-editing-scenes.md). It is its own library, apart from real_engine, so that a
-# program can use scenes without linking render, platform or tool_ui, and the scene's tests prove
-# it does not need them.
+# Assertions and the io subsystem: what every other library of the engine may use, and which itself
+# uses nothing but the standard library and Windows. It is its own library so that real_scene can
+# read and write files without linking real_engine.
+add_library(real_core STATIC
+    assert.cpp
+    io/error.cpp
+    io/file.cpp
+    io/utf8_path.cpp)
+
+add_library(real::core ALIAS real_core)
+
+target_include_directories(real_core
+    PUBLIC
+        "${PROJECT_SOURCE_DIR}/include")
+
+target_compile_features(real_core PUBLIC cxx_std_23)
+
+# PUBLIC because the assertion macros expand in the code that uses them. Every
+# translation unit must see the same value: inline functions that assert would
+# otherwise have different definitions in different translation units.
+target_compile_definitions(real_core
+    PUBLIC
+        REAL_ENABLE_ASSERTS=$<BOOL:${REAL_ENABLE_ASSERTS}>)
+
+real_set_warnings(real_core)
+
+# The scene subsystem: its data and its files, so it depends on GLM, real_core and nlohmann/json,
+# and nothing else of the engine's (docs/adr/0031-editing-scenes.md). It is its own library, apart
+# from real_engine, so that a program can use scenes without linking render, platform or tool_ui,
+# and the scene's tests prove it does not need them.
 add_library(real_scene STATIC
-    scene/scene.cpp)
+    scene/error.cpp
+    scene/scene.cpp
+    scene/scene_file.cpp)
 
 add_library(real::scene ALIAS real_scene)
 
@@ -41,12 +70,18 @@ target_compile_features(real_scene PUBLIC cxx_std_23)
 
 target_link_libraries(real_scene
     PUBLIC
-        real_glm)
+        real_glm
+        real::core)
+
+# PRIVATE because nlohmann/json appears only in src/scene/scene_file.cpp; no public header includes
+# it. See docs/adr/0032-saving-and-loading-scenes.md.
+target_link_libraries(real_scene
+    PRIVATE
+        nlohmann_json::nlohmann_json)
 
 real_set_warnings(real_scene)
 
 add_library(real_engine STATIC
-    assert.cpp
     asset/error.cpp
     asset/hdr_image.cpp
     asset/image.cpp
@@ -70,9 +105,6 @@ add_library(real_engine STATIC
     editor/transform_components.cpp
     frame_clock.cpp
     frame_stats.cpp
-    io/error.cpp
-    io/file.cpp
-    io/utf8_path.cpp
     language_standard.cpp
     log.cpp
     platform/error.cpp
@@ -109,12 +141,13 @@ target_link_libraries(real_engine
         spdlog::spdlog)
 
 # PUBLIC because the platform headers use GLM vectors for sizes and positions, and the scene's
-# headers use GLM matrices. real::scene is a separate target so that it links without render,
-# platform or tool_ui (docs/adr/0031-editing-scenes.md); every engine subsystem still comes with
-# real::engine.
+# headers use GLM matrices. real::core and real::scene are separate targets so that the scene links
+# without render, platform or tool_ui (docs/adr/0031-editing-scenes.md); every engine subsystem
+# still comes with real::engine.
 target_link_libraries(real_engine
     PUBLIC
         real_glm
+        real::core
         real::scene)
 
 # PUBLIC because applications build the tool UI with ImGui's own functions, and FrameDesc carries
@@ -188,12 +221,7 @@ target_link_libraries(real_engine
         dxgi
         dxguid)
 
-# PUBLIC because the assertion macros expand in the code that uses them. Every
-# translation unit must see the same value: inline functions that assert would
-# otherwise have different definitions in different translation units.
 target_compile_definitions(real_engine
-    PUBLIC
-        REAL_ENABLE_ASSERTS=$<BOOL:${REAL_ENABLE_ASSERTS}>
     PRIVATE
         REAL_VERSION_STRING="${PROJECT_VERSION}")
 

@@ -43,6 +43,12 @@ struct SceneObject {
 // setTransform give false, and duplicate gives kNoObject.
 class Scene {
   public:
+    Scene() = default;
+
+    // A scene with objects in that order, whose next new object gets the ID after lastId, as a
+    // scene file restores it. Each object's ID must be unique, not kNoObject, and not above lastId.
+    Scene(std::vector<SceneObject> objects, ObjectId lastId, Lighting lighting);
+
     // Adds an object at the end of the list and returns its new ID.
     ObjectId add(std::string name, std::filesystem::path model, const glm::mat4& transform);
 
@@ -68,6 +74,11 @@ class Scene {
 
     // Every object, in the order they were added. Valid until the scene next changes.
     [[nodiscard]] std::span<const SceneObject> objects() const noexcept;
+
+    // The highest ID the scene has handed out, deleted objects included, or kNoObject if none.
+    [[nodiscard]] ObjectId lastId() const noexcept {
+        return static_cast<ObjectId>(m_lastId);
+    }
 
     // The scene's lighting. Any values its comments allow make a valid scene, so it is edited in
     // place.
