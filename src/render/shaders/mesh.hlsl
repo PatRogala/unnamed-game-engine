@@ -10,7 +10,8 @@
 // double-sided material lit as if it faced the other way, and a cut-out material left out where its
 // coverage is below its cutoff and a transparent one blended by its coverage
 // (docs/adr/0030-cut-out-and-transparent-materials.md); and the same meshes, other than transparent
-// ones, into each cascade's shadow map, cut-outs in their cut shape. There is no input layout: the
+// ones, into each cascade's shadow map, cut-outs in their cut shape; and, when picking, every
+// drawable's object ID into the ID target. There is no input layout: the
 // vertex shader reads its vertex from the mesh's structured buffer, which it finds in the
 // descriptor heap at the index the renderer passes as a root constant, and the pixel shader finds
 // its textures the same way.
@@ -71,6 +72,9 @@ struct DrawConstants {
     // The coverage below which a cut-out material's pixels are discarded, from 0 to 1. Read only by
     // the cut-out pixel shaders.
     float alphaCutoff;
+    // What picking answers for the drawable's pixels; 0 means none. Read only by the pick pixel
+    // shaders.
+    uint objectId;
 };
 
 // How many cascades the view is split into. Must match real::render::kCascadeCount.
@@ -204,10 +208,12 @@ struct ShadowInterpolated {
     float2 uv : TEXCOORD;
 };
 
-// Draws a mesh into a cascade's shadow map. The renderer passes the cascade's shadowClipFromWorld ×
-// the drawable's transform as its clipFromLocal, and its material's base colour, base colour
-// texture and alpha cutoff for the cut-out pixel shader; the draw constants' other values are not
-// set. A pipeline that ignores coverage has no pixel shader and writes depth only.
+// Draws a mesh into a cascade's shadow map, or into the ID target when picking. The renderer passes
+// the cascade's shadowClipFromWorld, or the camera's clip-from-world matrix, × the drawable's
+// transform as its clipFromLocal, and its material's base colour, base colour texture and alpha
+// cutoff for the cut-out pixel shaders, and when picking its object ID; the draw constants' other
+// values are not set. A shadow pipeline that ignores coverage has no pixel shader and writes depth
+// only.
 ShadowInterpolated shadowVertexMain(uint vertexId : SV_VertexID) {
     const StructuredBuffer<Vertex> vertices = ResourceDescriptorHeap[draw.vertexBufferIndex];
     const Vertex vertex = vertices[vertexId];
@@ -224,6 +230,20 @@ void shadowCutoutPixelMain(ShadowInterpolated input) {
     if (baseColorAt(input.uv).a < draw.alphaCutoff) {
         discard;
     }
+}
+
+// Writes the drawable's object ID into the ID target, for picking (see FrameDesc::pick in
+// renderer.hpp). Compiled with CUTOUT, it first leaves a cut-out material's pixels out where its
+// coverage is below its cutoff, as the scene does, so that a click through a hole picks what lies
+// behind it. Without, it ignores coverage, so that a transparent drawable is picked wherever it is
+// drawn at all.
+uint pickPixelMain(ShadowInterpolated input) : SV_Target {
+#ifdef CUTOUT
+    if (baseColorAt(input.uv).a < draw.alphaCutoff) {
+        discard;
+    }
+#endif
+    return draw.objectId;
 }
 
 // The BRDF is glTF 2.0's metallic-roughness model, as its Appendix B describes it; brdf.hlsl holds

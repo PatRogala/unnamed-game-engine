@@ -82,7 +82,8 @@ class ModelCache {
 };
 
 // Replaces drawables with the scene's: one for each placed mesh of each object, in the scene's
-// order, with the object's transform times the mesh's placement within the model. An object whose
+// order, with the object's transform times the mesh's placement within the model and the object's
+// ID as its object ID, for picking. An object whose
 // model is not in the cache adds none. The drawables borrow the cache's meshes and textures.
 void sceneDrawables(const scene::Scene& scene, const ModelCache& models,
                     std::vector<render::Drawable>& drawables);

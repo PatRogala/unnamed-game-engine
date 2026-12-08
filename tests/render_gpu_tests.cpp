@@ -3372,3 +3372,173 @@ TEST_CASE("A double-sided transparent cube shows its back faces through its fron
                       expectedBytes(blended(kGlowA, behindIt, 0.5F))));
     }
 }
+
+// Picking (docs/adr/0031-editing-scenes.md): a frame given a pixel draws every drawable's object
+// ID, and a later frame reports the one at that pixel.
+
+namespace {
+
+// The pixel that a world-space point lands in, seen by rightAngleCamera() in a window of the given
+// pixel size, as pixelAt() finds it in a capture.
+glm::ivec2 pixelSeeing(glm::vec3 world, glm::ivec2 pixelSize) {
+    const real::render::FrameCapture shape{.pixelSize = pixelSize, .pixels = {}, .report = {}};
+    const glm::vec2 ndc = ndcOf(world, shape);
+    const glm::vec2 fraction{(ndc.x + 1.0F) / 2.0F, (1.0F - ndc.y) / 2.0F};
+    return glm::ivec2{glm::vec2{pixelSize} * fraction};
+}
+
+// What picking the pixel in the frame answers. Renders the frame with the pixel to pick, then the
+// same frame without it until the answer comes, which it must within two more frames, one for each
+// frame in flight.
+std::uint32_t picked(real::render::Renderer& renderer, real::render::FrameDesc frame,
+                     glm::ivec2 pixel) {
+    frame.pick = pixel;
+    const auto asked = renderer.renderFrame(frame);
+    REQUIRE(asked.has_value());
+    CHECK_FALSE(asked->pickedObject.has_value());
+    frame.pick = std::nullopt;
+    std::optional<std::uint32_t> answer;
+    for (int later = 0; later < 2 && !answer; ++later) {
+        const auto report = renderer.renderFrame(frame);
+        REQUIRE(report.has_value());
+        answer = report->pickedObject;
+    }
+    REQUIRE(answer.has_value());
+    return answer.value_or(0);
+}
+
+} // namespace
+
+TEST_CASE("Picking gives the nearer of two overlapping drawables' object ID, whatever their "
+          "order, and 0 where none is drawn",
+          "[render][gpu][picking]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "picking test", .hidden = true});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    // As in the depth test: a small square in front of a larger one, the far one showing only
+    // around the near one's edges.
+    constexpr std::uint32_t kNearId = 7;
+    constexpr std::uint32_t kFarId = 9;
+    const real::render::Mesh square = smallSquare(*renderer);
+    const glm::vec3 nearCentre{0.0F, 0.0F, -1.0F};
+    const glm::vec3 farCentre{0.0F, 0.0F, -2.0F};
+    real::render::Drawable nearDrawable =
+        drawableOf(square, {1.0F, 0.0F, 0.0F, 1.0F}, translation(nearCentre));
+    nearDrawable.objectId = kNearId;
+    real::render::Drawable farDrawable =
+        drawableOf(square, {0.0F, 1.0F, 0.0F, 1.0F},
+                   glm::scale(translation(farCentre), glm::vec3{5.0F, 5.0F, 1.0F}));
+    farDrawable.objectId = kFarId;
+    const glm::vec3 farOnly{0.3F, 0.0F, -2.0F};
+    // Up and to the left, where neither square reaches.
+    const glm::vec3 empty{-1.5F, 1.5F, -2.0F};
+    const glm::ivec2 pixelSize = window->pixelSize();
+
+    for (const bool nearFirst : {true, false}) {
+        CAPTURE(nearFirst);
+        const std::array drawables = nearFirst ? std::array{nearDrawable, farDrawable}
+                                               : std::array{farDrawable, nearDrawable};
+        const real::render::FrameDesc frame = unlitFrame(drawables);
+
+        CHECK(picked(*renderer, frame, pixelSeeing(nearCentre, pixelSize)) == kNearId);
+        CHECK(picked(*renderer, frame, pixelSeeing(farOnly, pixelSize)) == kFarId);
+        CHECK(picked(*renderer, frame, pixelSeeing(empty, pixelSize)) == 0);
+    }
+}
+
+TEST_CASE("Picking through a cut-out's hole gives what lies behind it", "[render][gpu][picking]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "picking test", .hidden = true});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    // The cut-out square's left half is clear; a larger opaque square stands behind all of it.
+    constexpr std::uint32_t kCutOutId = 3;
+    constexpr std::uint32_t kBehindId = 4;
+    const real::render::Texture texture = alphaRow(*renderer, kLeftHalfClear);
+    const real::render::Mesh cutOutSquare = texturedSquare(*renderer);
+    const real::render::Mesh behindSquare = smallSquare(*renderer);
+    const real::render::Drawable cutOutDrawable{.mesh = &cutOutSquare,
+                                                .material =
+                                                    cutOut(matte(kCutOutBaseColor, &texture), 0.5F),
+                                                .transform = translation(kTriangleOffset),
+                                                .objectId = kCutOutId};
+    const real::render::Drawable behindDrawable{
+        .mesh = &behindSquare,
+        .material = matte(kBehindColor),
+        .transform = glm::scale(translation({0.0F, 0.0F, -2.0F}), glm::vec3{20.0F, 20.0F, 1.0F}),
+        .objectId = kBehindId};
+    const glm::vec3 quarter{0.25F, 0.0F, 0.0F};
+    const glm::ivec2 throughHole = pixelSeeing(kTriangleOffset - quarter, window->pixelSize());
+    const glm::ivec2 onCutOut = pixelSeeing(kTriangleOffset + quarter, window->pixelSize());
+
+    SECTION("another drawable behind the hole") {
+        const std::array drawables{cutOutDrawable, behindDrawable};
+        CHECK(picked(*renderer, unlitFrame(drawables), throughHole) == kBehindId);
+        CHECK(picked(*renderer, unlitFrame(drawables), onCutOut) == kCutOutId);
+    }
+    SECTION("nothing behind the hole") {
+        const std::array drawables{cutOutDrawable};
+        CHECK(picked(*renderer, unlitFrame(drawables), throughHole) == 0);
+        CHECK(picked(*renderer, unlitFrame(drawables), onCutOut) == kCutOutId);
+    }
+}
+
+TEST_CASE("Picking gives a transparent drawable in front, however low its coverage",
+          "[render][gpu][picking]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "picking test", .hidden = true});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    constexpr std::uint32_t kTransparentId = 5;
+    constexpr std::uint32_t kOpaqueId = 6;
+    const real::render::Mesh square = texturedSquare(*renderer);
+    const std::array drawables{real::render::Drawable{.mesh = &square,
+                                                      .material = glowing(kGlowA, 0.1F),
+                                                      .transform = translation(kTriangleOffset),
+                                                      .objectId = kTransparentId},
+                               real::render::Drawable{.mesh = &square,
+                                                      .material = opaqueGlowing(kGlowB),
+                                                      .transform = translation({0.0F, 0.0F, -2.0F}),
+                                                      .objectId = kOpaqueId}};
+
+    CHECK(picked(*renderer, darkFrame(drawables, kClearB),
+                 pixelSeeing(kTriangleOffset, window->pixelSize())) == kTransparentId);
+}
+
+TEST_CASE("Only a frame given a pixel to pick reports a pick, and a pixel outside the window "
+          "picks 0",
+          "[render][gpu][picking]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow({.title = "picking test", .hidden = true});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const real::render::Mesh square = smallSquare(*renderer);
+    real::render::Drawable drawable =
+        drawableOf(square, {1.0F, 0.0F, 0.0F, 1.0F}, translation({0.0F, 0.0F, -1.0F}));
+    drawable.objectId = 1;
+    const std::array drawables{drawable};
+    const real::render::FrameDesc frame = unlitFrame(drawables);
+
+    for (int index = 0; index < 4; ++index) {
+        const auto report = renderer->renderFrame(frame);
+        REQUIRE(report.has_value());
+        CHECK_FALSE(report->pickedObject.has_value());
+    }
+    const glm::ivec2 pixelSize = window->pixelSize();
+    CHECK(picked(*renderer, frame, {-1, 0}) == 0);
+    CHECK(picked(*renderer, frame, {0, pixelSize.y}) == 0);
+    CHECK(picked(*renderer, frame, pixelSize / 2) == 1);
+}

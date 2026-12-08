@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <span>
 #include <utility>
@@ -206,7 +207,11 @@ void sceneDrawables(const scene::Scene& scene, const ModelCache& models,
     drawables.clear();
     for (const scene::SceneObject& object : scene.objects()) {
         if (const CachedModel* model = models.find(object.model)) {
+            const std::size_t first = drawables.size();
             appendModelDrawables(*model, object.transform, drawables);
+            for (render::Drawable& drawable : std::span{drawables}.subspan(first)) {
+                drawable.objectId = static_cast<std::uint32_t>(object.id);
+            }
         }
     }
 }

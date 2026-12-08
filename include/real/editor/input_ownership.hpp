@@ -30,6 +30,8 @@ struct InputOwnershipFacts {
     // The button that starts and holds a pan was pressed or is held this frame.
     bool panButtonPressed = false;
     bool panButtonHeld = false;
+    // The button that picks (see "picking" in CONTEXT.md) was pressed this frame.
+    bool pickButtonPressed = false;
     // The tool UI wants this frame's mouse: the cursor is over a panel, or a drag started on one
     // is still going on.
     bool toolUiWantsMouse = false;
@@ -47,6 +49,8 @@ struct InputOwnership {
     bool shortcuts = false;
     // The wheel dollies the camera this frame (see CONTEXT.md).
     bool wheelDollies = false;
+    // A click in the scene picks what is drawn under the cursor this frame.
+    bool picks = false;
 };
 
 // A camera drag starts only when no drag ran in the previous frame and its button is pressed, and
@@ -59,7 +63,10 @@ struct InputOwnership {
 // UI does not want the keyboard, so keys pressed during a drag or typed into a text field never
 // reach them. The wheel dollies only when no drag runs, started or ended this frame, and the tool
 // UI does not want the mouse: while flying it changes the fly speed, during an orbit or a pan it
-// does nothing, and over a panel it scrolls the panel.
+// does nothing, and over a panel it scrolls the panel. A press of the pick button picks only when
+// no drag runs, started or ended this frame, and the tool UI does not want the mouse, so the press
+// that starts an orbit, which shares the pick button, never picks, nor does a click on a panel
+// (docs/adr/0031-editing-scenes.md).
 [[nodiscard]] InputOwnership arbitrateInput(const InputOwnershipFacts& facts) noexcept;
 
 } // namespace real::editor

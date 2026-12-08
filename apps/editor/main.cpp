@@ -9,6 +9,7 @@
 #include "real/editor/lighting_panel.hpp"
 #include "real/editor/model_cache.hpp"
 #include "real/editor/outliner.hpp"
+#include "real/editor/picking.hpp"
 #include "real/editor/scene_shortcuts.hpp"
 #include "real/editor/stats_overlay.hpp"
 #include "real/frame_clock.hpp"
@@ -327,6 +328,11 @@ bool run(const Options& options) {
         showMessages(messages);
 
         real::editor::sceneDrawables(scene, models, drawables);
+        // A click picks the object under the cursor; the renderer answers a frame or two later.
+        const std::optional<glm::ivec2> pick =
+            ownership.picks ? real::editor::pixelAt(platform->input().mousePosition(),
+                                                    window->windowSize(), window->pixelSize())
+                            : std::nullopt;
         // Over a dark blue, in linear colour, that is easy to tell apart from a window nothing
         // was presented to.
         const real::render::FrameDesc frame{
@@ -339,12 +345,16 @@ bool run(const Options& options) {
             .environmentYaw = environmentSettings.yaw,
             .showEnvironment = environmentSettings.shown,
             .ui = ui->endFrame(),
-            .vsync = kVsync};
+            .vsync = kVsync,
+            .pick = pick};
         const auto report = renderer->renderFrame(frame);
         if (!report) {
             REAL_LOG_CRITICAL(Application, "could not render a frame: {}",
                               real::render::toString(report.error()));
             return false;
+        }
+        if (report->pickedObject) {
+            selection = real::editor::pickedSelection(scene, *report->pickedObject);
         }
         stats.add(
             {.frameTime = frameTime, .waitTime = previousWaitTime, .gpuTime = report->gpuTime});

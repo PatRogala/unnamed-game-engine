@@ -16,6 +16,7 @@ add_executable(real_engine_tests
     editor_light_direction_tests.cpp
     editor_lighting_tests.cpp
     editor_model_cache_tests.cpp
+    editor_picking_tests.cpp
     editor_scene_shortcuts_tests.cpp
     editor_stats_overlay_tests.cpp
     editor_transform_components_tests.cpp

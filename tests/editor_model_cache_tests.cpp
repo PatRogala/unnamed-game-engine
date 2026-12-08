@@ -14,6 +14,7 @@
 #include <glm/vec4.hpp>
 
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <optional>
@@ -161,6 +162,9 @@ TEST_CASE("each object showing a model gets that model's drawables", "[editor][m
     REQUIRE(drawables.size() == 2);
     requireNear(place(drawables.at(0).transform, glm::vec3{0.0F}), glm::vec3{1.0F, 0.0F, 0.0F});
     requireNear(place(drawables.at(1).transform, glm::vec3{0.0F}), glm::vec3{1.0F, 2.0F, 0.0F});
+    // Each carries its object's ID, so that picking it answers with the object.
+    REQUIRE(drawables.at(0).objectId == static_cast<std::uint32_t>(scene.objects().front().id));
+    REQUIRE(drawables.at(1).objectId == static_cast<std::uint32_t>(scene.objects().back().id));
 }
 
 TEST_CASE("an object whose model is not cached has no drawables", "[editor][model_cache]") {

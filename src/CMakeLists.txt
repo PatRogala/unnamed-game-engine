@@ -62,6 +62,7 @@ add_library(real_engine STATIC
     editor/lighting_panel.cpp
     editor/model_cache.cpp
     editor/outliner.cpp
+    editor/picking.cpp
     editor/scene_shortcuts.cpp
     editor/stats_overlay.cpp
     editor/transform_components.cpp
@@ -232,6 +233,23 @@ real_compile_shader(real_engine
     ENTRY shadowCutoutPixelMain
     PROFILE ps_6_6
     NAME kShadowCutoutPixelShader
+    DEPENDS render/shaders/brdf.hlsl)
+
+# Picking's, which write each drawable's object ID; the cut-out one discards below the alpha cutoff
+# (docs/adr/0031-editing-scenes.md). They share the shadow pass's vertex shader.
+real_compile_shader(real_engine
+    SOURCE render/shaders/mesh.hlsl
+    ENTRY pickPixelMain
+    PROFILE ps_6_6
+    NAME kPickPixelShader
+    DEPENDS render/shaders/brdf.hlsl)
+
+real_compile_shader(real_engine
+    SOURCE render/shaders/mesh.hlsl
+    ENTRY pickPixelMain
+    PROFILE ps_6_6
+    NAME kPickCutoutPixelShader
+    DEFINES CUTOUT=1
     DEPENDS render/shaders/brdf.hlsl)
 
 real_compile_shader(real_engine

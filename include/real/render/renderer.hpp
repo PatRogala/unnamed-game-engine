@@ -327,6 +327,9 @@ struct Drawable {
     Material material{}; // NOLINT(readability-redundant-member-init)
     // Maps the mesh's local space to world space.
     glm::mat4 transform{1.0F};
+    // What picking answers for the drawable's pixels (see FrameDesc::pick), such as the ID of the
+    // scene object it shows. 0 means none, as where nothing is drawn.
+    std::uint32_t objectId = 0;
 };
 
 // The frame's one directional light (see CONTEXT.md and
@@ -517,6 +520,17 @@ struct FrameDesc {
     // shows the newest one at each refresh, without tearing. It may change on any frame
     // (docs/adr/0020-turning-vsync-off.md).
     bool vsync = true;
+    // A pixel to pick (see "picking" in CONTEXT.md), in pixel size, from the window's top left;
+    // nothing if empty. After the scene, the renderer then draws every drawable with a mesh into
+    // an ID target of the window's pixel size, each pixel holding the objectId of the nearest
+    // drawable there, or 0 where none is: transparent drawables as if they were opaque, cut-out
+    // ones only where their coverage reaches their cutoff, and each culled as in the scene. It
+    // copies the one pixel back, and a later call's FrameReport::pickedObject gives it. Frames
+    // without a pixel to pick draw no ID target (docs/adr/0031-editing-scenes.md). A pixel outside
+    // the window picks 0 without drawing; a frame that draws nothing, because the window has no
+    // pixels, picks nothing at all. The initializer lets a frame be described without clang
+    // warning that pick is missing; clang-tidy calls it redundant.
+    std::optional<glm::ivec2> pick{}; // NOLINT(readability-redundant-member-init)
 };
 
 // What the renderer measured during one renderFrame() or captureFrame() call.
@@ -527,6 +541,12 @@ struct FrameReport {
     // resources, so each frame's GPU time is reported exactly once. Empty when no earlier frame
     // finished during the call, as in the first frames and while the window's pixel size is zero.
     std::optional<std::chrono::nanoseconds> gpuTime;
+    // What the same earlier frame picked, if it was given FrameDesc::pick: the objectId of the
+    // drawable nearest the camera at that pixel, or 0 if none covers it. Reported once, alongside
+    // that frame's GPU time, so picking answers one or two frames after it is asked. The
+    // initializer lets a report be described without clang warning that it is missing; clang-tidy
+    // calls it redundant.
+    std::optional<std::uint32_t> pickedObject{}; // NOLINT(readability-redundant-member-init)
     // How long the call was blocked, waiting for the GPU to finish an earlier frame or for the
     // display to take this one. The rest of the time between two frames is CPU time.
     std::chrono::nanoseconds waitTime{0};
