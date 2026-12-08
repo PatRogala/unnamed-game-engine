@@ -327,7 +327,7 @@ bool run(const Options& options) {
         real::editor::showStatsOverlay(stats.latest(), kVsync);
         showMessages(messages);
 
-        real::editor::sceneDrawables(scene, models, drawables);
+        real::editor::sceneDrawables(scene, models, selection, drawables);
         // A click picks the object under the cursor; the renderer answers a frame or two later.
         const std::optional<glm::ivec2> pick =
             ownership.picks ? real::editor::pixelAt(platform->input().mousePosition(),

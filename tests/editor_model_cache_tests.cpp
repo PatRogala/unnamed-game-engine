@@ -141,10 +141,30 @@ TEST_CASE("a scene object's drawables are placed by its transform times the mesh
     REQUIRE(cache.load("crate.glb").has_value());
 
     std::vector<real::render::Drawable> drawables;
-    real::editor::sceneDrawables(scene, cache, drawables);
+    real::editor::sceneDrawables(scene, cache, real::scene::kNoObject, drawables);
 
     REQUIRE(drawables.size() == 1);
     requireNear(place(drawables.at(0).transform, glm::vec3{0.0F}), glm::vec3{0.0F, 0.0F, -1.0F});
+}
+
+TEST_CASE("only the selection's drawables are marked as selected", "[editor][model_cache]") {
+    real::scene::Scene scene;
+    scene.add("Crate", "crate.glb", glm::mat4{1.0F});
+    const real::scene::ObjectId selected = scene.add("Crate 2", "crate.glb", glm::mat4{1.0F});
+    std::size_t loads = 0;
+    ModelCache cache{CountingLoader{.loads = &loads}};
+    REQUIRE(cache.load("crate.glb").has_value());
+    std::vector<real::render::Drawable> drawables;
+
+    real::editor::sceneDrawables(scene, cache, selected, drawables);
+    REQUIRE(drawables.size() == 2);
+    REQUIRE_FALSE(drawables.at(0).selected);
+    REQUIRE(drawables.at(1).selected);
+
+    real::editor::sceneDrawables(scene, cache, real::scene::kNoObject, drawables);
+    REQUIRE(drawables.size() == 2);
+    REQUIRE_FALSE(drawables.at(0).selected);
+    REQUIRE_FALSE(drawables.at(1).selected);
 }
 
 TEST_CASE("each object showing a model gets that model's drawables", "[editor][model_cache]") {
@@ -157,7 +177,7 @@ TEST_CASE("each object showing a model gets that model's drawables", "[editor][m
     // What a previous frame left is replaced, not added to.
     std::vector<real::render::Drawable> drawables(3);
 
-    real::editor::sceneDrawables(scene, cache, drawables);
+    real::editor::sceneDrawables(scene, cache, real::scene::kNoObject, drawables);
 
     REQUIRE(drawables.size() == 2);
     requireNear(place(drawables.at(0).transform, glm::vec3{0.0F}), glm::vec3{1.0F, 0.0F, 0.0F});
@@ -174,7 +194,7 @@ TEST_CASE("an object whose model is not cached has no drawables", "[editor][mode
     const ModelCache cache{CountingLoader{.loads = &loads}};
 
     std::vector<real::render::Drawable> drawables;
-    real::editor::sceneDrawables(scene, cache, drawables);
+    real::editor::sceneDrawables(scene, cache, real::scene::kNoObject, drawables);
 
     REQUIRE(drawables.empty());
     REQUIRE_FALSE(real::editor::sceneBounds(scene, cache).has_value());

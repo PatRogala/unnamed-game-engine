@@ -252,6 +252,24 @@ real_compile_shader(real_engine
     DEFINES CUTOUT=1
     DEPENDS render/shaders/brdf.hlsl)
 
+# The selection mask's, which mark selected drawables' pixels for the outline; the cut-out one
+# discards below the alpha cutoff (docs/adr/0031-editing-scenes.md). They too share the shadow
+# pass's vertex shader.
+real_compile_shader(real_engine
+    SOURCE render/shaders/mesh.hlsl
+    ENTRY selectionMaskPixelMain
+    PROFILE ps_6_6
+    NAME kSelectionMaskPixelShader
+    DEPENDS render/shaders/brdf.hlsl)
+
+real_compile_shader(real_engine
+    SOURCE render/shaders/mesh.hlsl
+    ENTRY selectionMaskPixelMain
+    PROFILE ps_6_6
+    NAME kSelectionMaskCutoutPixelShader
+    DEFINES CUTOUT=1
+    DEPENDS render/shaders/brdf.hlsl)
+
 real_compile_shader(real_engine
     SOURCE render/shaders/brdf_lookup_table.hlsl
     ENTRY computeMain
@@ -317,5 +335,12 @@ real_compile_shader(real_engine
     ENTRY pixelMain
     PROFILE ps_6_6
     NAME kToneMapPixelShader)
+
+# The selection outline's, drawn with the tone map pass's vertex shader.
+real_compile_shader(real_engine
+    SOURCE render/shaders/outline.hlsl
+    ENTRY pixelMain
+    PROFILE ps_6_6
+    NAME kOutlinePixelShader)
 
 real_set_warnings(real_engine)
