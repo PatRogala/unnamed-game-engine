@@ -3198,8 +3198,10 @@ real::render::Mesh cube(real::render::Renderer& renderer, float halfSize) {
     constexpr glm::vec3 kX{1.0F, 0.0F, 0.0F};
     constexpr glm::vec3 kY{0.0F, 1.0F, 0.0F};
     constexpr glm::vec3 kZ{0.0F, 0.0F, 1.0F};
-    constexpr std::array kFaces{Face{kX, kY, kZ},  Face{-kX, kZ, kY}, Face{kY, kZ, kX},
-                                Face{-kY, kX, kZ}, Face{kZ, kX, kY},  Face{-kZ, kY, kX}};
+    constexpr std::array kFaces{
+        Face{.normal = kX, .u = kY, .v = kZ}, Face{.normal = -kX, .u = kZ, .v = kY},
+        Face{.normal = kY, .u = kZ, .v = kX}, Face{.normal = -kY, .u = kX, .v = kZ},
+        Face{.normal = kZ, .u = kX, .v = kY}, Face{.normal = -kZ, .u = kY, .v = kX}};
     std::vector<real::render::Vertex> vertices;
     std::vector<std::uint32_t> indices;
     for (const Face& face : kFaces) {
