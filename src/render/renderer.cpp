@@ -351,6 +351,18 @@ struct MeshState {
     UINT indexCount = 0;
     // The index in the shader heap of the structured-buffer view of the vertices.
     UINT vertexDescriptor = 0;
+    // The centre of the box around the vertices, in local space, along each axis halfway between
+    // the least and the greatest coordinate: where a transparent drawable of the mesh is when
+    // transparent drawables are sorted (docs/adr/0030-cut-out-and-transparent-materials.md).
+    glm::vec3 boundsCentre{0.0F, 0.0F, 0.0F};
+};
+
+// A transparent drawable to draw, with how far it is from the camera along its line of sight, for
+// sorting them farthest first.
+struct SortedTransparent {
+    const Drawable* drawable = nullptr;
+    const MeshState* mesh = nullptr;
+    float depth = 0.0F;
 };
 
 struct RendererState {
@@ -447,6 +459,10 @@ struct RendererState {
     // The drawables' pipelines in the scene and in the shadow pass.
     DrawablePipelines meshPipelines;
     DrawablePipelines shadowPipelines;
+    // Transparent drawables' pipelines, indexed by the Face each draws; they cast no shadows.
+    std::array<ComPtr<ID3D12PipelineState>, kFaceCount> transparentPipelines;
+    // The frame's transparent drawables, sorted; kept between frames so that its memory is reused.
+    std::vector<SortedTransparent> sortedTransparents;
     // The depth bias shadowPipelines were created with, part of their pipeline state.
     int shadowConstantDepthBias = 0;
     float shadowSlopeScaledDepthBias = 0.0F;
@@ -1178,12 +1194,14 @@ ComPtr<ID3D12PipelineState>& pipelineAt(detail::DrawablePipelines& pipelines,
     return pipelines.at(static_cast<std::size_t>(coverage)).at(static_cast<std::size_t>(culling));
 }
 
-// The pipeline in the table that draws a material: a cut-out one's discards where its coverage is
-// below its cutoff, and a double-sided one's culls none of its triangles
-// (docs/adr/0030-cut-out-and-transparent-materials.md). Transparent materials are drawn opaque for
-// now.
+// The pipeline in the table that draws an opaque or cut-out material: a cut-out one's discards
+// where its coverage is below its cutoff, and a double-sided one's culls none of its triangles
+// (docs/adr/0030-cut-out-and-transparent-materials.md). Transparent materials have pipelines of
+// their own.
 ID3D12PipelineState* pipelineFor(const detail::DrawablePipelines& pipelines,
                                  const Material& material) {
+    REAL_ASSERT(material.alphaMode != AlphaMode::Transparent,
+                "transparent materials are drawn with the transparent pipelines");
     const detail::Coverage coverage = material.alphaMode == AlphaMode::Cutout
                                           ? detail::Coverage::CutOut
                                           : detail::Coverage::Ignored;
@@ -1231,6 +1249,14 @@ std::expected<void, Error> createDrawingResources(detail::RendererState& state) 
             }
             pipelineAt(state.meshPipelines, coverage, culling) = std::move(*pipeline);
         }
+    }
+    for (const detail::Face face : {detail::Face::Front, detail::Face::Back}) {
+        auto pipeline = detail::createTransparentPipeline(
+            *state.device.Get(), *state.rootSignature.Get(), kHdrTargetFormat, kDepthFormat, face);
+        if (!pipeline) {
+            return std::unexpected(pipeline.error());
+        }
+        state.transparentPipelines.at(static_cast<std::size_t>(face)) = std::move(*pipeline);
     }
     // Created with the default bias; the first frame with another recreates them.
     constexpr Shadows kDefaultShadows{};
@@ -1632,6 +1658,13 @@ uploadMesh(detail::RendererState& state, std::span<const Vertex> vertices,
                        .SizeInBytes = static_cast<UINT>(indices.size_bytes()),
                        .Format = DXGI_FORMAT_R32_UINT};
     mesh->vertexDescriptor = takeDescriptor(state);
+    glm::vec3 least = vertices.front().position;
+    glm::vec3 greatest = least;
+    for (const Vertex& vertex : vertices) {
+        least = glm::min(least, vertex.position);
+        greatest = glm::max(greatest, vertex.position);
+    }
+    mesh->boundsCentre = (least + greatest) * 0.5F;
 
     // A structured buffer view: the shader sees an array of Vertex.
     const D3D12_SHADER_RESOURCE_VIEW_DESC viewDesc{
@@ -2673,12 +2706,13 @@ void recordShadowMaps(detail::RendererState& state, const FrameDesc& frame,
             dsvAt(state, kFirstCascadeViewIndex + static_cast<UINT>(cascade));
         list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, kDepthClearValue, 0, 0, nullptr);
         list.OMSetRenderTargets(0, nullptr, FALSE, &depth);
-        // Every drawable, none left out for lying outside the cascade, which clips it away; each
-        // culled and cut out as it is in the scene, so that a double-sided one casts a shadow
-        // whichever side faces the light, and a cut-out one in its cut shape.
+        // Every drawable but the transparent ones, which cast no shadows, none left out for lying
+        // outside the cascade, which clips it away; each culled and cut out as it is in the scene,
+        // so that a double-sided one casts a shadow whichever side faces the light, and a cut-out
+        // one in its cut shape.
         for (const Drawable& drawable : frame.drawables) {
             const detail::MeshState* const mesh = drawnMesh(state, drawable);
-            if (mesh == nullptr) {
+            if (mesh == nullptr || drawable.material.alphaMode == AlphaMode::Transparent) {
                 continue;
             }
             const Material& material = drawable.material;
@@ -2701,68 +2735,125 @@ void recordShadowMaps(detail::RendererState& state, const FrameDesc& frame,
     recordBarrier(list, *state.shadowMap.Get(), kDrawingShadows, kSamplingShadows);
 }
 
-// Records drawing the frame's drawables into the high dynamic range target, with the depth buffer.
-// recordRootSetup() and a viewport covering the whole target must have been recorded.
-void recordDrawables(detail::RendererState& state, const FrameDesc& frame) {
+// Records drawing one drawable's mesh with the pipeline that has been set, passing it the
+// drawable's transform and material in the draw constants.
+void recordDrawable(detail::RendererState& state, const Drawable& drawable,
+                    const detail::MeshState& mesh, const glm::mat4& clipFromWorld) {
+    ID3D12GraphicsCommandList7& list = *state.commandList.Get();
+    const Material& material = drawable.material;
+    REAL_ASSERT(material.metallic >= 0.0F && material.metallic <= 1.0F &&
+                    material.roughness >= 0.0F && material.roughness <= 1.0F,
+                "a material's metallic and roughness must each be from 0 to 1");
+    REAL_ASSERT(material.occlusionStrength >= 0.0F && material.occlusionStrength <= 1.0F,
+                "a material's occlusion strength must be from 0 to 1");
+    REAL_ASSERT(material.alphaCutoff >= 0.0F && material.alphaCutoff <= 1.0F,
+                "a material's alpha cutoff must be from 0 to 1");
+    REAL_ASSERT(glm::all(glm::greaterThanEqual(material.emissive, glm::vec3{0.0F})),
+                "a material's emissive luminance must not be negative");
+    REAL_ASSERT(std::isfinite(material.normalScale), "a material's normal scale must be finite");
+    const UINT baseColorTexture =
+        multiplyingTexture(state, material.baseColorTexture, ColorEncoding::Srgb);
+    const UINT metallicRoughnessTexture =
+        multiplyingTexture(state, material.metallicRoughnessTexture, ColorEncoding::Linear);
+    const UINT emissiveTexture =
+        multiplyingTexture(state, material.emissiveTexture, ColorEncoding::Srgb);
+    const UINT occlusionTexture =
+        multiplyingTexture(state, material.occlusionTexture, ColorEncoding::Linear);
+    const UINT normalTexture = materialTexture(state, material.normalTexture, ColorEncoding::Linear,
+                                               *state.flatNormalTexture);
+    const DrawConstants constants{.clipFromLocal = clipFromWorld * drawable.transform,
+                                  .worldFromLocal = glm::mat3x4{glm::transpose(drawable.transform)},
+                                  .baseColor = material.baseColor,
+                                  .vertexBufferIndex = mesh.vertexDescriptor,
+                                  .baseColorTextureIndex = baseColorTexture,
+                                  .metallic = material.metallic,
+                                  .roughness = material.roughness,
+                                  .metallicRoughnessTextureIndex = metallicRoughnessTexture,
+                                  .emissiveTextureIndex = emissiveTexture,
+                                  .occlusionTextureIndex = occlusionTexture,
+                                  .occlusionStrength = material.occlusionStrength,
+                                  .emissive = material.emissive,
+                                  .normalScale = material.normalScale,
+                                  .normalTextureIndex = normalTexture,
+                                  .alphaCutoff = material.alphaCutoff};
+    list.SetGraphicsRoot32BitConstants(detail::kDrawConstantsParameter, detail::kDrawConstantCount,
+                                       &constants, 0);
+    list.IASetIndexBuffer(&mesh.indexView);
+    // Each index picks a vertex, and SV_VertexID is the index itself.
+    list.DrawIndexedInstanced(mesh.indexCount, 1, 0, 0, 0);
+}
+
+// The matrix from world space to the camera's clip space for the frame.
+glm::mat4 clipFromWorldFor(const detail::RendererState& state, const FrameDesc& frame) {
+    return clipFromView(frame.camera, aspectRatio(state)) * viewFromWorld(frame.camera);
+}
+
+// Records setting the high dynamic range target and the depth buffer as the ones drawn into.
+void recordSceneTargets(detail::RendererState& state) {
     ID3D12GraphicsCommandList7& list = *state.commandList.Get();
     const D3D12_CPU_DESCRIPTOR_HANDLE renderTarget = rtvAt(state, kHdrTargetViewIndex);
     const D3D12_CPU_DESCRIPTOR_HANDLE depth = dsvAt(state, kDepthBufferViewIndex);
     list.OMSetRenderTargets(1, &renderTarget, FALSE, &depth);
-
     list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+}
 
-    const glm::mat4 clipFromWorld =
-        clipFromView(frame.camera, aspectRatio(state)) * viewFromWorld(frame.camera);
-
+// Records drawing the frame's opaque and cut-out drawables into the high dynamic range target, with
+// the depth buffer. recordRootSetup() and a viewport covering the whole target must have been
+// recorded.
+void recordOpaqueDrawables(detail::RendererState& state, const FrameDesc& frame) {
+    ID3D12GraphicsCommandList7& list = *state.commandList.Get();
+    recordSceneTargets(state);
+    const glm::mat4 clipFromWorld = clipFromWorldFor(state, frame);
     for (const Drawable& drawable : frame.drawables) {
         const detail::MeshState* const mesh = drawnMesh(state, drawable);
-        if (mesh == nullptr) {
+        if (mesh == nullptr || drawable.material.alphaMode == AlphaMode::Transparent) {
             continue;
         }
-        const Material& material = drawable.material;
-        list.SetPipelineState(pipelineFor(state.meshPipelines, material));
-        REAL_ASSERT(material.metallic >= 0.0F && material.metallic <= 1.0F &&
-                        material.roughness >= 0.0F && material.roughness <= 1.0F,
-                    "a material's metallic and roughness must each be from 0 to 1");
-        REAL_ASSERT(material.occlusionStrength >= 0.0F && material.occlusionStrength <= 1.0F,
-                    "a material's occlusion strength must be from 0 to 1");
-        REAL_ASSERT(material.alphaCutoff >= 0.0F && material.alphaCutoff <= 1.0F,
-                    "a material's alpha cutoff must be from 0 to 1");
-        REAL_ASSERT(glm::all(glm::greaterThanEqual(material.emissive, glm::vec3{0.0F})),
-                    "a material's emissive luminance must not be negative");
-        REAL_ASSERT(std::isfinite(material.normalScale),
-                    "a material's normal scale must be finite");
-        const UINT baseColorTexture =
-            multiplyingTexture(state, material.baseColorTexture, ColorEncoding::Srgb);
-        const UINT metallicRoughnessTexture =
-            multiplyingTexture(state, material.metallicRoughnessTexture, ColorEncoding::Linear);
-        const UINT emissiveTexture =
-            multiplyingTexture(state, material.emissiveTexture, ColorEncoding::Srgb);
-        const UINT occlusionTexture =
-            multiplyingTexture(state, material.occlusionTexture, ColorEncoding::Linear);
-        const UINT normalTexture = materialTexture(state, material.normalTexture,
-                                                   ColorEncoding::Linear, *state.flatNormalTexture);
-        const DrawConstants constants{.clipFromLocal = clipFromWorld * drawable.transform,
-                                      .worldFromLocal =
-                                          glm::mat3x4{glm::transpose(drawable.transform)},
-                                      .baseColor = material.baseColor,
-                                      .vertexBufferIndex = mesh->vertexDescriptor,
-                                      .baseColorTextureIndex = baseColorTexture,
-                                      .metallic = material.metallic,
-                                      .roughness = material.roughness,
-                                      .metallicRoughnessTextureIndex = metallicRoughnessTexture,
-                                      .emissiveTextureIndex = emissiveTexture,
-                                      .occlusionTextureIndex = occlusionTexture,
-                                      .occlusionStrength = material.occlusionStrength,
-                                      .emissive = material.emissive,
-                                      .normalScale = material.normalScale,
-                                      .normalTextureIndex = normalTexture,
-                                      .alphaCutoff = material.alphaCutoff};
-        list.SetGraphicsRoot32BitConstants(detail::kDrawConstantsParameter,
-                                           detail::kDrawConstantCount, &constants, 0);
-        list.IASetIndexBuffer(&mesh->indexView);
-        // Each index picks a vertex, and SV_VertexID is the index itself.
-        list.DrawIndexedInstanced(mesh->indexCount, 1, 0, 0, 0);
+        list.SetPipelineState(pipelineFor(state.meshPipelines, drawable.material));
+        recordDrawable(state, drawable, *mesh, clipFromWorld);
+    }
+}
+
+// Records blending the frame's transparent drawables over the high dynamic range target, farthest
+// first by how far the centre of their mesh's bounds, moved by their transform, lies in front of
+// the camera along its line of sight; drawables equally far keep the order they were given in. A
+// double-sided one is drawn twice, its back faces and then its front faces. Nothing is recorded if
+// there are none. recordRootSetup() and a viewport covering the whole target must have been
+// recorded (docs/adr/0030-cut-out-and-transparent-materials.md).
+void recordTransparentDrawables(detail::RendererState& state, const FrameDesc& frame) {
+    std::vector<detail::SortedTransparent>& sorted = state.sortedTransparents;
+    sorted.clear();
+    const glm::vec3 forward = frame.camera.orientation * glm::vec3{0.0F, 0.0F, -1.0F};
+    for (const Drawable& drawable : frame.drawables) {
+        const detail::MeshState* const mesh = drawnMesh(state, drawable);
+        if (mesh == nullptr || drawable.material.alphaMode != AlphaMode::Transparent) {
+            continue;
+        }
+        const glm::vec3 centre =
+            glm::vec3{drawable.transform * glm::vec4{mesh->boundsCentre, 1.0F}};
+        sorted.push_back({.drawable = &drawable,
+                          .mesh = mesh,
+                          .depth = glm::dot(centre - frame.camera.position, forward)});
+    }
+    if (sorted.empty()) {
+        return;
+    }
+    std::ranges::stable_sort(sorted, std::ranges::greater{}, &detail::SortedTransparent::depth);
+
+    ID3D12GraphicsCommandList7& list = *state.commandList.Get();
+    recordSceneTargets(state);
+    const glm::mat4 clipFromWorld = clipFromWorldFor(state, frame);
+    ID3D12PipelineState* const front =
+        state.transparentPipelines.at(static_cast<std::size_t>(detail::Face::Front)).Get();
+    ID3D12PipelineState* const back =
+        state.transparentPipelines.at(static_cast<std::size_t>(detail::Face::Back)).Get();
+    for (const detail::SortedTransparent& transparent : sorted) {
+        if (transparent.drawable->material.doubleSided) {
+            list.SetPipelineState(back);
+            recordDrawable(state, *transparent.drawable, *transparent.mesh, clipFromWorld);
+        }
+        list.SetPipelineState(front);
+        recordDrawable(state, *transparent.drawable, *transparent.mesh, clipFromWorld);
     }
 }
 
@@ -2838,10 +2929,10 @@ void recordToolUi(detail::RendererState& state, ImDrawData& ui,
 }
 
 // Records writing the frame's constants, drawing the cascades' shadow maps if the frame has
-// shadows, clearing the high dynamic range target and the depth buffer, drawing the frame's
-// drawables into them and the environment behind them if it is shown, tone mapping the result into
-// the current back buffer over the clear colour, drawing the tool UI over it and, if a readback is
-// given, copying the back buffer there.
+// shadows, clearing the high dynamic range target and the depth buffer, drawing the frame's opaque
+// and cut-out drawables into them, the environment behind them if it is shown, and the transparent
+// drawables over both, tone mapping the result into the current back buffer over the clear colour,
+// drawing the tool UI over it and, if a readback is given, copying the back buffer there.
 std::expected<void, Error> recordFrame(detail::RendererState& state, detail::FrameSlot& slot,
                                        UINT slotIndex, const FrameDesc& frame,
                                        const Readback* readback) {
@@ -2881,11 +2972,15 @@ std::expected<void, Error> recordFrame(detail::RendererState& state, detail::Fra
     }
     recordViewport(list, state.swapChainSize);
     if (!frame.drawables.empty()) {
-        recordDrawables(state, frame);
+        recordOpaqueDrawables(state, frame);
     }
-    // After the drawables, so that only the pixels they leave uncovered are shaded.
+    // After the opaque drawables, so that only the pixels they leave uncovered are shaded, and
+    // before the transparent ones, which blend over it.
     if (const detail::EnvironmentState* environment = shownEnvironment(state, frame)) {
         recordBackground(state, frame, *environment);
+    }
+    if (!frame.drawables.empty()) {
+        recordTransparentDrawables(state, frame);
     }
     if (drawsShadows) {
         recordBarrier(list, *state.shadowMap.Get(), kSamplingShadows, kWaitingForShadows);

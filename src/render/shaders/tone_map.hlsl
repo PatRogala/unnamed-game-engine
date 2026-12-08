@@ -1,10 +1,14 @@
 // Turns the exposed scene in the high dynamic range target into the back buffer's colours, with
 // the frame's tone mapper (docs/adr/0026-physically-based-shading-in-physical-light-units.md and
 // "tone mapping" in CONTEXT.md). One triangle covers the whole back buffer; each pixel reads the
-// texel at the same place, since the target and the back buffer are the same size. Where neither a
-// drawable nor the environment covered the texel, which the mesh and background passes leave at the
-// alpha of 0 the target was cleared to, the pixel gets the frame's clear colour instead, which is
-// not tone mapped. The back buffer's view encodes the linear result to sRGB.
+// texel at the same place, since the target and the back buffer are the same size. The texel's
+// alpha is how much of it the drawables and the environment covered: 1 where an opaque surface or
+// the environment did, 0, as the target was cleared, where nothing did, and between where only
+// transparent surfaces did. Its colour is then the transparent surfaces' light already multiplied
+// by that coverage, which is divided out again before tone mapping, so that the surfaces are tone
+// mapped as they are, and the result is blended over the frame's clear colour by the coverage. The
+// clear colour is not tone mapped. The back buffer's view encodes the linear result to sRGB
+// (docs/adr/0030-cut-out-and-transparent-materials.md).
 
 // The root constants, set once for the pass in the root parameter the mesh pipeline uses for its
 // draw constants. Must match ToneMapConstants in renderer.cpp byte for byte.
@@ -95,21 +99,24 @@ float3 agx(float3 color) {
 float4 pixelMain(float4 position : SV_Position) : SV_Target {
     const Texture2D<float4> hdrTarget = ResourceDescriptorHeap[constants.hdrTargetIndex];
     const float4 exposed = hdrTarget.Load(int3(position.xy, 0));
+    const float coverage = saturate(exposed.a);
+    if (coverage <= 0.0) {
+        return constants.clearColor;
+    }
+    const float3 unblended = exposed.rgb / coverage;
 
     float3 mapped;
     switch (constants.toneMapper) {
     case kToneMapperPbrNeutral:
-        mapped = pbrNeutral(exposed.rgb);
+        mapped = pbrNeutral(unblended);
         break;
     case kToneMapperAgX:
-        mapped = agx(exposed.rgb);
+        mapped = agx(unblended);
         break;
     default:
         // kToneMapperNone: the back buffer's view clips at 1.
-        mapped = exposed.rgb;
+        mapped = unblended;
         break;
     }
-    // The mesh and background passes write an alpha of 1 wherever they draw; the clear leaves 0.
-    const bool covered = exposed.a > 0.5;
-    return covered ? float4(mapped, 1.0) : constants.clearColor;
+    return lerp(constants.clearColor, float4(mapped, 1.0), coverage);
 }
