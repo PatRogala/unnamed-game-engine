@@ -42,7 +42,8 @@ InputOwnership arbitrateInput(const InputOwnershipFacts& facts) noexcept {
     const bool noDrag = facts.drag == CameraDrag::None && drag == CameraDrag::None;
     return {.drag = drag,
             .shortcuts = noDrag && !facts.toolUiWantsKeyboard,
-            .wheelDollies = noDrag && !facts.toolUiWantsMouse};
+            .wheelDollies = noDrag && !facts.toolUiWantsMouse,
+            .picks = noDrag && !facts.toolUiWantsMouse && facts.pickButtonPressed};
 }
 
 } // namespace real::editor

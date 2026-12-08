@@ -31,8 +31,9 @@ inline constexpr UINT kFrameConstantsParameter = 1;
 // three rows of its transform (12), its material's base colour (4), the indices in the descriptor
 // heap of its mesh's vertex buffer and of its base colour texture, its metallic and roughness, the
 // indices of its metallic-roughness, emissive and occlusion textures, its occlusion strength, its
-// emissive luminance (3), its normal scale, the index of its normal texture, and its alpha cutoff.
-inline constexpr UINT kDrawConstantCount = 46;
+// emissive luminance (3), its normal scale, the index of its normal texture, its alpha cutoff, and
+// its object ID for picking.
+inline constexpr UINT kDrawConstantCount = 47;
 // How many 32-bit values the tone map pass sets in the draw constants' root parameter: the frame's
 // clear colour, the index in the descriptor heap of the high dynamic range target, and the tone
 // mapper.
@@ -142,6 +143,15 @@ createTransparentPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignatu
 createShadowPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
                      DXGI_FORMAT depthFormat, Coverage coverage, Culling culling,
                      int constantDepthBias, float slopeScaledDepthBias);
+
+// The pipeline that draws FrameDesc's drawables' object IDs into the ID target, a render target of
+// the given integer format, with a depth buffer of the given format, when picking
+// (docs/adr/0031-editing-scenes.md): the shadow pass's vertex shader, the given culling, the mesh
+// pipeline's reversed-Z depth test, and the pick pixel shader for the given coverage. Transparent
+// drawables are drawn with it too, as if they were opaque. Fails with PipelineCreationFailed.
+[[nodiscard]] std::expected<ComPtr<ID3D12PipelineState>, Error>
+createPickPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature, DXGI_FORMAT idFormat,
+                   DXGI_FORMAT depthFormat, Coverage coverage, Culling culling);
 
 // The pipeline that draws the environment behind the scene into a render target and a depth buffer
 // of the given formats with one full-screen triangle at depth 0: no input layout, no culling, and a

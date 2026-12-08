@@ -23,8 +23,9 @@ namespace real::editor {
 // Decides, as arbitrateInput(const InputOwnershipFacts&) does, whether a camera drag or the tool UI
 // gets this frame's input, from platform's input state and what the tool UI wants. Updates drag to
 // the camera drag that runs this frame and returns what else was decided: whether the
-// application's shortcuts apply and whether the wheel dollies. The right button flies, Alt with
-// the left button orbits and the middle button pans. Every drag is mouse capture, so the mouse can
+// application's shortcuts apply, whether the wheel dollies and whether a click picks. The right
+// button flies, Alt with the left button orbits, the middle button pans and the left button
+// without Alt picks. Every drag is mouse capture, so the mouse can
 // turn the camera past the window's edges; since capture alone does not tell which drag runs, drag
 // remembers it. If capture fails, or the window loses focus and the platform ends it, the drag
 // ends and its button has to be pressed again. While the mouse is captured the tool UI gets

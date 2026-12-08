@@ -352,3 +352,48 @@ TEST_CASE("Input ownership: the wheel dollies only over the scene while no drag 
         CHECK_FALSE(arbitrateInput({.drag = CameraDrag::Orbit}).wheelDollies);
     }
 }
+
+TEST_CASE("Input ownership: a click picks only over the scene while no drag runs",
+          "[editor][input_ownership]") {
+    // The pick button is the orbit button, so a press of it is both.
+    SECTION("over the scene") {
+        const auto ownership = arbitrateInput(
+            {.orbitButtonPressed = true, .orbitButtonHeld = true, .pickButtonPressed = true});
+
+        CHECK(ownership.picks);
+        CHECK(ownership.drag == CameraDrag::None);
+    }
+    SECTION("not without a press") {
+        CHECK_FALSE(arbitrateInput({}).picks);
+        CHECK_FALSE(arbitrateInput({.orbitButtonHeld = true}).picks);
+    }
+    SECTION("not over a panel, which gets the click") {
+        CHECK_FALSE(arbitrateInput({.orbitButtonPressed = true,
+                                    .orbitButtonHeld = true,
+                                    .pickButtonPressed = true,
+                                    .toolUiWantsMouse = true})
+                        .picks);
+    }
+    SECTION("not when the press starts an orbit") {
+        const auto ownership = arbitrateInput({.orbitButtonPressed = true,
+                                               .orbitButtonHeld = true,
+                                               .orbitModifierHeld = true,
+                                               .pickButtonPressed = true});
+
+        CHECK(ownership.drag == CameraDrag::Orbit);
+        CHECK_FALSE(ownership.picks);
+    }
+    SECTION("not while another drag runs, or in the frame it ends") {
+        CHECK_FALSE(arbitrateInput({.drag = CameraDrag::Fly,
+                                    .flyButtonHeld = true,
+                                    .orbitButtonPressed = true,
+                                    .orbitButtonHeld = true,
+                                    .pickButtonPressed = true})
+                        .picks);
+        CHECK_FALSE(arbitrateInput({.drag = CameraDrag::Pan,
+                                    .orbitButtonPressed = true,
+                                    .orbitButtonHeld = true,
+                                    .pickButtonPressed = true})
+                        .picks);
+    }
+}

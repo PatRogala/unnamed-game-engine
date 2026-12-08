@@ -322,6 +322,12 @@ the wheel dollies. The Lighting panel and the stats overlay are the sandbox's. A
 be loaded is logged as an error and named in a message in the middle of the window, which *OK* or
 Enter dismisses; no object is added for it, and the editor runs on. Closing the window quits.
 
+Clicking an object in the window with the left mouse button, without Alt, selects it, and
+clicking where no object is drawn clears the selection. The object picked is the one drawn
+nearest the camera under the cursor, exactly as drawn: through a cut-out's hole the click picks
+what lies behind it, and a transparent object is picked as if it were opaque. The selection
+changes a frame or two after the click, once the GPU has answered.
+
 The Outliner panel, in the top-left corner, lists every object by name in the order they were
 added. Clicking one makes it the selection; clicking the empty space below the list clears it. The
 Inspector panel below it shows the selection's name and its transform as a position in metres, a

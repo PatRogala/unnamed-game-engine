@@ -74,6 +74,10 @@ constexpr DXGI_FORMAT kHdrTargetFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 // the clear takes the fast path for the value it was created with. An alpha of 0 marks where
 // nothing is drawn; the tone map pass puts the frame's clear colour there.
 constexpr std::array kHdrTargetClearColor{0.0F, 0.0F, 0.0F, 0.0F};
+// Picking draws each drawable's object ID into an ID target of 32-bit unsigned integers, cleared to
+// 0, which means none (docs/adr/0031-editing-scenes.md).
+constexpr DXGI_FORMAT kIdTargetFormat = DXGI_FORMAT_R32_UINT;
+constexpr std::array kIdTargetClearColor{0.0F, 0.0F, 0.0F, 0.0F};
 // The directional light's shadow map is a depth buffer that the mesh pipeline's pixel shader also
 // samples, so its memory is typeless: written through a depth view, read through a float one. It
 // is cleared to 0 like the camera's, which with reversed-Z means nothing blocks the light
@@ -103,9 +107,15 @@ constexpr UINT kFirstCascadeViewIndex = 1;
 constexpr auto kCascadeLayerCount = static_cast<UINT>(kCascadeCount);
 constexpr UINT kDepthStencilViewCount = kFirstCascadeViewIndex + kCascadeLayerCount;
 // The RTV heap holds one sRGB view per back buffer, then one tool UI view per back buffer, then
-// the high dynamic range target's view.
+// the high dynamic range target's view, then the ID target's.
 constexpr UINT kHdrTargetViewIndex = 2 * kBackBufferCount;
-constexpr UINT kRenderTargetViewCount = kHdrTargetViewIndex + 1;
+constexpr UINT kIdTargetViewIndex = kHdrTargetViewIndex + 1;
+constexpr UINT kRenderTargetViewCount = kIdTargetViewIndex + 1;
+// Each frame slot copies its picked pixel into its own part of one readback buffer, at an offset a
+// copy from a texture may start at, in a row as long as such a copy's rows must be.
+constexpr UINT64 kPickReadbackStride = D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT;
+constexpr UINT kPickReadbackRowPitch = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
+static_assert(kPickReadbackRowPitch <= kPickReadbackStride);
 // Each frame slot has two timestamp queries: one when the GPU starts the frame's commands, one
 // when it has finished them.
 constexpr UINT kTimestampsPerFrame = 2;
@@ -125,7 +135,7 @@ static_assert(offsetof(Vertex, tangent) == 8 * sizeof(float));
 // glm::mat4 is stored, and the row-major 3x4 one as three 16-byte rows, which worldFromLocal holds
 // as its columns; then the base colour in the next 16-byte row, the scalars after it, four to a
 // row, the emissive luminance with the normal scale in the row after, and the normal texture's
-// index and the alpha cutoff starting one more. See
+// index, the alpha cutoff and the object ID starting one more. See
 // docs/adr/0014-camera-and-transforms-on-the-gpu.md.
 struct DrawConstants {
     glm::mat4 clipFromLocal{1.0F};
@@ -144,9 +154,10 @@ struct DrawConstants {
     float normalScale = 1.0F;
     std::uint32_t normalTextureIndex = 0;
     float alphaCutoff = 0.5F;
+    std::uint32_t objectId = 0;
 };
 static_assert(std::is_trivially_copyable_v<DrawConstants>);
-static_assert(sizeof(DrawConstants) == 46 * sizeof(std::uint32_t));
+static_assert(sizeof(DrawConstants) == 47 * sizeof(std::uint32_t));
 static_assert(offsetof(DrawConstants, clipFromLocal) == 0);
 static_assert(offsetof(DrawConstants, worldFromLocal) == 16 * sizeof(float));
 static_assert(offsetof(DrawConstants, baseColor) == 28 * sizeof(float));
@@ -162,6 +173,7 @@ static_assert(offsetof(DrawConstants, emissive) == 40 * sizeof(float));
 static_assert(offsetof(DrawConstants, normalScale) == 43 * sizeof(float));
 static_assert(offsetof(DrawConstants, normalTextureIndex) == 44 * sizeof(float));
 static_assert(offsetof(DrawConstants, alphaCutoff) == 45 * sizeof(float));
+static_assert(offsetof(DrawConstants, objectId) == 46 * sizeof(float));
 static_assert(sizeof(DrawConstants) / sizeof(std::uint32_t) == detail::kDrawConstantCount);
 
 // The constants of one frame, which the pixel shader reads from a constant buffer as its own
@@ -309,6 +321,11 @@ struct FrameSlot {
     UINT64 fenceValue = 0;
     // Whether the slot's previous frame wrote timestamps that have not been read yet.
     bool hasTimestamps = false;
+    // Whether the slot's previous frame picked a pixel whose answer has not been reported yet, and
+    // whether it copied that pixel into its part of the pick readback buffer. A pixel outside the
+    // frame is not copied, and picks 0.
+    bool hasPick = false;
+    bool pickCopied = false;
 };
 
 // GPU memory a mesh, texture or environment holds, and the index in the shader heap of the view
@@ -417,6 +434,14 @@ struct RendererState {
     // The index in the shader heap of the view the tone map pass reads it through. Held for as
     // long as the renderer exists, and rewritten when the target is recreated.
     UINT hdrTargetDescriptor = 0;
+    // The ID target picking draws object IDs into, the size of the back buffers and shared by
+    // every frame like the depth buffer. Between frames it is in the render-target layout; a frame
+    // that picks moves it to the copy-source layout to copy its pixel out, and back.
+    ComPtr<ID3D12Resource> idTarget;
+    // One part per frame slot, kPickReadbackStride bytes apart, in memory the CPU reads, which a
+    // frame that picks copies its pixel into. The CPU reads a slot's part once the GPU has finished
+    // its frame.
+    ComPtr<ID3D12Resource> pickReadback;
     // The directional light's shadow maps, one layer of an array per cascade, each shadowMapSize
     // texels square, kept for as long as the renderer exists. Between frames the array is in the
     // depth-write layout; a frame with shadows moves it to the shader-resource layout for the scene
@@ -461,6 +486,8 @@ struct RendererState {
     DrawablePipelines shadowPipelines;
     // Transparent drawables' pipelines, indexed by the Face each draws; they cast no shadows.
     std::array<ComPtr<ID3D12PipelineState>, kFaceCount> transparentPipelines;
+    // The pipelines picking draws object IDs with; transparent drawables use the opaque ones.
+    DrawablePipelines pickPipelines;
     // The frame's transparent drawables, sorted; kept between frames so that its memory is reused.
     std::vector<SortedTransparent> sortedTransparents;
     // The depth bias shadowPipelines were created with, part of their pipeline state.
@@ -1021,6 +1048,60 @@ std::expected<void, HRESULT> createHdrTarget(detail::RendererState& state, glm::
     return {};
 }
 
+// Creates an ID target of the given size and its render-target view, replacing any earlier one.
+// The GPU must have finished with the earlier one.
+std::expected<void, HRESULT> createIdTarget(detail::RendererState& state, glm::ivec2 size) {
+    // Enhanced Barriers' creation call, which takes a layout rather than a legacy state
+    // (docs/adr/0007-direct3d-12-on-windows.md).
+    ComPtr<ID3D12Device10> device10;
+    if (const HRESULT result = state.device.As(&device10); FAILED(result)) {
+        return std::unexpected(result);
+    }
+    const D3D12_HEAP_PROPERTIES heap{
+        .Type = D3D12_HEAP_TYPE_DEFAULT,
+        .CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
+        .MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN,
+        .CreationNodeMask = 0,
+        .VisibleNodeMask = 0,
+    };
+    const D3D12_RESOURCE_DESC1 desc{
+        .Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        .Alignment = 0,
+        .Width = static_cast<UINT64>(size.x),
+        .Height = static_cast<UINT>(size.y),
+        .DepthOrArraySize = 1,
+        .MipLevels = 1,
+        .Format = kIdTargetFormat,
+        .SampleDesc = {.Count = 1, .Quality = 0},
+        .Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN,
+        .Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+        .SamplerFeedbackMipRegion = {.Width = 0, .Height = 0, .Depth = 0},
+    };
+    // Clearing to another value than the one given here is a validation warning.
+    const D3D12_CLEAR_VALUE clearValue{
+        .Format = kIdTargetFormat,
+        .Color = {kIdTargetClearColor.at(0), kIdTargetClearColor.at(1), kIdTargetClearColor.at(2),
+                  kIdTargetClearColor.at(3)},
+    };
+    ComPtr<ID3D12Resource> target;
+    if (const HRESULT result = device10->CreateCommittedResource3(
+            &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_BARRIER_LAYOUT_RENDER_TARGET, &clearValue,
+            nullptr, 0, nullptr, IID_PPV_ARGS(&target));
+        FAILED(result)) {
+        return std::unexpected(result);
+    }
+    target->SetName(L"id target");
+
+    const D3D12_RENDER_TARGET_VIEW_DESC view{
+        .Format = kIdTargetFormat,
+        .ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D,
+        .Texture2D = {.MipSlice = 0, .PlaneSlice = 0},
+    };
+    state.device->CreateRenderTargetView(target.Get(), &view, rtvAt(state, kIdTargetViewIndex));
+    state.idTarget = std::move(target);
+    return {};
+}
+
 // Creates the directional light's shadow maps, one layer of an array per cascade, each size texels
 // square, with a view of each layer the shadow pass draws into it through and the view of the whole
 // array the mesh pipeline samples it through. Fails with PipelineCreationFailed, as it is part of
@@ -1273,6 +1354,17 @@ std::expected<void, Error> createDrawingResources(detail::RendererState& state) 
         return std::unexpected(backgroundPipeline.error());
     }
     state.backgroundPipeline = std::move(*backgroundPipeline);
+    for (const detail::Coverage coverage : kCoverages) {
+        for (const detail::Culling culling : kCullings) {
+            auto pipeline =
+                detail::createPickPipeline(*state.device.Get(), *state.rootSignature.Get(),
+                                           kIdTargetFormat, kDepthFormat, coverage, culling);
+            if (!pipeline) {
+                return std::unexpected(pipeline.error());
+            }
+            pipelineAt(state.pickPipelines, coverage, culling) = std::move(*pipeline);
+        }
+    }
     auto toneMapPipeline = detail::createToneMapPipeline(
         *state.device.Get(), *state.rootSignature.Get(), kBackBufferViewFormat);
     if (!toneMapPipeline) {
@@ -1310,7 +1402,7 @@ std::expected<void, Error> createDrawingResources(detail::RendererState& state) 
 }
 
 // ResizeBuffers needs every reference to the old buffers released and the GPU done with them.
-// The depth buffer and the high dynamic range target follow the back buffers' size.
+// The depth buffer, the high dynamic range target and the ID target follow the back buffers' size.
 std::expected<void, Error> resizeSwapChain(detail::RendererState& state, glm::ivec2 pixelSize) {
     state.waitForFence(state.lastFenceValue);
     for (ComPtr<ID3D12Resource>& buffer : state.backBuffers) {
@@ -1318,6 +1410,7 @@ std::expected<void, Error> resizeSwapChain(detail::RendererState& state, glm::iv
     }
     state.depthBuffer.Reset();
     state.hdrTarget.Reset();
+    state.idTarget.Reset();
     if (const HRESULT result =
             state.swapChain->ResizeBuffers(0, static_cast<UINT>(pixelSize.x),
                                            static_cast<UINT>(pixelSize.y), DXGI_FORMAT_UNKNOWN, 0);
@@ -1335,6 +1428,10 @@ std::expected<void, Error> resizeSwapChain(detail::RendererState& state, glm::iv
     }
     if (auto hdr = createHdrTarget(state, pixelSize); !hdr) {
         const Error error = frameFailure(state, "CreateCommittedResource3", hdr.error());
+        return std::unexpected(error == Error::DeviceLost ? error : Error::SwapChainCreationFailed);
+    }
+    if (auto ids = createIdTarget(state, pixelSize); !ids) {
+        const Error error = frameFailure(state, "CreateCommittedResource3", ids.error());
         return std::unexpected(error == Error::DeviceLost ? error : Error::SwapChainCreationFailed);
     }
     state.swapChainSize = pixelSize;
@@ -2522,6 +2619,22 @@ std::expected<void, Error> createFrameConstants(detail::RendererState& state) {
     return {};
 }
 
+// Creates the buffer each frame slot copies its picked pixel into. Fails with
+// PipelineCreationFailed, as it is part of what drawing needs.
+std::expected<void, Error> createPickReadback(detail::RendererState& state) {
+    // A buffer in a readback heap must be created ready to be copied into, and stays that way.
+    auto buffer =
+        createBuffer(state, D3D12_HEAP_TYPE_READBACK, kPickReadbackStride * kFramesInFlight,
+                     D3D12_RESOURCE_STATE_COPY_DEST);
+    if (!buffer) {
+        REAL_LOG_ERROR(Render, "could not create the pick readback: {}", describe(buffer.error()));
+        return std::unexpected(Error::PipelineCreationFailed);
+    }
+    (*buffer)->SetName(L"pick readback");
+    state.pickReadback = std::move(*buffer);
+    return {};
+}
+
 // The frame's environment, checked to be one this renderer made; nothing if it has none.
 const detail::EnvironmentState* frameEnvironment(const detail::RendererState& state,
                                                  const FrameDesc& frame) {
@@ -2857,6 +2970,82 @@ void recordTransparentDrawables(detail::RendererState& state, const FrameDesc& f
     }
 }
 
+// Whether the pixel lies within a target of the given size.
+bool isInside(glm::ivec2 pixel, glm::ivec2 size) {
+    return pixel.x >= 0 && pixel.y >= 0 && pixel.x < size.x && pixel.y < size.y;
+}
+
+// Records picking the pixel (docs/adr/0031-editing-scenes.md): clearing the ID target and the depth
+// buffer, which the scene no longer needs, drawing every drawable's object ID into them, nearest
+// winning, and copying the pixel into the slot's part of the pick readback buffer. The pixel must
+// lie within the ID target. recordRootSetup() and a viewport covering the whole target must have
+// been recorded.
+void recordPick(detail::RendererState& state, const FrameDesc& frame, UINT slotIndex,
+                glm::ivec2 pixel) {
+    ID3D12GraphicsCommandList7& list = *state.commandList.Get();
+    // Every frame leaves the ID target in the render-target layout, and nothing earlier in this
+    // list has used it, so it needs no barrier here.
+    const D3D12_CPU_DESCRIPTOR_HANDLE idTarget = rtvAt(state, kIdTargetViewIndex);
+    const D3D12_CPU_DESCRIPTOR_HANDLE depth = dsvAt(state, kDepthBufferViewIndex);
+    list.ClearRenderTargetView(idTarget, kIdTargetClearColor.data(), 0, nullptr);
+    list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, kDepthClearValue, 0, 0, nullptr);
+    list.OMSetRenderTargets(1, &idTarget, FALSE, &depth);
+    list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+
+    const glm::mat4 clipFromWorld = clipFromWorldFor(state, frame);
+    for (const Drawable& drawable : frame.drawables) {
+        const detail::MeshState* const mesh = drawnMesh(state, drawable);
+        if (mesh == nullptr) {
+            continue;
+        }
+        const Material& material = drawable.material;
+        // A transparent drawable is picked as if it were opaque, wherever it is drawn at all.
+        const detail::Coverage coverage = material.alphaMode == AlphaMode::Cutout
+                                              ? detail::Coverage::CutOut
+                                              : detail::Coverage::Ignored;
+        const detail::Culling culling =
+            material.doubleSided ? detail::Culling::None : detail::Culling::BackFaces;
+        list.SetPipelineState(pipelineAt(state.pickPipelines, coverage, culling).Get());
+        // The vertex shader reads the first two, the cut-out pixel shader the coverage's, and
+        // every pixel shader the object ID.
+        const DrawConstants constants{.clipFromLocal = clipFromWorld * drawable.transform,
+                                      .baseColor = material.baseColor,
+                                      .vertexBufferIndex = mesh->vertexDescriptor,
+                                      .baseColorTextureIndex = multiplyingTexture(
+                                          state, material.baseColorTexture, ColorEncoding::Srgb),
+                                      .alphaCutoff = material.alphaCutoff,
+                                      .objectId = drawable.objectId};
+        list.SetGraphicsRoot32BitConstants(detail::kDrawConstantsParameter,
+                                           detail::kDrawConstantCount, &constants, 0);
+        list.IASetIndexBuffer(&mesh->indexView);
+        list.DrawIndexedInstanced(mesh->indexCount, 1, 0, 0, 0);
+    }
+
+    ID3D12Resource& target = *state.idTarget.Get();
+    recordBarrier(list, target, kDrawing, kCopying);
+    const D3D12_TEXTURE_COPY_LOCATION destination{
+        .pResource = state.pickReadback.Get(),
+        .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+        .PlacedFootprint = {.Offset = kPickReadbackStride * slotIndex,
+                            .Footprint = {.Format = kIdTargetFormat,
+                                          .Width = 1,
+                                          .Height = 1,
+                                          .Depth = 1,
+                                          .RowPitch = kPickReadbackRowPitch}},
+    };
+    const D3D12_TEXTURE_COPY_LOCATION source{
+        .pResource = &target,
+        .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+        .SubresourceIndex = 0,
+    };
+    const auto x = static_cast<UINT>(pixel.x);
+    const auto y = static_cast<UINT>(pixel.y);
+    const D3D12_BOX box{
+        .left = x, .top = y, .front = 0, .right = x + 1, .bottom = y + 1, .back = 1};
+    list.CopyTextureRegion(&destination, 0, 0, 0, &source, &box);
+    recordBarrier(list, target, kCopying, kWaitingToDraw);
+}
+
 // The environment the frame shows behind the scene, if it has one and shows it.
 const detail::EnvironmentState* shownEnvironment(const detail::RendererState& state,
                                                  const FrameDesc& frame) {
@@ -2931,8 +3120,9 @@ void recordToolUi(detail::RendererState& state, ImDrawData& ui,
 // Records writing the frame's constants, drawing the cascades' shadow maps if the frame has
 // shadows, clearing the high dynamic range target and the depth buffer, drawing the frame's opaque
 // and cut-out drawables into them, the environment behind them if it is shown, and the transparent
-// drawables over both, tone mapping the result into the current back buffer over the clear colour,
-// drawing the tool UI over it and, if a readback is given, copying the back buffer there.
+// drawables over both, picking the frame's pixel if it has one, tone mapping the result into the
+// current back buffer over the clear colour, drawing the tool UI over it and, if a readback is
+// given, copying the back buffer there.
 std::expected<void, Error> recordFrame(detail::RendererState& state, detail::FrameSlot& slot,
                                        UINT slotIndex, const FrameDesc& frame,
                                        const Readback* readback) {
@@ -2981,6 +3171,11 @@ std::expected<void, Error> recordFrame(detail::RendererState& state, detail::Fra
     }
     if (!frame.drawables.empty()) {
         recordTransparentDrawables(state, frame);
+    }
+    slot.hasPick = frame.pick.has_value();
+    slot.pickCopied = slot.hasPick && isInside(*frame.pick, state.swapChainSize);
+    if (slot.pickCopied) {
+        recordPick(state, frame, slotIndex, *frame.pick);
     }
     if (drawsShadows) {
         recordBarrier(list, *state.shadowMap.Get(), kSamplingShadows, kWaitingForShadows);
@@ -3064,10 +3259,36 @@ readGpuTime(detail::RendererState& state, detail::FrameSlot& slot, UINT slotInde
         std::chrono::duration<double>(seconds));
 }
 
+// What the slot's previous frame picked, if it picked a pixel whose answer has not been reported.
+// The GPU must have finished that frame.
+std::expected<std::optional<std::uint32_t>, Error>
+readPick(detail::RendererState& state, detail::FrameSlot& slot, UINT slotIndex) {
+    if (!slot.hasPick) {
+        return std::nullopt;
+    }
+    slot.hasPick = false;
+    if (!slot.pickCopied) {
+        return 0U;
+    }
+    const auto firstByte = static_cast<std::size_t>(kPickReadbackStride * slotIndex);
+    const D3D12_RANGE readRange{.Begin = firstByte, .End = firstByte + sizeof(std::uint32_t)};
+    void* mapped = nullptr;
+    if (const HRESULT result = state.pickReadback->Map(0, &readRange, &mapped); FAILED(result)) {
+        return std::unexpected(frameFailure(state, "ID3D12Resource::Map", result));
+    }
+    std::uint32_t picked = 0;
+    std::memcpy(&picked, static_cast<const std::byte*>(mapped) + firstByte, sizeof(picked));
+    // An empty written range tells Direct3D the CPU wrote nothing.
+    const D3D12_RANGE writtenRange{.Begin = 0, .End = 0};
+    state.pickReadback->Unmap(0, &writtenRange);
+    return picked;
+}
+
 // Records, submits, and presents one frame, with an optional copy for a frame capture. Returns
-// the GPU time of the frame the same frame slot held before, if it has one.
-std::expected<std::optional<std::chrono::nanoseconds>, Error>
-submitFrame(detail::RendererState& state, const FrameDesc& frame, const Readback* readback) {
+// the GPU time of the frame the same frame slot held before, and what it picked, if it has either;
+// the report's wait time is left for the caller.
+std::expected<FrameReport, Error> submitFrame(detail::RendererState& state, const FrameDesc& frame,
+                                              const Readback* readback) {
     REAL_ASSERT(frame.ui == nullptr || state.toolUi != nullptr,
                 "FrameDesc::ui needs a renderer created with RendererDesc::toolUi");
     const auto slotIndex = static_cast<UINT>(state.frameNumber % kFramesInFlight);
@@ -3079,6 +3300,10 @@ submitFrame(detail::RendererState& state, const FrameDesc& frame, const Readback
     const auto gpuTime = readGpuTime(state, slot, slotIndex);
     if (!gpuTime) {
         return std::unexpected(gpuTime.error());
+    }
+    const auto picked = readPick(state, slot, slotIndex);
+    if (!picked) {
+        return std::unexpected(picked.error());
     }
     if (auto recorded = recordFrame(state, slot, slotIndex, frame, readback); !recorded) {
         return std::unexpected(recorded.error());
@@ -3107,7 +3332,7 @@ submitFrame(detail::RendererState& state, const FrameDesc& frame, const Readback
     }
     slot.fenceValue = state.lastFenceValue;
     ++state.frameNumber;
-    return *gpuTime;
+    return FrameReport{.gpuTime = *gpuTime, .pickedObject = *picked};
 }
 
 } // namespace
@@ -3171,6 +3396,13 @@ std::expected<Renderer, Error> Renderer::create(const platform::Window& window,
                        describe(hdr.error()));
         return std::unexpected(Error::PipelineCreationFailed);
     }
+    if (auto ids = createIdTarget(*state, state->swapChainSize); !ids) {
+        REAL_LOG_ERROR(Render, "could not create the ID target: {}", describe(ids.error()));
+        return std::unexpected(Error::PipelineCreationFailed);
+    }
+    if (auto readback = createPickReadback(*state); !readback) {
+        return std::unexpected(readback.error());
+    }
     if (auto shadowMap = createShadowMap(*state, desc.shadowMapSize); !shadowMap) {
         return std::unexpected(shadowMap.error());
     }
@@ -3227,11 +3459,11 @@ std::expected<FrameReport, Error> Renderer::renderFrame(const FrameDesc& frame) 
     if (!*drawable) {
         return FrameReport{.gpuTime = std::nullopt, .waitTime = state.waitTime};
     }
-    const auto gpuTime = submitFrame(state, frame, nullptr);
-    if (!gpuTime) {
-        return std::unexpected(gpuTime.error());
+    auto report = submitFrame(state, frame, nullptr);
+    if (report) {
+        report->waitTime = state.waitTime;
     }
-    return FrameReport{.gpuTime = *gpuTime, .waitTime = state.waitTime};
+    return report;
 }
 
 std::expected<FrameCapture, Error> Renderer::captureFrame(const FrameDesc& frame) {
@@ -3252,13 +3484,14 @@ std::expected<FrameCapture, Error> Renderer::captureFrame(const FrameDesc& frame
     if (!readback) {
         return std::unexpected(readback.error());
     }
-    const auto gpuTime = submitFrame(state, frame, &*readback);
-    if (!gpuTime) {
-        return std::unexpected(gpuTime.error());
+    const auto report = submitFrame(state, frame, &*readback);
+    if (!report) {
+        return std::unexpected(report.error());
     }
     state.waitForFence(state.lastFenceValue);
-    return readPixels(state, *readback).transform([&state, &gpuTime](FrameCapture capture) {
-        capture.report = {.gpuTime = *gpuTime, .waitTime = state.waitTime};
+    return readPixels(state, *readback).transform([&state, &report](FrameCapture capture) {
+        capture.report = *report;
+        capture.report.waitTime = state.waitTime;
         return capture;
     });
 }

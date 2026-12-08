@@ -22,6 +22,8 @@
 #include "shaders/kMeshTransparentPixelShader.h"
 #include "shaders/kMeshVertexShader.h"
 #include "shaders/kPanoramaToCubeShader.h"
+#include "shaders/kPickCutoutPixelShader.h"
+#include "shaders/kPickPixelShader.h"
 #include "shaders/kPrefilterSpecularShader.h"
 #include "shaders/kShadowCutoutPixelShader.h"
 #include "shaders/kShadowVertexShader.h"
@@ -353,6 +355,20 @@ createShadowPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
     desc.RasterizerState.DepthBiasClamp = 0.0F;
     return createPipeline(device, desc,
                           drawablePipelineName(coverage, culling, L"shadow pipeline").c_str());
+}
+
+std::expected<ComPtr<ID3D12PipelineState>, Error>
+createPickPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature, DXGI_FORMAT idFormat,
+                   DXGI_FORMAT depthFormat, Coverage coverage, Culling culling) {
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = meshPipelineDesc(rootSignature, depthFormat);
+    desc.VS = bytecode(kShadowVertexShader);
+    desc.PS = coverage == Coverage::CutOut ? bytecode(kPickCutoutPixelShader)
+                                           : bytecode(kPickPixelShader);
+    desc.NumRenderTargets = 1;
+    desc.RTVFormats[0] = idFormat;
+    desc.RasterizerState.CullMode = cullMode(culling);
+    return createPipeline(device, desc,
+                          drawablePipelineName(coverage, culling, L"pick pipeline").c_str());
 }
 
 std::expected<ComPtr<ID3D12PipelineState>, Error>

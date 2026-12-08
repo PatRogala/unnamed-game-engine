@@ -38,6 +38,7 @@ InputOwnership arbitrateInput(platform::Platform& platform, CameraDrag& drag) {
          .orbitModifierHeld = input.isHeld(Key::LeftAlt) || input.isHeld(Key::RightAlt),
          .panButtonPressed = input.wasPressed(MouseButton::Middle),
          .panButtonHeld = input.isHeld(MouseButton::Middle),
+         .pickButtonPressed = input.wasPressed(MouseButton::Left),
          .toolUiWantsMouse = io.WantCaptureMouse,
          .toolUiWantsKeyboard = io.WantCaptureKeyboard});
 
