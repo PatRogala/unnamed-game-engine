@@ -54,6 +54,20 @@ real_set_warnings(real_engine_tests)
 
 catch_discover_tests(real_engine_tests)
 
+# The scene's tests link real::scene alone, without real::engine, which proves that the scene subsystem
+# links without render (docs/adr/0031-editing-scenes.md).
+add_executable(real_scene_tests
+    scene_tests.cpp)
+
+target_link_libraries(real_scene_tests
+    PRIVATE
+        real::scene
+        Catch2::Catch2WithMain)
+
+real_set_warnings(real_scene_tests)
+
+catch_discover_tests(real_scene_tests)
+
 # Tests that create a renderer. They need a real (hidden) window and a GPU that meets the engine's
 # baseline, so they live apart from real_engine_tests, which runs on CI. The gpu label lets CI
 # leave them out, as it does sandbox.lifecycle.

@@ -7,6 +7,43 @@ find_package(SDL3 CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
 find_package(Stb REQUIRED)
 
+# GLM with the engine's configuration. Every project target that uses GLM links this rather than
+# glm::glm, so that every translation unit sees the same GLM configuration. XYZW_ONLY declares vector
+# components as plain members instead of x/r/s unions (docs/adr/0005-glm-for-math.md).
+# DEPTH_ZERO_TO_ONE makes projections map depth to [0, 1], as Vulkan and Direct3D expect
+# (docs/adr/0006-math-conventions.md).
+add_library(real_glm INTERFACE)
+
+target_link_libraries(real_glm
+    INTERFACE
+        glm::glm)
+
+target_compile_definitions(real_glm
+    INTERFACE
+        GLM_FORCE_XYZW_ONLY
+        GLM_FORCE_DEPTH_ZERO_TO_ONE)
+
+# The scene subsystem: data only, so it depends on GLM and nothing else of the engine's
+# (docs/adr/0031-editing-scenes.md). It is its own library, apart from real_engine, so that a
+# program can use scenes without linking render, platform or tool_ui, and the scene's tests prove
+# it does not need them.
+add_library(real_scene STATIC
+    scene/scene.cpp)
+
+add_library(real::scene ALIAS real_scene)
+
+target_include_directories(real_scene
+    PUBLIC
+        "${PROJECT_SOURCE_DIR}/include")
+
+target_compile_features(real_scene PUBLIC cxx_std_23)
+
+target_link_libraries(real_scene
+    PUBLIC
+        real_glm)
+
+real_set_warnings(real_scene)
+
 add_library(real_engine STATIC
     assert.cpp
     asset/error.cpp
@@ -60,10 +97,14 @@ target_link_libraries(real_engine
     PUBLIC
         spdlog::spdlog)
 
-# PUBLIC because the platform headers use GLM vectors for sizes and positions.
+# PUBLIC because the platform headers use GLM vectors for sizes and positions, and the scene's
+# headers use GLM matrices. real::scene is a separate target so that it links without render,
+# platform or tool_ui (docs/adr/0031-editing-scenes.md); every engine subsystem still comes with
+# real::engine.
 target_link_libraries(real_engine
     PUBLIC
-        glm::glm)
+        real_glm
+        real::scene)
 
 # PUBLIC because applications build the tool UI with ImGui's own functions, and FrameDesc carries
 # ImGui's draw data. The port also builds ImGui's SDL3 and Direct3D 12 backends, which only
@@ -129,16 +170,6 @@ target_link_libraries(real_engine
         d3d12
         dxgi
         dxguid)
-
-# PUBLIC so that every translation unit that includes GLM alongside the engine sees
-# the same GLM configuration. XYZW_ONLY declares vector components as plain members
-# instead of x/r/s unions (docs/adr/0005-glm-for-math.md). DEPTH_ZERO_TO_ONE makes
-# projections map depth to [0, 1], as Vulkan and Direct3D expect
-# (docs/adr/0006-math-conventions.md).
-target_compile_definitions(real_engine
-    PUBLIC
-        GLM_FORCE_XYZW_ONLY
-        GLM_FORCE_DEPTH_ZERO_TO_ONE)
 
 # PUBLIC because the assertion macros expand in the code that uses them. Every
 # translation unit must see the same value: inline functions that assert would

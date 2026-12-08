@@ -312,15 +312,15 @@ sandbox's frame.
 
 ## Layout
 
-| Path        | Contents                                                    |
-|-------------|-------------------------------------------------------------|
-| `include/`  | Public engine headers, under `include/real/`.               |
-| `src/`      | Engine implementation (`real_engine` static library).       |
-| `tests/`    | Catch2 unit tests.                                          |
-| `cmake/`    | CMake helper modules (e.g. warnings, Agility SDK, shaders). |
-| `assets/`   | Runtime assets; `assets/README.md` gives their licences.    |
-| `examples/` | Sample applications using the engine.                       |
-| `apps/`     | The application the engine is developed against.            |
+| Path        | Contents                                                                 |
+|-------------|--------------------------------------------------------------------------|
+| `include/`  | Public engine headers, under `include/real/`.                            |
+| `src/`      | Engine implementation (`real_engine` and `real_scene` static libraries). |
+| `tests/`    | Catch2 unit tests.                                                       |
+| `cmake/`    | CMake helper modules (e.g. warnings, Agility SDK, shaders).              |
+| `assets/`   | Runtime assets; `assets/README.md` gives their licences.                 |
+| `examples/` | Sample applications using the engine.                                    |
+| `apps/`     | The application the engine is developed against.                         |
 
 ## Code style
 

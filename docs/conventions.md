@@ -87,9 +87,10 @@ See [ADR-0005](adr/0005-glm-for-math.md).
   is not defined, so `glm/gtx/*` does not compile.
 - Vector components are `x`, `y`, `z`, `w`, also for colors: `GLM_FORCE_XYZW_ONLY` removes the
   `rgba` and `stpq` names.
-- GLM's configuration macros (`GLM_FORCE_*`) are set only as compile definitions of
-  `real::engine` in CMake, never with `#define` in a header, so every translation unit sees the
-  same values.
+- GLM's configuration macros (`GLM_FORCE_*`) are set only as compile definitions of the
+  `real_glm` CMake target, never with `#define` in a header, so every translation unit sees the
+  same values. Project targets that use GLM link `real_glm` (directly, or through `real::engine`
+  or `real::scene`), not `glm::glm`.
 - Coordinate system, units, angles, matrix layout, and projection depth follow
   [`math-conventions.md`](math-conventions.md): right-handed, +Y up, −Z forward, metres,
   radians, column vectors, NDC depth [0, 1], reversed-Z for the camera. Call GLM's unsuffixed projection and view
@@ -144,10 +145,17 @@ COM interfaces (Direct3D 12, DXGI, DXC) are owned by `Microsoft::WRL::ComPtr<T>`
   `real::platform::Window`. Code at the top level of `include/real/` is in `real`.
 - Implementation details that must appear in headers go in a nested `detail` namespace.
 
+## IDs
+
+- An ID that names one thing among many, such as a scene object's `real::scene::ObjectId`, is a
+  scoped enum over a fixed-width integer: `enum class ObjectId : std::uint32_t {};`. It does not
+  mix with plain integers or other IDs without a cast, and it compares and hashes as its number
+  does, so no wrapper class is needed. The value 0 means none, and has a `k` constant of its own.
+
 ## Not yet decided
 
 These are left for the work that needs them:
 
 - CPU-to-GPU data layout: with the first rendering code (see
   [`math-conventions.md`](math-conventions.md#graphics-api-conventions)).
-- Strongly typed IDs and resource handles: when a resource system needs them.
+- Resource handles: when a resource system needs them.
