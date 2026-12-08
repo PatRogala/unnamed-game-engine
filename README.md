@@ -351,6 +351,14 @@ and the scene keeps its old file. A model the scene names that cannot be loaded,
 the editor does not offer, is named in a message: the object stays in the scene, undrawn, and the
 scene has no environment. The window's title names the scene's file, or *Untitled*.
 
+While the scene has **unsaved changes**, the window's title ends in `*`. Adding, deleting,
+duplicating, renaming and transforming objects, and editing the lighting, environment or exposure,
+are changes; a gizmo or slider drag counts once it is let go. Moving the camera, changing the
+selection and showing or hiding panels are not. New, Open and closing the window first ask *Save
+changes to <name>?*: *Save* saves, through Save As for a scene never saved, and then goes on;
+cancelling that dialog, or a failed save, cancels the action, as *Cancel* or Escape does. *Don't
+save* goes on without saving. A run with `--max-frames` never asks.
+
 Clicking an object in the window with the left mouse button, without Alt, selects it, and
 clicking where no object is drawn clears the selection. The object picked is the one drawn
 nearest the camera under the cursor, exactly as drawn: through a cut-out's hole the click picks

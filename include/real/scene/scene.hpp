@@ -29,6 +29,8 @@ struct SceneObject {
     // Places the model in world space. A matrix rather than position, rotation and scale, because
     // that is what both drawing and the gizmo take; the inspector converts it.
     glm::mat4 transform{1.0F};
+
+    bool operator==(const SceneObject&) const = default;
 };
 
 // A flat list of scene objects in the order they were added, and the lighting they are seen in (see
@@ -88,6 +90,9 @@ class Scene {
     [[nodiscard]] const Lighting& lighting() const noexcept {
         return m_lighting;
     }
+
+    // Equal when the objects, in order, the last ID and the lighting are.
+    bool operator==(const Scene&) const = default;
 
   private:
     std::vector<SceneObject>::iterator findObject(ObjectId id);

@@ -104,6 +104,7 @@ add_library(real_engine STATIC
     editor/scene_shortcuts.cpp
     editor/stats_overlay.cpp
     editor/transform_components.cpp
+    editor/unsaved_changes.cpp
     frame_clock.cpp
     frame_stats.cpp
     language_standard.cpp

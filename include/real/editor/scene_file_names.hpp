@@ -20,8 +20,14 @@ inline constexpr std::string_view kSceneFileExtension = ".scene.json";
 // otherwise with all of ".scene.json" added.
 [[nodiscard]] std::filesystem::path withSceneFileExtension(std::filesystem::path path);
 
-// The editor window's title: the scene file's name, or "Untitled" for a scene never saved.
-[[nodiscard]] std::string editorWindowTitle(const std::optional<std::filesystem::path>& sceneFile);
+// What the editor calls the scene in sceneFile: the file's name, or "Untitled" for a scene never
+// saved.
+[[nodiscard]] std::string sceneName(const std::optional<std::filesystem::path>& sceneFile);
+
+// The editor window's title: the scene's name, as sceneName() gives it, and a * at the end while it
+// has unsaved changes.
+[[nodiscard]] std::string editorWindowTitle(const std::optional<std::filesystem::path>& sceneFile,
+                                            bool unsavedChanges);
 
 } // namespace real::editor
 
