@@ -34,7 +34,25 @@ std::optional<render::Environment> makeEnvironment(render::Renderer& renderer,
     return std::move(*environment);
 }
 
+// The index into kEnvironmentChoices of the scene's panorama, if it names one the editor offers.
+std::optional<std::size_t> offeredChoice(const scene::Environment& environment) {
+    return environment.panorama ? environmentChoice(*environment.panorama) : std::nullopt;
+}
+
 } // namespace
+
+std::optional<std::size_t> environmentChoice(std::string_view panorama) {
+    const auto found = std::ranges::find(kEnvironmentChoices, panorama, &EnvironmentChoice::file);
+    if (found == kEnvironmentChoices.end()) {
+        return std::nullopt;
+    }
+    return static_cast<std::size_t>(found - kEnvironmentChoices.begin());
+}
+
+EnvironmentBrightness brightnessOf(const scene::Environment& environment) {
+    return {.illuminance = environment.illuminance,
+            .luminanceCeiling = environment.luminanceCeiling};
+}
 
 Environments createEnvironments(render::Renderer& renderer) {
     Environments environments;
@@ -64,46 +82,51 @@ Environments createEnvironments(render::Renderer& renderer) {
     return environments;
 }
 
-EnvironmentSettings defaultEnvironmentSettings(const Environments& environments) {
+scene::Environment defaultEnvironment(const Environments& environments) {
     const auto made = std::ranges::find_if(
         environments, [](const auto& environment) { return environment.has_value(); });
-    EnvironmentSettings settings;
+    scene::Environment environment;
     if (made != environments.end()) {
-        settings.choice = static_cast<std::size_t>(made - environments.begin());
+        const auto index = static_cast<std::size_t>(made - environments.begin());
+        environment.panorama = std::string{kEnvironmentChoices.at(index).file};
     }
-    return settings;
+    return environment;
 }
 
 const render::Environment* chosenEnvironment(const Environments& environments,
-                                             const EnvironmentSettings& settings) {
-    if (!settings.choice) {
+                                             const scene::Environment& environment) {
+    const std::optional<std::size_t> choice = offeredChoice(environment);
+    if (!choice) {
         return nullptr;
     }
-    const std::optional<LoadedEnvironment>& loaded = environments.at(*settings.choice);
+    const std::optional<LoadedEnvironment>& loaded = environments.at(*choice);
     return loaded ? &loaded->environment : nullptr;
 }
 
 void matchBrightness(render::Renderer& renderer, Environments& environments,
-                     EnvironmentSettings& settings) {
-    if (!settings.choice) {
+                     scene::Environment& environment, EnvironmentBrightness& editedBrightness) {
+    const std::optional<std::size_t> choice = offeredChoice(environment);
+    if (!choice) {
         return;
     }
-    std::optional<LoadedEnvironment>& chosen = environments.at(*settings.choice);
-    if (!chosen || chosen->brightness == settings.brightness) {
+    std::optional<LoadedEnvironment>& chosen = environments.at(*choice);
+    const EnvironmentBrightness wanted = brightnessOf(environment);
+    if (!chosen || chosen->brightness == wanted) {
         return;
     }
     LoadedEnvironment& loaded = *chosen;
-    const char* const name = kEnvironmentChoices.at(*settings.choice).name;
-    auto remade = makeEnvironment(renderer, loaded.panorama, settings.brightness, name);
+    const char* const name = kEnvironmentChoices.at(*choice).name;
+    auto remade = makeEnvironment(renderer, loaded.panorama, wanted, name);
     if (!remade) {
-        settings.brightness = loaded.brightness;
-        settings.editedBrightness = loaded.brightness;
+        environment.illuminance = loaded.brightness.illuminance;
+        environment.luminanceCeiling = loaded.brightness.luminanceCeiling;
+        editedBrightness = loaded.brightness;
         return;
     }
     loaded.environment = std::move(*remade);
-    loaded.brightness = settings.brightness;
+    loaded.brightness = wanted;
     REAL_LOG_INFO(Editor, "environment {} made again at {:.0f} lux, clamped at {}", name,
-                  settings.brightness.illuminance, settings.brightness.luminanceCeiling);
+                  wanted.illuminance, wanted.luminanceCeiling);
 }
 
 } // namespace real::editor

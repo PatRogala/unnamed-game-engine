@@ -1,11 +1,14 @@
+#include "real/scene/lighting.hpp"
 #include "real/scene/scene.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <glm/ext/matrix_transform.hpp>
 #include <glm/mat4x4.hpp>
 #include <glm/vec3.hpp>
 
 #include <filesystem>
+#include <numbers>
 #include <string>
 #include <vector>
 
@@ -17,6 +20,20 @@ using real::scene::SceneObject;
 namespace {
 
 const glm::mat4 kRaised = glm::translate(glm::mat4{1.0F}, glm::vec3{0.0F, 2.0F, 0.0F});
+
+constexpr float kPi = std::numbers::pi_v<float>;
+constexpr double kTolerance = 1e-5;
+
+void requireNear(float actual, float expected) {
+    REQUIRE_THAT(static_cast<double>(actual),
+                 Catch::Matchers::WithinRel(static_cast<double>(expected), kTolerance));
+}
+
+void requireNear(const glm::vec3& actual, const glm::vec3& expected) {
+    requireNear(actual.x, expected.x);
+    requireNear(actual.y, expected.y);
+    requireNear(actual.z, expected.z);
+}
 
 std::vector<ObjectId> idsOf(const Scene& scene) {
     std::vector<ObjectId> ids;
@@ -191,4 +208,60 @@ TEST_CASE("Setting the transform changes only the transform", "[scene]") {
     CHECK(object->name == "Crate");
     CHECK(object->model == std::filesystem::path{"crate.glb"});
     CHECK(object->transform == kRaised);
+}
+
+TEST_CASE("A new scene has the default lighting", "[scene][lighting]") {
+    const Scene scene;
+
+    CHECK(scene.lighting() == real::scene::Lighting{});
+}
+
+TEST_CASE("The default light is a clear noon sun 45 degrees up, to the right of and behind",
+          "[scene][lighting]") {
+    const real::scene::DirectionalLight light;
+
+    requireNear(light.elevation, kPi / 4.0F);
+    requireNear(light.azimuth, kPi * 2.0F / 3.0F);
+    CHECK(light.color == glm::vec3{1.0F, 1.0F, 1.0F});
+    CHECK(light.illuminance == 100'000.0F);
+}
+
+TEST_CASE("The default ambient light is a clear blue sky over a darker, warmer ground",
+          "[scene][lighting]") {
+    const real::scene::AmbientLight ambient;
+
+    requireNear(ambient.skyColor * ambient.skyLuminance, {4'000.0F, 5'000.0F, 6'500.0F});
+    requireNear(ambient.groundColor * ambient.groundLuminance, {2'500.0F, 2'200.0F, 1'800.0F});
+    // The tints' brightest channel is 1, so that the luminance alone says how strong each is.
+    CHECK(ambient.skyColor.z == 1.0F);
+    CHECK(ambient.groundColor.x == 1.0F);
+}
+
+TEST_CASE("The default environment names no panorama, is shown, unturned and clear-sky bright",
+          "[scene][lighting]") {
+    const real::scene::Environment environment;
+
+    CHECK_FALSE(environment.panorama.has_value());
+    CHECK(environment.yaw == 0.0F);
+    CHECK(environment.shown);
+    CHECK(environment.illuminance == 16'000.0F);
+    CHECK(environment.luminanceCeiling == 1.5F);
+}
+
+TEST_CASE("The default exposure suits a clear noon", "[scene][lighting]") {
+    CHECK(real::scene::Lighting{}.ev100 == 15.0F);
+}
+
+TEST_CASE("The lighting is edited in place and leaves the objects alone", "[scene][lighting]") {
+    Scene scene;
+    const ObjectId id = scene.add("Crate", "crate.glb", kRaised);
+
+    scene.lighting().light.illuminance = 2'000.0F;
+    scene.lighting().environment.panorama = "studio.hdr";
+    scene.lighting().ev100 = 12.0F;
+
+    CHECK(scene.lighting().light.illuminance == 2'000.0F);
+    CHECK(scene.lighting().environment.panorama == "studio.hdr");
+    CHECK(scene.lighting().ev100 == 12.0F);
+    CHECK(idsOf(scene) == std::vector<ObjectId>{id});
 }

@@ -1,6 +1,8 @@
 #ifndef REAL_SCENE_SCENE_HPP
 #define REAL_SCENE_SCENE_HPP
 
+#include "real/scene/lighting.hpp"
+
 #include <glm/mat4x4.hpp>
 
 #include <cstdint>
@@ -29,7 +31,8 @@ struct SceneObject {
     glm::mat4 transform{1.0F};
 };
 
-// A flat list of scene objects in the order they were added (see "scene" in CONTEXT.md).
+// A flat list of scene objects in the order they were added, and the lighting they are seen in (see
+// "scene" in CONTEXT.md). A new scene has the default lighting.
 //
 // IDs start at 1 and increase with every object added, so no two objects of one scene, deleted
 // ones included, ever share one. A scene hands out at most 2^32 - 1 of them.
@@ -66,11 +69,21 @@ class Scene {
     // Every object, in the order they were added. Valid until the scene next changes.
     [[nodiscard]] std::span<const SceneObject> objects() const noexcept;
 
+    // The scene's lighting. Any values its comments allow make a valid scene, so it is edited in
+    // place.
+    [[nodiscard]] Lighting& lighting() noexcept {
+        return m_lighting;
+    }
+    [[nodiscard]] const Lighting& lighting() const noexcept {
+        return m_lighting;
+    }
+
   private:
     std::vector<SceneObject>::iterator findObject(ObjectId id);
 
     std::vector<SceneObject> m_objects;
     std::uint32_t m_lastId = 0;
+    Lighting m_lighting;
 };
 
 } // namespace real::scene

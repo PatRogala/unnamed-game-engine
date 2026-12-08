@@ -20,7 +20,9 @@
 #include "real/platform/key.hpp"
 #include "real/platform/platform.hpp"
 #include "real/platform/window.hpp"
+#include "real/render/camera.hpp"
 #include "real/render/renderer.hpp"
+#include "real/scene/lighting.hpp"
 #include "real/tool_ui/context.hpp"
 
 #include <glm/common.hpp>
@@ -491,14 +493,14 @@ constexpr float kMaxSensitivity = 0.01F;   // radians per window size unit
 constexpr float kMinEv100 = -2.0F;
 constexpr float kMaxEv100 = 18.0F;
 
-// The camera panel (see CONTEXT.md): where the camera is, which way it looks and how wide, its
-// exposure, and how the camera is steered, the pivot distance included. It shows editorCamera's
-// values as they are this frame, and an edit applies to editorCamera at once, so this frame is
-// already rendered with it. Angles are shown in degrees and kept in radians
-// (docs/math-conventions.md). Reset goes back to startingView and startingPivotDistance, keeping
-// the exposure, speed and sensitivity, which are settings rather than part of the view. Call it
-// between the tool UI's beginFrame() and endFrame().
-void showCameraPanel(real::editor::EditorCamera& editorCamera,
+// The camera panel (see CONTEXT.md): where the camera is, which way it looks and how wide, the
+// exposure, ev100, which the lighting presets also set, and how the camera is steered, the pivot
+// distance included. It shows editorCamera's values as they are this frame, and an edit applies to
+// editorCamera at once, so this frame is already rendered with it. Angles are shown in degrees and
+// kept in radians (docs/math-conventions.md). Reset goes back to startingView and
+// startingPivotDistance, keeping the speed and sensitivity, which are settings rather than part of
+// the view. Call it between the tool UI's beginFrame() and endFrame().
+void showCameraPanel(real::editor::EditorCamera& editorCamera, float& ev100,
                      const real::render::Camera& startingView, float startingPivotDistance) {
     using real::editor::EditorCamera;
     const ImGuiViewport& viewport = *ImGui::GetMainViewport();
@@ -542,10 +544,10 @@ void showCameraPanel(real::editor::EditorCamera& editorCamera,
 
     // A clear sun wants about 15, an overcast day about 12, a lit room about 7. A step up halves
     // the light the camera lets through.
-    float ev100 = editorCamera.camera().ev100;
-    if (ImGui::SliderFloat("Exposure", &ev100, kMinEv100, kMaxEv100, "%.1f EV100", kClamp) &&
-        finite(ev100)) {
-        editorCamera.setExposure(ev100);
+    float editedEv100 = ev100;
+    if (ImGui::SliderFloat("Exposure", &editedEv100, kMinEv100, kMaxEv100, "%.1f EV100", kClamp) &&
+        finite(editedEv100)) {
+        ev100 = editedEv100;
     }
 
     // Logarithmic, like the wheel's steps, so that slow speeds get as much of the slider as fast
@@ -572,11 +574,9 @@ void showCameraPanel(real::editor::EditorCamera& editorCamera,
     }
 
     if (ImGui::Button("Reset camera")) {
-        const float keptExposure = editorCamera.camera().ev100;
         const float keptSpeed = editorCamera.speed();
         const float keptSensitivity = editorCamera.sensitivity();
         editorCamera = EditorCamera{startingView, startingPivotDistance};
-        editorCamera.setExposure(keptExposure);
         editorCamera.setSpeed(keptSpeed);
         editorCamera.setSensitivity(keptSensitivity);
     }
@@ -766,14 +766,16 @@ bool run(const Options& options) {
     // Failing to make one leaves it out of the Lighting panel. Like the scene, created after the
     // renderer, so that they are destroyed before it.
     real::editor::Environments environments = real::editor::createEnvironments(*renderer);
-    real::editor::EnvironmentSettings environmentSettings =
-        real::editor::defaultEnvironmentSettings(environments);
+    // The sandbox has no scene file; it keeps the lighting a new scene has.
+    real::scene::Lighting lighting;
+    lighting.environment = real::editor::defaultEnvironment(environments);
+    real::editor::EnvironmentBrightness editedBrightness =
+        real::editor::brightnessOf(lighting.environment);
 
     const auto [startingView, startingPivotDistance] =
         startingCamera(model ? std::optional{model->bounds} : std::nullopt, window->pixelSize());
     real::editor::EditorCamera editorCamera{startingView, startingPivotDistance};
     real::editor::CameraDrag cameraDrag = real::editor::CameraDrag::None;
-    real::editor::Lighting lighting = real::editor::defaultLighting();
     CubeSurface cubeSurface;
     real::render::ToneMapper toneMapper = real::render::FrameDesc{}.toneMapper;
     bool normalMapping = true;
@@ -819,10 +821,11 @@ bool run(const Options& options) {
 
         // Panels dock to the window's edges; the scene stays visible in the middle.
         ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
-        showCameraPanel(editorCamera, startingView, startingPivotDistance);
+        showCameraPanel(editorCamera, lighting.ev100, startingView, startingPivotDistance);
         showRenderingPanel(vsync, toneMapper, normalMapping, shadows);
-        real::editor::showLightingPanel(lighting, editorCamera, environmentSettings, environments);
-        real::editor::matchBrightness(*renderer, environments, environmentSettings);
+        real::editor::showLightingPanel(lighting, editedBrightness, environments);
+        real::editor::matchBrightness(*renderer, environments, lighting.environment,
+                                      editedBrightness);
         showMaterialPanel(cubeSurface);
         real::editor::showStatsOverlay(stats.latest(), vsync);
 
@@ -834,15 +837,17 @@ bool run(const Options& options) {
         }
         // Over a dark blue, in linear colour, that is easy to tell apart from a window nothing
         // was presented to.
+        real::render::Camera camera = editorCamera.camera();
+        camera.ev100 = lighting.ev100;
         const real::render::FrameDesc frame{
             .clearColor = {0.01F, 0.02F, 0.08F, 1.0F},
-            .camera = editorCamera.camera(),
+            .camera = camera,
             .drawables = scene->drawables,
-            .light = real::editor::directionalLight(lighting),
-            .ambient = real::editor::ambientLight(lighting),
-            .environment = real::editor::chosenEnvironment(environments, environmentSettings),
-            .environmentYaw = environmentSettings.yaw,
-            .showEnvironment = environmentSettings.shown,
+            .light = real::editor::directionalLight(lighting.light),
+            .ambient = real::editor::ambientLight(lighting.ambient),
+            .environment = real::editor::chosenEnvironment(environments, lighting.environment),
+            .environmentYaw = lighting.environment.yaw,
+            .showEnvironment = lighting.environment.shown,
             .shadows = shadows,
             .toneMapper = toneMapper,
             .ui = ui->endFrame(),

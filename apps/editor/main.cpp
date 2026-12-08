@@ -24,6 +24,7 @@
 #include "real/platform/window.hpp"
 #include "real/render/camera.hpp"
 #include "real/render/renderer.hpp"
+#include "real/scene/lighting.hpp"
 #include "real/scene/scene.hpp"
 #include "real/tool_ui/context.hpp"
 
@@ -342,13 +343,14 @@ bool run(const Options& options) {
     // Failing to make one leaves it out of the Lighting panel. Like the models, created after the
     // renderer, so that they are destroyed before it.
     real::editor::Environments environments = real::editor::createEnvironments(*renderer);
-    real::editor::EnvironmentSettings environmentSettings =
-        real::editor::defaultEnvironmentSettings(environments);
+    scene.lighting().environment = real::editor::defaultEnvironment(environments);
+    // What the Lighting panel's brightness sliders show while one is dragged.
+    real::editor::EnvironmentBrightness editedBrightness =
+        real::editor::brightnessOf(scene.lighting().environment);
 
     real::editor::EditorCamera editorCamera =
         startingCamera(real::editor::sceneBounds(scene, models), window->pixelSize());
     real::editor::CameraDrag cameraDrag = real::editor::CameraDrag::None;
-    real::editor::Lighting lighting = real::editor::defaultLighting();
     real::scene::ObjectId selection = real::scene::kNoObject;
     real::editor::InspectedTransform inspected;
     real::editor::Gizmo gizmo;
@@ -397,8 +399,9 @@ bool run(const Options& options) {
         ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
         real::editor::showOutliner(scene, selection);
         real::editor::showInspector(scene, selection, inspected);
-        real::editor::showLightingPanel(lighting, editorCamera, environmentSettings, environments);
-        real::editor::matchBrightness(*renderer, environments, environmentSettings);
+        real::editor::showLightingPanel(scene.lighting(), editedBrightness, environments);
+        real::editor::matchBrightness(*renderer, environments, scene.lighting().environment,
+                                      editedBrightness);
         real::editor::showStatsOverlay(stats.latest(), kVsync);
         real::editor::showGizmoPanel(gizmoSettings);
         // After the panels, so that an edit in the inspector this frame is where the gizmo is
@@ -417,15 +420,19 @@ bool run(const Options& options) {
                             : std::nullopt;
         // Over a dark blue, in linear colour, that is easy to tell apart from a window nothing
         // was presented to.
+        const real::scene::Lighting& lighting = scene.lighting();
+        // The camera is seen through at the exposure that suits the scene's lighting.
+        real::render::Camera camera = editorCamera.camera();
+        camera.ev100 = lighting.ev100;
         const real::render::FrameDesc frame{
             .clearColor = {0.01F, 0.02F, 0.08F, 1.0F},
-            .camera = editorCamera.camera(),
+            .camera = camera,
             .drawables = drawables,
-            .light = real::editor::directionalLight(lighting),
-            .ambient = real::editor::ambientLight(lighting),
-            .environment = real::editor::chosenEnvironment(environments, environmentSettings),
-            .environmentYaw = environmentSettings.yaw,
-            .showEnvironment = environmentSettings.shown,
+            .light = real::editor::directionalLight(lighting.light),
+            .ambient = real::editor::ambientLight(lighting.ambient),
+            .environment = real::editor::chosenEnvironment(environments, lighting.environment),
+            .environmentYaw = lighting.environment.yaw,
+            .showEnvironment = lighting.environment.shown,
             .ui = ui->endFrame(),
             .vsync = kVsync,
             .pick = pick};

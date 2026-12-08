@@ -16,15 +16,15 @@ TintedStrength splitStrength(const glm::vec3& color) {
             .strength = strength};
 }
 
-render::DirectionalLight directionalLight(const Lighting& lighting) {
-    return {.direction = lightDirection(lighting.elevation, lighting.azimuth),
-            .color = lighting.color,
-            .illuminance = lighting.illuminance};
+render::DirectionalLight directionalLight(const scene::DirectionalLight& light) {
+    return {.direction = lightDirection(light.elevation, light.azimuth),
+            .color = light.color,
+            .illuminance = light.illuminance};
 }
 
-render::AmbientLight ambientLight(const Lighting& lighting) {
-    return {.sky = lighting.sky.tint * lighting.sky.strength,
-            .ground = lighting.ground.tint * lighting.ground.strength};
+render::AmbientLight ambientLight(const scene::AmbientLight& ambient) {
+    return {.sky = ambient.skyColor * ambient.skyLuminance,
+            .ground = ambient.groundColor * ambient.groundLuminance};
 }
 
 std::span<const LightingPreset> lightingPresets() {
@@ -61,17 +61,18 @@ std::span<const LightingPreset> lightingPresets() {
     return presets;
 }
 
-Lighting lightingOf(const LightingPreset& preset) {
-    return {.elevation = glm::radians(preset.elevationDegrees),
-            .azimuth = glm::radians(preset.azimuthDegrees),
-            .color = preset.color,
-            .illuminance = preset.illuminance,
-            .sky = splitStrength(preset.ambient.sky),
-            .ground = splitStrength(preset.ambient.ground)};
-}
-
-Lighting defaultLighting() {
-    return lightingOf(lightingPresets().front());
+void applyPreset(const LightingPreset& preset, scene::Lighting& lighting) {
+    lighting.light = {.elevation = glm::radians(preset.elevationDegrees),
+                      .azimuth = glm::radians(preset.azimuthDegrees),
+                      .color = preset.color,
+                      .illuminance = preset.illuminance};
+    const TintedStrength sky = splitStrength(preset.ambient.sky);
+    const TintedStrength ground = splitStrength(preset.ambient.ground);
+    lighting.ambient = {.skyColor = sky.tint,
+                        .skyLuminance = sky.strength,
+                        .groundColor = ground.tint,
+                        .groundLuminance = ground.strength};
+    lighting.ev100 = preset.ev100;
 }
 
 } // namespace real::editor
