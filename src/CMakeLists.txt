@@ -1,6 +1,7 @@
 find_package(fastgltf CONFIG REQUIRED)
 find_package(glm CONFIG REQUIRED)
 find_package(imgui CONFIG REQUIRED)
+find_package(imguizmo CONFIG REQUIRED)
 find_package(mikktspace CONFIG REQUIRED)
 find_package(SDL3 CONFIG REQUIRED)
 # directx-headers is found by cmake/AgilitySdk.cmake.
@@ -55,6 +56,7 @@ add_library(real_engine STATIC
     editor/environments.cpp
     editor/error.cpp
     editor/framing.cpp
+    editor/gizmo.cpp
     editor/input_ownership.cpp
     editor/inspector.cpp
     editor/light_direction.cpp
@@ -139,6 +141,12 @@ target_link_libraries(real_engine
 target_link_libraries(real_engine
     PRIVATE
         mikktspace::mikktspace)
+
+# PRIVATE because ImGuizmo appears only in src/editor/gizmo.cpp; real/editor/gizmo.hpp holds only
+# the engine's own types. See docs/adr/0031-editing-scenes.md.
+target_link_libraries(real_engine
+    PRIVATE
+        imguizmo::imguizmo)
 
 # fastgltf's headers convert 16-bit floats with _Float16 when the compiler has it. On x86, clang
 # turns those conversions into calls to helpers in its own runtime library, compiler-rt, which

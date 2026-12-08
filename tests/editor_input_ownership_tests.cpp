@@ -397,3 +397,97 @@ TEST_CASE("Input ownership: a click picks only over the scene while no drag runs
                         .picks);
     }
 }
+
+TEST_CASE("Input ownership: a press of the pick button on the gizmo goes to the gizmo",
+          "[editor][input_ownership]") {
+    SECTION("rather than picking") {
+        const auto ownership = arbitrateInput({.orbitButtonPressed = true,
+                                               .orbitButtonHeld = true,
+                                               .pickButtonPressed = true,
+                                               .gizmoHovered = true});
+
+        CHECK(ownership.gizmo);
+        CHECK_FALSE(ownership.picks);
+        CHECK(ownership.drag == CameraDrag::None);
+    }
+    SECTION("but with the orbit modifier it orbits, and the gizmo gets nothing") {
+        const auto ownership = arbitrateInput({.orbitButtonPressed = true,
+                                               .orbitButtonHeld = true,
+                                               .orbitModifierHeld = true,
+                                               .pickButtonPressed = true,
+                                               .gizmoHovered = true});
+
+        CHECK(ownership.drag == CameraDrag::Orbit);
+        CHECK_FALSE(ownership.gizmo);
+        CHECK_FALSE(ownership.picks);
+    }
+    SECTION("and the fly and pan buttons still start their drags over it") {
+        CHECK(
+            arbitrateInput({.flyButtonPressed = true, .flyButtonHeld = true, .gizmoHovered = true})
+                .drag == CameraDrag::Fly);
+        CHECK(
+            arbitrateInput({.panButtonPressed = true, .panButtonHeld = true, .gizmoHovered = true})
+                .drag == CameraDrag::Pan);
+    }
+}
+
+TEST_CASE("Input ownership: the gizmo may be used only while no camera drag runs",
+          "[editor][input_ownership]") {
+    SECTION("over the scene") {
+        CHECK(arbitrateInput({}).gizmo);
+        CHECK(arbitrateInput({.gizmoHovered = true}).gizmo);
+    }
+    SECTION("not while a camera drag runs") {
+        CHECK_FALSE(arbitrateInput({.drag = CameraDrag::Fly, .flyButtonHeld = true}).gizmo);
+        CHECK_FALSE(arbitrateInput({.drag = CameraDrag::Orbit, .orbitButtonHeld = true}).gizmo);
+        CHECK_FALSE(arbitrateInput({.drag = CameraDrag::Pan, .panButtonHeld = true}).gizmo);
+    }
+    SECTION("nor in the frame one starts or ends") {
+        CHECK_FALSE(arbitrateInput({.flyButtonPressed = true, .flyButtonHeld = true}).gizmo);
+        CHECK_FALSE(arbitrateInput({.drag = CameraDrag::Pan}).gizmo);
+    }
+    SECTION("nor while the tool UI has the mouse, such as for a drag begun on a panel") {
+        CHECK_FALSE(arbitrateInput({.toolUiWantsMouse = true}).gizmo);
+    }
+}
+
+TEST_CASE("Input ownership: a gizmo drag owns the mouse until it ends",
+          "[editor][input_ownership]") {
+    // ImGuizmo tells the tool UI it wants the mouse while it is dragged.
+    const InputOwnershipFacts dragging{
+        .orbitButtonHeld = true, .toolUiWantsMouse = true, .gizmoDragging = true};
+
+    SECTION("it goes on") {
+        CHECK(arbitrateInput(dragging).gizmo);
+    }
+    SECTION("no camera drag starts") {
+        auto facts = dragging;
+        facts.flyButtonPressed = true;
+        facts.flyButtonHeld = true;
+        facts.panButtonPressed = true;
+        facts.panButtonHeld = true;
+        facts.orbitModifierHeld = true;
+
+        const auto ownership = arbitrateInput(facts);
+        CHECK(ownership.drag == CameraDrag::None);
+        CHECK(ownership.gizmo);
+    }
+    SECTION("no shortcut applies, the wheel does not dolly, and nothing is picked") {
+        auto facts = dragging;
+        facts.pickButtonPressed = true;
+
+        const auto ownership = arbitrateInput(facts);
+        CHECK_FALSE(ownership.shortcuts);
+        CHECK_FALSE(ownership.wheelDollies);
+        CHECK_FALSE(ownership.picks);
+    }
+    SECTION("whatever the tool UI wants") {
+        auto facts = dragging;
+        facts.toolUiWantsMouse = false;
+
+        const auto ownership = arbitrateInput(facts);
+        CHECK(ownership.gizmo);
+        CHECK_FALSE(ownership.shortcuts);
+        CHECK_FALSE(ownership.wheelDollies);
+    }
+}

@@ -62,6 +62,10 @@ Engine dependencies:
   [ADR-0023](docs/adr/0023-fastgltf-and-the-asset-subsystem.md)). It brings
   [simdjson](https://github.com/simdjson/simdjson) and [simdutf](https://github.com/simdutf/simdutf)
   with it, and is linked as `fastgltf.dll`, which vcpkg copies next to each executable.
+- [ImGuizmo](https://github.com/CedricGuillemet/ImGuizmo): the editor's gizmo, which moves, rotates
+  and scales the selection, drawn through Dear ImGui, inside `src/editor/gizmo.cpp` only (see
+  [ADR-0031](docs/adr/0031-editing-scenes.md)). Writing our own would repeat its hit testing,
+  dragging and snapping for no gain. It is linked statically.
 
 Test-only dependencies (Catch2) live in the manifest's `tests` feature, which is installed only
 when `REAL_BUILD_TESTS` is `ON`.
@@ -341,8 +345,21 @@ be edited: drag a field, or double-click it to type. These keys act on the selec
 | Delete | Deletes it.                                                                |
 | Ctrl+D | Duplicates it, names the copy with the next free number, and selects it.   |
 | F      | Frames it: the camera moves, without turning, until all of it is in view.  |
+| W      | Makes the gizmo move it.                                                   |
+| E      | Makes the gizmo rotate it.                                                 |
+| R      | Makes the gizmo scale it.                                                  |
 
-The keys do nothing while a text field is being typed into or the camera is being steered.
+The keys do nothing while a text field is being typed into, the camera is being steered or the
+gizmo is being dragged.
+
+The gizmo is drawn over the selection. Dragging one of its arrows or planes with the left mouse
+button moves the selection, dragging a ring rotates it and dragging a box scales it; where the drag
+starts on the gizmo it does not pick. The Gizmo panel, at the top of the window, chooses between
+moving, rotating and scaling, and whether the gizmo moves and rotates along the selection's own
+axes or the world's; scaling is always along its own. Holding Ctrl during a drag snaps it to steps
+of 0.25 m, 15 degrees or 0.1. A gizmo drag owns the mouse as a camera drag does: neither starts
+while the other runs, and Alt with the left button still orbits over the gizmo. The gizmo is greyed
+out while it cannot be dragged, such as during a camera drag or with the cursor over a panel.
 
 `--max-frames <count>` and `--hidden` work as they do for the sandbox. The `editor.lifecycle` test
 uses them to run the editor with two objects sharing a model, another model and a missing one; it

@@ -24,7 +24,7 @@ FlyCameraInput flyCameraInput(const platform::InputState& input, CameraDrag drag
             .fast = input.isHeld(Key::LeftShift) || input.isHeld(Key::RightShift)};
 }
 
-InputOwnership arbitrateInput(platform::Platform& platform, CameraDrag& drag) {
+InputOwnership arbitrateInput(platform::Platform& platform, CameraDrag& drag, GizmoMouse gizmo) {
     using platform::Key;
     using platform::MouseButton;
     const platform::InputState& input = platform.input();
@@ -40,7 +40,9 @@ InputOwnership arbitrateInput(platform::Platform& platform, CameraDrag& drag) {
          .panButtonHeld = input.isHeld(MouseButton::Middle),
          .pickButtonPressed = input.wasPressed(MouseButton::Left),
          .toolUiWantsMouse = io.WantCaptureMouse,
-         .toolUiWantsKeyboard = io.WantCaptureKeyboard});
+         .toolUiWantsKeyboard = io.WantCaptureKeyboard,
+         .gizmoHovered = gizmo.hovered,
+         .gizmoDragging = gizmo.dragging});
 
     if (ownership.drag == CameraDrag::None) {
         platform.endMouseCapture();

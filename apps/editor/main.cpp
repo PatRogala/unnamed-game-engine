@@ -3,6 +3,7 @@
 #include "real/editor/environments.hpp"
 #include "real/editor/error.hpp"
 #include "real/editor/framing.hpp"
+#include "real/editor/gizmo.hpp"
 #include "real/editor/input_ownership.hpp"
 #include "real/editor/inspector.hpp"
 #include "real/editor/lighting.hpp"
@@ -16,6 +17,8 @@
 #include "real/frame_stats.hpp"
 #include "real/log.hpp"
 #include "real/platform/event.hpp"
+#include "real/platform/input_state.hpp"
+#include "real/platform/key.hpp"
 #include "real/platform/platform.hpp"
 #include "real/platform/window.hpp"
 #include "real/render/camera.hpp"
@@ -288,6 +291,8 @@ bool run(const Options& options) {
     real::editor::Lighting lighting = real::editor::defaultLighting();
     real::scene::ObjectId selection = real::scene::kNoObject;
     real::editor::InspectedTransform inspected;
+    real::editor::Gizmo gizmo;
+    real::editor::GizmoSettings gizmoSettings;
     constexpr bool kVsync = true;
 
     // Refilled every frame from the scene, keeping its memory.
@@ -311,12 +316,17 @@ bool run(const Options& options) {
         }
 
         ui->beginFrame();
+        const real::platform::InputState& input = platform->input();
         const real::editor::InputOwnership ownership =
-            real::editor::arbitrateInput(*platform, cameraDrag);
-        real::editor::steerCamera(editorCamera, platform->input(), cameraDrag,
-                                  ownership.wheelDollies, window->windowSize().y, frameTime);
-        applyShortcut(real::editor::sceneShortcut(platform->input(), ownership.shortcuts), scene,
-                      selection, editorCamera, models, window->pixelSize());
+            real::editor::arbitrateInput(*platform, cameraDrag, gizmo.mouse());
+        real::editor::steerCamera(editorCamera, input, cameraDrag, ownership.wheelDollies,
+                                  window->windowSize().y, frameTime);
+        applyShortcut(real::editor::sceneShortcut(input, ownership.shortcuts), scene, selection,
+                      editorCamera, models, window->pixelSize());
+        if (const auto operation =
+                real::editor::gizmoOperationShortcut(input, ownership.shortcuts)) {
+            gizmoSettings.operation = *operation;
+        }
 
         // Panels dock to the window's edges; the scene stays visible in the middle.
         ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
@@ -325,6 +335,13 @@ bool run(const Options& options) {
         real::editor::showLightingPanel(lighting, editorCamera, environmentSettings, environments);
         real::editor::matchBrightness(*renderer, environments, environmentSettings);
         real::editor::showStatsOverlay(stats.latest(), kVsync);
+        real::editor::showGizmoPanel(gizmoSettings);
+        // After the panels, so that an edit in the inspector this frame is where the gizmo is
+        // drawn.
+        const bool snapping = input.isHeld(real::platform::Key::LeftCtrl) ||
+                              input.isHeld(real::platform::Key::RightCtrl);
+        gizmo.show(scene, selection, editorCamera.camera(), aspectRatioOf(window->pixelSize()),
+                   gizmoSettings, ownership.gizmo, snapping);
         showMessages(messages);
 
         real::editor::sceneDrawables(scene, models, selection, drawables);
