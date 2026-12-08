@@ -51,9 +51,13 @@ std::filesystem::path withSceneFileExtension(std::filesystem::path path) {
     return path;
 }
 
-std::string editorWindowTitle(const std::optional<std::filesystem::path>& sceneFile) {
-    const std::string name = sceneFile ? io::toUtf8(sceneFile->filename()) : "Untitled";
-    return std::format("{}{}", name, kTitleSuffix);
+std::string sceneName(const std::optional<std::filesystem::path>& sceneFile) {
+    return sceneFile ? io::toUtf8(sceneFile->filename()) : "Untitled";
+}
+
+std::string editorWindowTitle(const std::optional<std::filesystem::path>& sceneFile,
+                              bool unsavedChanges) {
+    return std::format("{}{}{}", sceneName(sceneFile), kTitleSuffix, unsavedChanges ? "*" : "");
 }
 
 } // namespace real::editor

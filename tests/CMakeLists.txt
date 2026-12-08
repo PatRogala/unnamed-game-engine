@@ -22,6 +22,7 @@ add_executable(real_engine_tests
     editor_scene_shortcuts_tests.cpp
     editor_stats_overlay_tests.cpp
     editor_transform_components_tests.cpp
+    editor_unsaved_changes_tests.cpp
     frame_clock_tests.cpp
     frame_stats_tests.cpp
     io_file_tests.cpp

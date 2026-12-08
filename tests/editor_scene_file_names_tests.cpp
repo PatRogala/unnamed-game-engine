@@ -7,6 +7,7 @@
 
 using real::editor::editorWindowTitle;
 using real::editor::isSceneFile;
+using real::editor::sceneName;
 using real::editor::withSceneFileExtension;
 
 TEST_CASE("A scene file is one whose name ends in .scene.json, in any case",
@@ -34,8 +35,17 @@ TEST_CASE("A name chosen to save a scene to is given .scene.json if it lacks it"
     CHECK(withSceneFileExtension("level.v2") == path{"level.v2.scene.json"});
 }
 
-TEST_CASE("The window's title names the scene's file, or Untitled", "[editor][scene_file_names]") {
-    CHECK(editorWindowTitle(std::nullopt) == "Untitled - real-engine editor");
-    CHECK(editorWindowTitle(std::filesystem::path{"C:/scenes/Level.scene.json"}) ==
+TEST_CASE("A scene is named by its file, or Untitled", "[editor][scene_file_names]") {
+    CHECK(sceneName(std::nullopt) == "Untitled");
+    CHECK(sceneName(std::filesystem::path{"C:/scenes/Level.scene.json"}) == "Level.scene.json");
+}
+
+TEST_CASE("The window's title names the scene, and ends in * while it has unsaved changes",
+          "[editor][scene_file_names]") {
+    CHECK(editorWindowTitle(std::nullopt, false) == "Untitled - real-engine editor");
+    CHECK(editorWindowTitle(std::filesystem::path{"C:/scenes/Level.scene.json"}, false) ==
           "Level.scene.json - real-engine editor");
+    CHECK(editorWindowTitle(std::nullopt, true) == "Untitled - real-engine editor*");
+    CHECK(editorWindowTitle(std::filesystem::path{"C:/scenes/Level.scene.json"}, true) ==
+          "Level.scene.json - real-engine editor*");
 }
