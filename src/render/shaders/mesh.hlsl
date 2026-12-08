@@ -7,11 +7,16 @@
 // docs/adr/0029-image-based-lighting-from-an-hdr-environment.md), with each pixel facing the
 // way the material's normal texture says (docs/adr/0027-mikktspace-for-tangents.md), in the
 // directional light's shadow (docs/adr/0028-directional-light-shadows.md), a back face of a
-// double-sided material lit as if it faced the other way
-// (docs/adr/0030-cut-out-and-transparent-materials.md); and the same meshes into each cascade's
-// shadow map. There is no input layout: the vertex shader reads its vertex from the
-// mesh's structured buffer, which it finds in the descriptor heap at the index the renderer passes
-// as a root constant, and the pixel shader finds its textures the same way.
+// double-sided material lit as if it faced the other way, and a cut-out material left out where its
+// coverage is below its cutoff (docs/adr/0030-cut-out-and-transparent-materials.md); and the same
+// meshes into each cascade's shadow map, cut-outs in their cut shape. There is no input layout: the
+// vertex shader reads its vertex from the mesh's structured buffer, which it finds in the
+// descriptor heap at the index the renderer passes as a root constant, and the pixel shader finds
+// its textures the same way.
+//
+// The scene's pixel shader is compiled twice: as it is for opaque materials, and with CUTOUT
+// defined for cut-out ones. Only the second discards pixels, since a pixel shader that may discard
+// stops the GPU testing depth before it runs.
 
 #include "brdf.hlsl"
 
@@ -61,6 +66,9 @@ struct DrawConstants {
     // Where the material's normal texture's view is, or the flat normal one's: the direction the
     // surface faces in tangent space, each channel mapped from -1 to 1 onto 0 to 1, linear.
     uint normalTextureIndex;
+    // The coverage below which a cut-out material's pixels are discarded, from 0 to 1. Read only by
+    // the cut-out pixel shaders.
+    float alphaCutoff;
 };
 
 // How many cascades the view is split into. Must match real::render::kCascadeCount.
@@ -180,12 +188,40 @@ Interpolated vertexMain(uint vertexId : SV_VertexID) {
     return output;
 }
 
-// Draws a mesh into a cascade's shadow map, depth only, with no pixel shader. The renderer passes
-// the cascade's shadowClipFromWorld × the drawable's transform as its clipFromLocal; the draw
-// constants' other values are not set.
-float4 shadowVertexMain(uint vertexId : SV_VertexID) : SV_Position {
+// The base colour at a point of the surface: the material's times its texture's, sampled at the
+// mesh's texture coordinates. Its alpha is the surface's coverage (see "coverage" in CONTEXT.md).
+float4 baseColorAt(float2 uv) {
+    const Texture2D<float4> baseColorTexture = ResourceDescriptorHeap[draw.baseColorTextureIndex];
+    return draw.baseColor * baseColorTexture.Sample(textureSampler, uv);
+}
+
+// What the shadow vertex shader hands the rasterizer: the texture coordinates are read only by the
+// cut-out shadow pixel shader.
+struct ShadowInterpolated {
+    float4 position : SV_Position;
+    float2 uv : TEXCOORD;
+};
+
+// Draws a mesh into a cascade's shadow map. The renderer passes the cascade's shadowClipFromWorld ×
+// the drawable's transform as its clipFromLocal, and its material's base colour, base colour
+// texture and alpha cutoff for the cut-out pixel shader; the draw constants' other values are not
+// set. A pipeline that ignores coverage has no pixel shader and writes depth only.
+ShadowInterpolated shadowVertexMain(uint vertexId : SV_VertexID) {
     const StructuredBuffer<Vertex> vertices = ResourceDescriptorHeap[draw.vertexBufferIndex];
-    return mul(draw.clipFromLocal, float4(vertices[vertexId].position, 1.0));
+    const Vertex vertex = vertices[vertexId];
+    ShadowInterpolated output;
+    output.position = mul(draw.clipFromLocal, float4(vertex.position, 1.0));
+    output.uv = vertex.uv;
+    return output;
+}
+
+// Leaves a cut-out material's pixels out of the shadow map where its coverage is below its cutoff,
+// as the scene's cut-out pixel shader leaves them out of the scene, so that it casts a shadow in
+// its cut shape.
+void shadowCutoutPixelMain(ShadowInterpolated input) {
+    if (baseColorAt(input.uv).a < draw.alphaCutoff) {
+        discard;
+    }
 }
 
 // The BRDF is glTF 2.0's metallic-roughness model, as its Appendix B describes it; brdf.hlsl holds
@@ -356,16 +392,22 @@ static const float3 kCascadeTints[kCascadeCount] = {
 //
 // The result is exposed before it is written (pre-exposure), so the high dynamic range target
 // holds small values that fit its 16-bit floats; the tone map pass then turns them into the back
-// buffer's colours. Every surface is drawn opaque, so alpha is written as 1: the target is
-// cleared to an alpha of 0, and the tone map pass shows the clear colour where nothing was drawn.
+// buffer's colours. Every pixel drawn is opaque, so alpha is written as 1: the target is cleared to
+// an alpha of 0, and the tone map pass shows the clear colour where nothing was drawn. Compiled with
+// CUTOUT, it first discards the pixel if the coverage is below the material's cutoff; without it,
+// coverage is ignored.
 // Only a double-sided material's pipeline draws back faces; each is shaded with its mesh's normal
 // flipped, and everything worked out from it with it: the normal texture's direction, the shadow's
 // normal offset, and the lighting.
 // The base colour and emissive textures' sRGB views decode their texels to linear before they are
 // filtered; the metallic-roughness, occlusion and normal textures' views leave them as they are.
 float4 pixelMain(Interpolated input, bool isFrontFace : SV_IsFrontFace) : SV_Target {
-    const Texture2D<float4> baseColorTexture = ResourceDescriptorHeap[draw.baseColorTextureIndex];
-    const float4 baseColor = draw.baseColor * baseColorTexture.Sample(textureSampler, input.uv);
+    const float4 baseColor = baseColorAt(input.uv);
+#ifdef CUTOUT
+    if (baseColor.a < draw.alphaCutoff) {
+        discard;
+    }
+#endif
     const Texture2D<float4> metallicRoughnessTexture =
         ResourceDescriptorHeap[draw.metallicRoughnessTextureIndex];
     const float4 metallicRoughness = metallicRoughnessTexture.Sample(textureSampler, input.uv);

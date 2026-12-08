@@ -201,16 +201,21 @@ std::optional<Scene> createScene(real::render::Renderer& renderer) {
     return scene;
 }
 
-// How the cubes' surfaces reflect, and whether they are seen from behind, which the Material panel
-// edits. The default is a painted, single-sided dielectric with soft highlights.
+// How the cubes' surfaces reflect, whether they are seen from behind, and how much of them is
+// drawn, which the Material panel edits. The default is a painted, single-sided, opaque dielectric
+// with soft highlights.
 struct CubeSurface {
     float metallic = 0.0F;
     float roughness = 0.5F;
     bool doubleSided = false;
+    real::render::AlphaMode alphaMode = real::render::AlphaMode::Opaque;
+    float alphaCutoff = 0.5F;
+    // The base colour's alpha, the cubes' coverage, as they have no textures.
+    float alpha = 1.0F;
 };
 
-// Gives every cube face the surface's metallic, roughness and sidedness, keeping its own base
-// colour.
+// Gives every cube face the surface's metallic, roughness, sidedness, alpha mode, cutoff and
+// alpha, keeping its own base colour's red, green and blue.
 void surfaceCubes(Scene& scene, const CubeSurface& surface) {
     constexpr std::size_t kGroundDrawables = 1;
     constexpr std::size_t kFaces = 6;
@@ -219,6 +224,9 @@ void surfaceCubes(Scene& scene, const CubeSurface& surface) {
         material.metallic = surface.metallic;
         material.roughness = surface.roughness;
         material.doubleSided = surface.doubleSided;
+        material.alphaMode = surface.alphaMode;
+        material.alphaCutoff = surface.alphaCutoff;
+        material.baseColor.w = surface.alpha;
     }
 }
 
@@ -1110,10 +1118,21 @@ void showLightingPanel(Lighting& lighting, real::editor::EditorCamera& editorCam
     ImGui::End();
 }
 
+// The alpha modes the Material panel offers, in the order it lists them, with their names.
+struct AlphaModeChoice {
+    real::render::AlphaMode alphaMode;
+    const char* name;
+};
+constexpr std::array kAlphaModeChoices{
+    AlphaModeChoice{.alphaMode = real::render::AlphaMode::Opaque, .name = "Opaque"},
+    AlphaModeChoice{.alphaMode = real::render::AlphaMode::Cutout, .name = "Cut-out"},
+};
+
 // The Material panel: the cubes' metallic and roughness, from 0 to 1, applied from this frame on,
 // to see how the BRDF looks across its range
-// (docs/adr/0026-physically-based-shading-in-physical-light-units.md), and whether they are
-// double-sided, seen from inside a cube once the camera moves into it
+// (docs/adr/0026-physically-based-shading-in-physical-light-units.md); whether they are
+// double-sided, seen from inside a cube once the camera moves into it; and their alpha mode, alpha
+// cutoff and base colour alpha, which cut whole cubes out once the alpha falls below the cutoff
 // (docs/adr/0030-cut-out-and-transparent-materials.md). Call it between the tool UI's beginFrame()
 // and endFrame().
 void showMaterialPanel(CubeSurface& surface) {
@@ -1140,6 +1159,30 @@ void showMaterialPanel(CubeSurface& surface) {
         surface.roughness = roughness;
     }
     ImGui::Checkbox("Double-sided", &surface.doubleSided);
+    const auto current =
+        std::ranges::find(kAlphaModeChoices, surface.alphaMode, &AlphaModeChoice::alphaMode);
+    if (ImGui::BeginCombo("Alpha mode", current != kAlphaModeChoices.end() ? current->name : "")) {
+        for (const AlphaModeChoice& choice : kAlphaModeChoices) {
+            const bool selected = choice.alphaMode == surface.alphaMode;
+            if (ImGui::Selectable(choice.name, selected)) {
+                surface.alphaMode = choice.alphaMode;
+            }
+            if (selected) {
+                ImGui::SetItemDefaultFocus();
+            }
+        }
+        ImGui::EndCombo();
+    }
+    float alphaCutoff = surface.alphaCutoff;
+    if (ImGui::SliderFloat("Alpha cutoff", &alphaCutoff, 0.0F, 1.0F, "%.2f", kClamp) &&
+        std::isfinite(alphaCutoff)) {
+        surface.alphaCutoff = alphaCutoff;
+    }
+    float alpha = surface.alpha;
+    if (ImGui::SliderFloat("Base colour alpha", &alpha, 0.0F, 1.0F, "%.2f", kClamp) &&
+        std::isfinite(alpha)) {
+        surface.alpha = alpha;
+    }
     ImGui::End();
 }
 

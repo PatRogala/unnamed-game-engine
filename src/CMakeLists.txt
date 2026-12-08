@@ -158,11 +158,29 @@ real_compile_shader(real_engine
     NAME kMeshPixelShader
     DEPENDS render/shaders/brdf.hlsl)
 
+# The same pixel shader for cut-out materials, which discards pixels below the alpha cutoff; the
+# one above has no discard, so that opaque surfaces keep early depth testing
+# (docs/adr/0030-cut-out-and-transparent-materials.md).
+real_compile_shader(real_engine
+    SOURCE render/shaders/mesh.hlsl
+    ENTRY pixelMain
+    PROFILE ps_6_6
+    NAME kMeshCutoutPixelShader
+    DEFINES CUTOUT=1
+    DEPENDS render/shaders/brdf.hlsl)
+
 real_compile_shader(real_engine
     SOURCE render/shaders/mesh.hlsl
     ENTRY shadowVertexMain
     PROFILE vs_6_6
     NAME kShadowVertexShader
+    DEPENDS render/shaders/brdf.hlsl)
+
+real_compile_shader(real_engine
+    SOURCE render/shaders/mesh.hlsl
+    ENTRY shadowCutoutPixelMain
+    PROFILE ps_6_6
+    NAME kShadowCutoutPixelShader
     DEPENDS render/shaders/brdf.hlsl)
 
 real_compile_shader(real_engine

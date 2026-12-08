@@ -125,7 +125,8 @@ static_assert(offsetof(Vertex, tangent) == 8 * sizeof(float));
 // glm::mat4 is stored, and the row-major 3x4 one as three 16-byte rows, which worldFromLocal holds
 // as its columns; then the base colour in the next 16-byte row, the scalars after it, four to a
 // row, the emissive luminance with the normal scale in the row after, and the normal texture's
-// index starting one more. See docs/adr/0014-camera-and-transforms-on-the-gpu.md.
+// index and the alpha cutoff starting one more. See
+// docs/adr/0014-camera-and-transforms-on-the-gpu.md.
 struct DrawConstants {
     glm::mat4 clipFromLocal{1.0F};
     // The top three rows of the drawable's transform, each a column here.
@@ -142,9 +143,10 @@ struct DrawConstants {
     glm::vec3 emissive{0.0F, 0.0F, 0.0F};
     float normalScale = 1.0F;
     std::uint32_t normalTextureIndex = 0;
+    float alphaCutoff = 0.5F;
 };
 static_assert(std::is_trivially_copyable_v<DrawConstants>);
-static_assert(sizeof(DrawConstants) == 45 * sizeof(std::uint32_t));
+static_assert(sizeof(DrawConstants) == 46 * sizeof(std::uint32_t));
 static_assert(offsetof(DrawConstants, clipFromLocal) == 0);
 static_assert(offsetof(DrawConstants, worldFromLocal) == 16 * sizeof(float));
 static_assert(offsetof(DrawConstants, baseColor) == 28 * sizeof(float));
@@ -159,6 +161,7 @@ static_assert(offsetof(DrawConstants, occlusionStrength) == 39 * sizeof(float));
 static_assert(offsetof(DrawConstants, emissive) == 40 * sizeof(float));
 static_assert(offsetof(DrawConstants, normalScale) == 43 * sizeof(float));
 static_assert(offsetof(DrawConstants, normalTextureIndex) == 44 * sizeof(float));
+static_assert(offsetof(DrawConstants, alphaCutoff) == 45 * sizeof(float));
 static_assert(sizeof(DrawConstants) / sizeof(std::uint32_t) == detail::kDrawConstantCount);
 
 // The constants of one frame, which the pixel shader reads from a constant buffer as its own
@@ -290,6 +293,11 @@ glm::ivec2 mipSize(glm::ivec2 size, std::size_t level) {
 } // namespace
 
 namespace detail {
+
+// The pipelines drawables are drawn with in one pass, one for each Coverage and Culling, indexed
+// [coverage][culling] (docs/adr/0030-cut-out-and-transparent-materials.md).
+using DrawablePipelines =
+    std::array<std::array<ComPtr<ID3D12PipelineState>, kCullingCount>, kCoverageCount>;
 
 // What one frame in flight needs for itself while the GPU may still be executing it.
 struct FrameSlot {
@@ -436,9 +444,9 @@ struct RendererState {
     UINT64 timestampFrequency = 0;
 
     ComPtr<ID3D12RootSignature> rootSignature;
-    // The drawables' pipelines, one for each Culling, indexed by it.
-    std::array<ComPtr<ID3D12PipelineState>, detail::kCullingCount> meshPipelines;
-    std::array<ComPtr<ID3D12PipelineState>, detail::kCullingCount> shadowPipelines;
+    // The drawables' pipelines in the scene and in the shadow pass.
+    DrawablePipelines meshPipelines;
+    DrawablePipelines shadowPipelines;
     // The depth bias shadowPipelines were created with, part of their pipeline state.
     int shadowConstantDepthBias = 0;
     float shadowSlopeScaledDepthBias = 0.0F;
@@ -1159,33 +1167,47 @@ std::expected<void, Error> createSwapChain(detail::RendererState& state) {
     return {};
 }
 
-using PipelinesByCulling = std::array<ComPtr<ID3D12PipelineState>, detail::kCullingCount>;
-
+constexpr std::array kCoverages{detail::Coverage::Ignored, detail::Coverage::CutOut};
+static_assert(kCoverages.size() == detail::kCoverageCount);
 constexpr std::array kCullings{detail::Culling::BackFaces, detail::Culling::None};
 static_assert(kCullings.size() == detail::kCullingCount);
 
-constexpr std::size_t cullingIndex(detail::Culling culling) {
-    return static_cast<std::size_t>(culling);
+// The pipeline in the table for a coverage and a culling.
+ComPtr<ID3D12PipelineState>& pipelineAt(detail::DrawablePipelines& pipelines,
+                                        detail::Coverage coverage, detail::Culling culling) {
+    return pipelines.at(static_cast<std::size_t>(coverage)).at(static_cast<std::size_t>(culling));
 }
 
-// A double-sided material is seen from behind too, so none of its triangles are culled
-// (docs/adr/0030-cut-out-and-transparent-materials.md).
-detail::Culling cullingOf(const Material& material) {
-    return material.doubleSided ? detail::Culling::None : detail::Culling::BackFaces;
+// The pipeline in the table that draws a material: a cut-out one's discards where its coverage is
+// below its cutoff, and a double-sided one's culls none of its triangles
+// (docs/adr/0030-cut-out-and-transparent-materials.md). Transparent materials are drawn opaque for
+// now.
+ID3D12PipelineState* pipelineFor(const detail::DrawablePipelines& pipelines,
+                                 const Material& material) {
+    const detail::Coverage coverage = material.alphaMode == AlphaMode::Cutout
+                                          ? detail::Coverage::CutOut
+                                          : detail::Coverage::Ignored;
+    const detail::Culling culling =
+        material.doubleSided ? detail::Culling::None : detail::Culling::BackFaces;
+    return pipelines.at(static_cast<std::size_t>(coverage))
+        .at(static_cast<std::size_t>(culling))
+        .Get();
 }
 
-// The shadow pipelines, one for each Culling, with the shadows' depth bias.
-std::expected<PipelinesByCulling, Error> createShadowPipelines(const detail::RendererState& state,
-                                                               const Shadows& shadows) {
-    PipelinesByCulling pipelines;
-    for (const detail::Culling culling : kCullings) {
-        auto pipeline = detail::createShadowPipeline(
-            *state.device.Get(), *state.rootSignature.Get(), kShadowMapDepthFormat, culling,
-            shadows.constantDepthBias, shadows.slopeScaledDepthBias);
-        if (!pipeline) {
-            return std::unexpected(pipeline.error());
+// The shadow pipelines, one for each Coverage and Culling, with the shadows' depth bias.
+std::expected<detail::DrawablePipelines, Error>
+createShadowPipelines(const detail::RendererState& state, const Shadows& shadows) {
+    detail::DrawablePipelines pipelines;
+    for (const detail::Coverage coverage : kCoverages) {
+        for (const detail::Culling culling : kCullings) {
+            auto pipeline = detail::createShadowPipeline(
+                *state.device.Get(), *state.rootSignature.Get(), kShadowMapDepthFormat, coverage,
+                culling, shadows.constantDepthBias, shadows.slopeScaledDepthBias);
+            if (!pipeline) {
+                return std::unexpected(pipeline.error());
+            }
+            pipelineAt(pipelines, coverage, culling) = std::move(*pipeline);
         }
-        pipelines.at(cullingIndex(culling)) = std::move(*pipeline);
     }
     return pipelines;
 }
@@ -1199,13 +1221,16 @@ std::expected<void, Error> createDrawingResources(detail::RendererState& state) 
     }
     state.rootSignature = std::move(*rootSignature);
 
-    for (const detail::Culling culling : kCullings) {
-        auto pipeline = detail::createMeshPipeline(*state.device.Get(), *state.rootSignature.Get(),
-                                                   kHdrTargetFormat, kDepthFormat, culling);
-        if (!pipeline) {
-            return std::unexpected(pipeline.error());
+    for (const detail::Coverage coverage : kCoverages) {
+        for (const detail::Culling culling : kCullings) {
+            auto pipeline =
+                detail::createMeshPipeline(*state.device.Get(), *state.rootSignature.Get(),
+                                           kHdrTargetFormat, kDepthFormat, coverage, culling);
+            if (!pipeline) {
+                return std::unexpected(pipeline.error());
+            }
+            pipelineAt(state.meshPipelines, coverage, culling) = std::move(*pipeline);
         }
-        state.meshPipelines.at(cullingIndex(culling)) = std::move(*pipeline);
     }
     // Created with the default bias; the first frame with another recreates them.
     constexpr Shadows kDefaultShadows{};
@@ -2649,19 +2674,24 @@ void recordShadowMaps(detail::RendererState& state, const FrameDesc& frame,
         list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, kDepthClearValue, 0, 0, nullptr);
         list.OMSetRenderTargets(0, nullptr, FALSE, &depth);
         // Every drawable, none left out for lying outside the cascade, which clips it away; each
-        // culled as it is in the scene, so that a double-sided one casts a shadow whichever side
-        // faces the light.
+        // culled and cut out as it is in the scene, so that a double-sided one casts a shadow
+        // whichever side faces the light, and a cut-out one in its cut shape.
         for (const Drawable& drawable : frame.drawables) {
             const detail::MeshState* const mesh = drawnMesh(state, drawable);
             if (mesh == nullptr) {
                 continue;
             }
-            list.SetPipelineState(
-                state.shadowPipelines.at(cullingIndex(cullingOf(drawable.material))).Get());
-            // The shadow vertex shader reads only these two.
-            const DrawConstants constants{.clipFromLocal =
-                                              shadowClipFromWorld.at(cascade) * drawable.transform,
-                                          .vertexBufferIndex = mesh->vertexDescriptor};
+            const Material& material = drawable.material;
+            list.SetPipelineState(pipelineFor(state.shadowPipelines, material));
+            // The shadow vertex shader reads the first two, and only the cut-out pixel shader the
+            // coverage's.
+            const DrawConstants constants{
+                .clipFromLocal = shadowClipFromWorld.at(cascade) * drawable.transform,
+                .baseColor = material.baseColor,
+                .vertexBufferIndex = mesh->vertexDescriptor,
+                .baseColorTextureIndex =
+                    multiplyingTexture(state, material.baseColorTexture, ColorEncoding::Srgb),
+                .alphaCutoff = material.alphaCutoff};
             list.SetGraphicsRoot32BitConstants(detail::kDrawConstantsParameter,
                                                detail::kDrawConstantCount, &constants, 0);
             list.IASetIndexBuffer(&mesh->indexView);
@@ -2690,7 +2720,7 @@ void recordDrawables(detail::RendererState& state, const FrameDesc& frame) {
             continue;
         }
         const Material& material = drawable.material;
-        list.SetPipelineState(state.meshPipelines.at(cullingIndex(cullingOf(material))).Get());
+        list.SetPipelineState(pipelineFor(state.meshPipelines, material));
         REAL_ASSERT(material.metallic >= 0.0F && material.metallic <= 1.0F &&
                         material.roughness >= 0.0F && material.roughness <= 1.0F,
                     "a material's metallic and roughness must each be from 0 to 1");
@@ -2726,7 +2756,8 @@ void recordDrawables(detail::RendererState& state, const FrameDesc& frame) {
                                       .occlusionStrength = material.occlusionStrength,
                                       .emissive = material.emissive,
                                       .normalScale = material.normalScale,
-                                      .normalTextureIndex = normalTexture};
+                                      .normalTextureIndex = normalTexture,
+                                      .alphaCutoff = material.alphaCutoff};
         list.SetGraphicsRoot32BitConstants(detail::kDrawConstantsParameter,
                                            detail::kDrawConstantCount, &constants, 0);
         list.IASetIndexBuffer(&mesh->indexView);

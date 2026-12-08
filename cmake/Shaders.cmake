@@ -7,18 +7,20 @@
 #       ENTRY vertexMain
 #       PROFILE vs_6_6
 #       NAME kThingVertexShader
+#       DEFINES THING_VARIANT=1
 #       DEPENDS shaders/shared.hlsl)
 #
 # makes `#include "shaders/kThingVertexShader.h"` define `kThingVertexShader`, an array of
-# unsigned char. DEPENDS lists the files SOURCE includes, so that changing one recompiles it. The
-# headers are generated outside src/, so clang-tidy does not analyse them.
+# unsigned char. DEFINES, optional, are preprocessor definitions, so that one source can be
+# compiled into variants of a shader. DEPENDS lists the files SOURCE includes, so that changing one
+# recompiles it. The headers are generated outside src/, so clang-tidy does not analyse them.
 
 find_package(directx-dxc CONFIG REQUIRED)
 
 set(REAL_SHADER_OUTPUT_DIR "${PROJECT_BINARY_DIR}/generated")
 
 function(real_compile_shader target)
-    cmake_parse_arguments(PARSE_ARGV 1 arg "" "SOURCE;ENTRY;PROFILE;NAME" "DEPENDS")
+    cmake_parse_arguments(PARSE_ARGV 1 arg "" "SOURCE;ENTRY;PROFILE;NAME" "DEFINES;DEPENDS")
     foreach(required IN ITEMS SOURCE ENTRY PROFILE NAME)
         if(NOT arg_${required})
             message(FATAL_ERROR "real_compile_shader: ${required} is required")
@@ -36,6 +38,9 @@ function(real_compile_shader target)
 
     # -WX: shader warnings fail the build, like C++ warnings. -HV 2021: the HLSL version.
     set(flags -nologo -HV 2021 -WX)
+    foreach(definition IN LISTS arg_DEFINES)
+        list(APPEND flags -D "${definition}")
+    endforeach()
     # Debug info embedded in the shader, so PIX can show the source. Only in builds with
     # assertions enabled, which also run the debug layer.
     if(REAL_ENABLE_ASSERTS)
