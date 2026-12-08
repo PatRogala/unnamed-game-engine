@@ -98,6 +98,18 @@ TEST_CASE("A window has the window size it was created with", "[platform]") {
     CHECK(window->pixelSize() == glm::ivec2{320, 240});
 }
 
+TEST_CASE("A window's title is the one it was created with until it is given another",
+          "[platform]") {
+    auto platform = createOffscreenPlatform();
+
+    auto window = platform.createWindow({.title = "test"});
+
+    REQUIRE(window.has_value());
+    CHECK(window->title() == "test");
+    window->setTitle("Crate.scene.json - real-engine editor");
+    CHECK(window->title() == "Crate.scene.json - real-engine editor");
+}
+
 TEST_CASE("A window without an operating-system window has no native handle", "[platform]") {
     auto platform = createOffscreenPlatform();
 

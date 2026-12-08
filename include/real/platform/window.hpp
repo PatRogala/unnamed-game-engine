@@ -38,6 +38,10 @@ class Window {
     [[nodiscard]] glm::ivec2 windowSize() const;
     [[nodiscard]] glm::ivec2 pixelSize() const;
 
+    // The text in the window's title bar, UTF-8, as WindowDesc::title or setTitle() last gave it.
+    [[nodiscard]] std::string title() const;
+    void setTitle(const std::string& title);
+
     // The operating system's handle for the window, an HWND on Windows, for the renderer to
     // present to. Null when the window has none, as on SDL's offscreen video driver.
     [[nodiscard]] void* nativeHandle() const;

@@ -20,7 +20,20 @@ SceneShortcut sceneShortcut(const platform::InputState& input, bool shortcutsApp
     if (!ctrlHeld && input.wasPressed(Key::F)) {
         return SceneShortcut::FrameSelection;
     }
-    if (ctrlHeld && input.wasPressed(Key::O)) {
+    if (!ctrlHeld) {
+        return SceneShortcut::None;
+    }
+    if (input.wasPressed(Key::S)) {
+        const bool shiftHeld = input.isHeld(Key::LeftShift) || input.isHeld(Key::RightShift);
+        return shiftHeld ? SceneShortcut::SaveSceneAs : SceneShortcut::SaveScene;
+    }
+    if (input.wasPressed(Key::N)) {
+        return SceneShortcut::NewScene;
+    }
+    if (input.wasPressed(Key::O)) {
+        return SceneShortcut::OpenScene;
+    }
+    if (input.wasPressed(Key::I)) {
         return SceneShortcut::AddModel;
     }
     return SceneShortcut::None;

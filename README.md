@@ -318,6 +318,9 @@ given on the command line, absolute or relative to the working directory:
 .\build\msvc-debug\apps\editor\real_editor.exe assets\BoomBox.glb assets\Avocado.glb
 ```
 
+A path ending in `.scene.json` is a scene file to open instead of the empty scene, as *File >
+Open...* does; models given beside it are added to it. Giving more than one is a usage error.
+
 Each object stands at the origin and is named after its file, without the extension. Objects that
 show the same file share one copy of its model, loaded once. The camera starts looking down at the
 scene from above and in front, framed so that every object is in view, and is steered as in the
@@ -326,11 +329,27 @@ the wheel dollies. The Lighting panel and the stats overlay are the sandbox's. A
 be loaded is logged as an error and named in a message in the middle of the window, which *OK* or
 Enter dismisses; no object is added for it, and the editor runs on. Closing the window quits.
 
-*File > Add model...* in the menu bar, or Ctrl+O, opens the operating system's dialog for choosing a
+*File > Add model...* in the menu bar, or Ctrl+I, opens the operating system's dialog for choosing a
 `.gltf` or `.glb` file. The editor keeps running while it is open. The chosen model becomes a new
 object standing at the camera's pivot, named after its file, and is selected. A file the editor has
 already loaded, by the same path, is not loaded again. A model that cannot be loaded is reported as
 it is for the command line, and cancelling the dialog adds nothing.
+
+The File menu also saves the scene to a scene file and opens one again
+([ADR-0032](docs/adr/0032-saving-and-loading-scenes.md)), lighting included:
+
+| Item       | Key          | Action                                                                |
+|------------|--------------|-----------------------------------------------------------------------|
+| New        | Ctrl+N       | Starts an empty scene with the default lighting, as the editor does.  |
+| Open...    | Ctrl+O       | Chooses a `*.scene.json` file and opens it in place of the scene.     |
+| Save       | Ctrl+S       | Saves to the scene's file; as Save As for a scene never saved.        |
+| Save As... | Ctrl+Shift+S | Chooses a file to save to, adding `.scene.json` if the name lacks it. |
+
+Opening clears the selection and frames the camera on the opened scene. A file that cannot be read
+or is refused is named in a message, and the scene is left as it was; a failed save is named too,
+and the scene keeps its old file. A model the scene names that cannot be loaded, or an environment
+the editor does not offer, is named in a message: the object stays in the scene, undrawn, and the
+scene has no environment. The window's title names the scene's file, or *Untitled*.
 
 Clicking an object in the window with the left mouse button, without Alt, selects it, and
 clicking where no object is drawn clears the selection. The object picked is the one drawn
@@ -368,8 +387,8 @@ while the other runs, and Alt with the left button still orbits over the gizmo. 
 out while it cannot be dragged, such as during a camera drag or with the cursor over a panel.
 
 `--max-frames <count>` and `--hidden` work as they do for the sandbox. The `editor.lifecycle` test
-uses them to run the editor with two objects sharing a model, another model and a missing one; it
-has the `gpu` label.
+uses them to run the editor with two objects sharing a model, another model and a missing one, and
+`editor.open_scene` to open a scene file from the command line; both have the `gpu` label.
 
 ## Inspecting the GPU
 

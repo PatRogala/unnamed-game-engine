@@ -66,3 +66,29 @@ TEST_CASE("A panorama whose environment could not be made, or that is not offere
     notOffered.panorama = "not_offered.hdr";
     CHECK(real::editor::chosenEnvironment(environments, notOffered) == nullptr);
 }
+
+TEST_CASE("A panorama the editor does not offer is dropped with a message",
+          "[editor][environments]") {
+    real::scene::Environment environment;
+    environment.panorama = "not_offered.hdr";
+    environment.yaw = 1.0F;
+
+    const std::optional<std::string> message = real::editor::dropUnofferedPanorama(environment);
+
+    CHECK(message.value_or("").contains("not_offered.hdr"));
+    CHECK_FALSE(environment.panorama.has_value());
+    CHECK(environment.yaw == 1.0F);
+}
+
+TEST_CASE("An offered panorama, or none, is kept without a message", "[editor][environments]") {
+    real::scene::Environment none;
+    CHECK_FALSE(real::editor::dropUnofferedPanorama(none).has_value());
+    CHECK(none == real::scene::Environment{});
+
+    for (const real::editor::EnvironmentChoice& choice : real::editor::kEnvironmentChoices) {
+        real::scene::Environment offered;
+        offered.panorama = std::string(choice.file);
+        CHECK_FALSE(real::editor::dropUnofferedPanorama(offered).has_value());
+        CHECK(offered.panorama == std::string(choice.file));
+    }
+}

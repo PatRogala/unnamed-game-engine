@@ -100,6 +100,7 @@ add_library(real_engine STATIC
     editor/model_cache.cpp
     editor/outliner.cpp
     editor/picking.cpp
+    editor/scene_file_names.cpp
     editor/scene_shortcuts.cpp
     editor/stats_overlay.cpp
     editor/transform_components.cpp

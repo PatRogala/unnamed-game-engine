@@ -18,6 +18,7 @@ add_executable(real_engine_tests
     editor_lighting_tests.cpp
     editor_model_cache_tests.cpp
     editor_picking_tests.cpp
+    editor_scene_file_names_tests.cpp
     editor_scene_shortcuts_tests.cpp
     editor_stats_overlay_tests.cpp
     editor_transform_components_tests.cpp
@@ -191,4 +192,46 @@ if(TARGET real_editor)
     set_tests_properties(editor.lifecycle
         PROPERTIES
             LABELS gpu)
+endif()
+
+# Runs the editor with a scene file to open from the command line, holding two objects that share a
+# model, one whose model does not exist and an environment the editor does not offer, each of which
+# must leave the editor running with a message instead; and a model to add to it.
+if(TARGET real_editor)
+    set(editor_assets "$<TARGET_FILE_DIR:real_editor>/assets")
+    set(editor_test_scene "${CMAKE_CURRENT_BINARY_DIR}/editor_open.scene.json")
+    file(GENERATE OUTPUT "${editor_test_scene}" CONTENT [[{
+    "version": 1,
+    "lastId": 4,
+    "objects": [
+        { "id": 1, "name": "BoomBox", "model": "$<TARGET_FILE_DIR:real_editor>/assets/BoomBox.glb",
+          "transform": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] },
+        { "id": 3, "name": "BoomBox 2", "model": "$<TARGET_FILE_DIR:real_editor>/assets/BoomBox.glb",
+          "transform": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1] },
+        { "id": 4, "name": "Missing", "model": "$<TARGET_FILE_DIR:real_editor>/assets/Missing.glb",
+          "transform": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] }
+    ],
+    "lighting": {
+        "light": { "elevation": 0.7, "azimuth": 2.0, "color": [1, 1, 1], "illuminance": 100000 },
+        "ambient": { "skyColor": [0.6, 0.8, 1], "skyLuminance": 6500,
+                     "groundColor": [1, 0.9, 0.7], "groundLuminance": 2500 },
+        "environment": { "panorama": "not_offered.hdr", "yaw": 0, "shown": true,
+                         "illuminance": 16000, "luminanceCeiling": 1.5 },
+        "ev100": 15
+    }
+}
+]])
+    add_test(NAME editor.open_scene
+        COMMAND real_editor "${editor_test_scene}" "${editor_assets}/Avocado.glb"
+            --max-frames 10 --hidden)
+    set_tests_properties(editor.open_scene
+        PROPERTIES
+            LABELS gpu)
+
+    # Only one scene can be opened.
+    add_test(NAME editor.two_scenes_refused
+        COMMAND real_editor a.scene.json b.scene.json --max-frames 1 --hidden)
+    set_tests_properties(editor.two_scenes_refused
+        PROPERTIES
+            WILL_FAIL TRUE)
 endif()

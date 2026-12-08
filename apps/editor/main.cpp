@@ -11,6 +11,7 @@
 #include "real/editor/model_cache.hpp"
 #include "real/editor/outliner.hpp"
 #include "real/editor/picking.hpp"
+#include "real/editor/scene_file_names.hpp"
 #include "real/editor/scene_shortcuts.hpp"
 #include "real/editor/stats_overlay.hpp"
 #include "real/frame_clock.hpp"
@@ -26,6 +27,7 @@
 #include "real/render/renderer.hpp"
 #include "real/scene/lighting.hpp"
 #include "real/scene/scene.hpp"
+#include "real/scene/scene_file.hpp"
 #include "real/tool_ui/context.hpp"
 
 #include <glm/geometric.hpp>
@@ -66,7 +68,9 @@ struct Options {
     // Never shows the window, so that the test that runs the editor does not open a window over
     // whatever the user is doing.
     bool hiddenWindow = false;
-    // The models to add to the scene, as typed: absolute, or relative to the working directory.
+    // The scene file to open, and the models to add to the scene, as typed: absolute, or relative
+    // to the working directory.
+    std::optional<std::filesystem::path> scenePath;
     std::vector<std::filesystem::path> modelPaths;
 };
 
@@ -80,6 +84,9 @@ std::optional<std::uint64_t> parseFrameCount(std::string_view text) {
     }
     return value;
 }
+
+constexpr std::string_view kUsage = "usage: real_editor [scene.scene.json] [model path...] "
+                                    "[--max-frames <count>] [--hidden]";
 
 // Logs what is wrong and returns nothing if the arguments are not understood.
 std::optional<Options> parseOptions(std::span<char* const> args) {
@@ -95,14 +102,22 @@ std::optional<Options> parseOptions(std::span<char* const> args) {
         if (!arg.starts_with("--")) {
             // Built from the narrow argument, as the C runtime passed it in the system's code
             // page, which is what std::filesystem::path reads a char string as.
-            options.modelPaths.emplace_back(arg);
+            std::filesystem::path path{arg};
+            if (!real::editor::isSceneFile(path)) {
+                options.modelPaths.push_back(std::move(path));
+                continue;
+            }
+            if (options.scenePath) {
+                REAL_LOG_CRITICAL(
+                    Application, "only one scene can be opened, not '{}' and '{}'; {}",
+                    real::io::toUtf8(*options.scenePath), real::io::toUtf8(path), kUsage);
+                return std::nullopt;
+            }
+            options.scenePath = std::move(path);
             continue;
         }
         if (arg != "--max-frames") {
-            REAL_LOG_CRITICAL(Application,
-                              "unexpected argument '{}'; usage: real_editor [model path...] "
-                              "[--max-frames <count>] [--hidden]",
-                              arg);
+            REAL_LOG_CRITICAL(Application, "unexpected argument '{}'; {}", arg, kUsage);
             return std::nullopt;
         }
         if (std::next(it) == rest.end()) {
@@ -136,11 +151,22 @@ real::scene::ObjectId addModel(real::scene::Scene& scene, real::editor::ModelCac
     return scene.add(real::io::toUtf8(path.stem()), path, transform);
 }
 
+// The files chosen in file dialogs, acted on in the frame they arrive. Only one dialog is open at a
+// time, so at most one of them is waiting.
+struct ChosenFiles {
+    // To add to the scene.
+    std::vector<std::filesystem::path> models;
+    // To open, replacing the scene.
+    std::optional<std::filesystem::path> sceneToOpen;
+    // To save the scene to, as the user typed it.
+    std::optional<std::filesystem::path> sceneToSaveAs;
+};
+
 // Shows the operating system's dialog for choosing a glTF model over window, unless one is already
 // open. The path of the file the user chooses is added to chosen during a later frame's
 // pollEvents(); nothing is added if they cancel.
 void chooseModel(real::platform::Platform& platform, const real::platform::Window& window,
-                 std::vector<std::filesystem::path>& chosen) {
+                 ChosenFiles& chosen) {
     if (platform.isFileDialogOpen()) {
         return;
     }
@@ -149,8 +175,39 @@ void chooseModel(real::platform::Platform& platform, const real::platform::Windo
     platform.showOpenFileDialog(window, filters,
                                 [&chosen](std::optional<std::filesystem::path> path) {
                                     if (path) {
-                                        chosen.push_back(std::move(*path));
+                                        chosen.models.push_back(std::move(*path));
                                     }
+                                });
+}
+
+// The filter file dialogs for scene files offer.
+const std::array kSceneFileFilters{
+    real::platform::FileFilter{.name = "Scenes", .extensions = "scene.json"}};
+
+// Shows the dialog for choosing a scene file to open, as chooseModel() does.
+void chooseSceneToOpen(real::platform::Platform& platform, const real::platform::Window& window,
+                       ChosenFiles& chosen) {
+    if (platform.isFileDialogOpen()) {
+        return;
+    }
+    platform.showOpenFileDialog(window, kSceneFileFilters,
+                                [&chosen](std::optional<std::filesystem::path> path) {
+                                    chosen.sceneToOpen = std::move(path);
+                                });
+}
+
+// Shows the dialog for choosing where to save the scene, starting at its file if it has one, as
+// chooseModel() does.
+void chooseSceneToSaveAs(real::platform::Platform& platform, const real::platform::Window& window,
+                         const std::optional<std::filesystem::path>& sceneFile,
+                         ChosenFiles& chosen) {
+    if (platform.isFileDialogOpen()) {
+        return;
+    }
+    platform.showSaveFileDialog(window, kSceneFileFilters,
+                                sceneFile.value_or(std::filesystem::path{}),
+                                [&chosen](std::optional<std::filesystem::path> path) {
+                                    chosen.sceneToSaveAs = std::move(path);
                                 });
 }
 
@@ -169,22 +226,37 @@ void addChosenModels(std::vector<std::filesystem::path>& chosen, const glm::vec3
     chosen.clear();
 }
 
-// Shows the editor's menu bar along the top of the window. Choosing "Add model" from it, or
-// addModelPressed, opens the file dialog for adding a model, unless one is already open.
-void showMenuBar(real::platform::Platform& platform, const real::platform::Window& window,
-                 bool addModelPressed, std::vector<std::filesystem::path>& chosenModels) {
-    bool addModel = addModelPressed;
+// Shows the editor's menu bar along the top of the window, and returns the File menu action chosen
+// from it, or shortcut, the one pressed this frame, if none was. Actions that show a file dialog
+// are greyed out while one is open.
+real::editor::SceneShortcut showMenuBar(const real::platform::Platform& platform,
+                                        real::editor::SceneShortcut shortcut) {
+    using real::editor::SceneShortcut;
+    SceneShortcut chosen = shortcut;
     if (ImGui::BeginMainMenuBar()) {
         if (ImGui::BeginMenu("File")) {
-            addModel |=
-                ImGui::MenuItem("Add model...", "Ctrl+O", false, !platform.isFileDialogOpen());
+            const bool noDialog = !platform.isFileDialogOpen();
+            if (ImGui::MenuItem("New", "Ctrl+N")) {
+                chosen = SceneShortcut::NewScene;
+            }
+            if (ImGui::MenuItem("Open...", "Ctrl+O", false, noDialog)) {
+                chosen = SceneShortcut::OpenScene;
+            }
+            if (ImGui::MenuItem("Save", "Ctrl+S")) {
+                chosen = SceneShortcut::SaveScene;
+            }
+            if (ImGui::MenuItem("Save As...", "Ctrl+Shift+S", false, noDialog)) {
+                chosen = SceneShortcut::SaveSceneAs;
+            }
+            ImGui::Separator();
+            if (ImGui::MenuItem("Add model...", "Ctrl+I", false, noDialog)) {
+                chosen = SceneShortcut::AddModel;
+            }
             ImGui::EndMenu();
         }
         ImGui::EndMainMenuBar();
     }
-    if (addModel) {
-        chooseModel(platform, window, chosenModels);
-    }
+    return chosen;
 }
 
 // Shows the messages in a window in the middle of the screen until the user dismisses them, which
@@ -194,7 +266,7 @@ void showMessages(std::vector<std::string>& messages) {
     if (messages.empty()) {
         return;
     }
-    constexpr const char* kTitle = "Could not load models";
+    constexpr const char* kTitle = "Messages";
     if (!ImGui::IsPopupOpen(kTitle)) {
         ImGui::OpenPopup(kTitle);
     }
@@ -247,6 +319,100 @@ real::editor::EditorCamera startingCamera(const std::optional<real::editor::Boun
     return EditorCamera{view, pivotDistance};
 }
 
+// The scene being edited, the file it was opened from or last saved to, if any, and what the
+// panels keep of it between frames.
+struct EditedScene {
+    real::scene::Scene scene;
+    std::optional<std::filesystem::path> file;
+    real::scene::ObjectId selection = real::scene::kNoObject;
+    real::editor::InspectedTransform inspected;
+    // What the Lighting panel's brightness sliders show while one is dragged.
+    real::editor::EnvironmentBrightness editedBrightness;
+};
+
+// Loads the model of each of the scene's objects into the cache, adding a message for each file
+// that cannot be loaded. Those objects stay in the scene, undrawn.
+void loadSceneModels(const real::scene::Scene& scene, real::editor::ModelCache& models,
+                     std::vector<std::string>& messages) {
+    std::vector<std::filesystem::path> failed;
+    for (const real::scene::SceneObject& object : scene.objects()) {
+        if (std::ranges::contains(failed, object.model)) {
+            continue;
+        }
+        if (const auto model = models.load(object.model); !model) {
+            messages.push_back(std::format("Could not load '{}': {}.",
+                                           real::io::toUtf8(object.model),
+                                           real::editor::toString(model.error())));
+            failed.push_back(object.model);
+        }
+    }
+}
+
+// Makes scene, from file, if it has one, the one being edited: its models are loaded, nothing is
+// selected, the camera is framed on it in window, and the window's title names the file. A
+// panorama the editor does not offer is dropped, with a message.
+void replaceScene(EditedScene& edited, real::scene::Scene scene,
+                  std::optional<std::filesystem::path> file, real::editor::ModelCache& models,
+                  real::editor::EditorCamera& editorCamera, real::platform::Window& window,
+                  std::vector<std::string>& messages) {
+    if (auto message = real::editor::dropUnofferedPanorama(scene.lighting().environment)) {
+        REAL_LOG_WARN(Application, "{}", *message);
+        messages.push_back(std::move(*message));
+    }
+    loadSceneModels(scene, models, messages);
+    const real::editor::EnvironmentBrightness brightness =
+        real::editor::brightnessOf(scene.lighting().environment);
+    edited = EditedScene{.scene = std::move(scene),
+                         .file = std::move(file),
+                         .selection = real::scene::kNoObject,
+                         .inspected = {},
+                         .editedBrightness = brightness};
+    editorCamera =
+        startingCamera(real::editor::sceneBounds(edited.scene, models), window.pixelSize());
+    window.setTitle(real::editor::editorWindowTitle(edited.file));
+}
+
+// An empty scene with the default lighting, as the editor starts with.
+real::scene::Scene newScene(const real::editor::Environments& environments) {
+    real::scene::Scene scene;
+    scene.lighting().environment = real::editor::defaultEnvironment(environments);
+    return scene;
+}
+
+// Opens the scene file at path in place of the scene being edited, as replaceScene() does. If it
+// cannot be read or is refused, a message says why and the scene being edited is untouched.
+void openScene(EditedScene& edited, const std::filesystem::path& path,
+               real::editor::ModelCache& models, real::editor::EditorCamera& editorCamera,
+               real::platform::Window& window, std::vector<std::string>& messages) {
+    auto loaded = real::scene::load(path);
+    if (!loaded) {
+        REAL_LOG_ERROR(Application, "could not open the scene '{}': {}: {}", real::io::toUtf8(path),
+                       real::scene::toString(loaded.error().code), loaded.error().detail);
+        messages.push_back(
+            std::format("Could not open '{}': {}.", real::io::toUtf8(path), loaded.error().detail));
+        return;
+    }
+    REAL_LOG_INFO(Application, "opened the scene '{}'", real::io::toUtf8(path));
+    replaceScene(edited, std::move(*loaded), path, models, editorCamera, window, messages);
+}
+
+// Saves the scene being edited to the file at path, which then becomes its file, named in window's
+// title. If it cannot be saved, a message says why and the scene keeps the file it had.
+void saveScene(EditedScene& edited, const std::filesystem::path& path,
+               real::platform::Window& window, std::vector<std::string>& messages) {
+    if (const auto saved = real::scene::save(edited.scene, path); !saved) {
+        REAL_LOG_ERROR(Application, "could not save the scene to '{}': {}: {}",
+                       real::io::toUtf8(path), real::scene::toString(saved.error().code),
+                       saved.error().detail);
+        messages.push_back(
+            std::format("Could not save '{}': {}.", real::io::toUtf8(path), saved.error().detail));
+        return;
+    }
+    REAL_LOG_INFO(Application, "saved the scene to '{}'", real::io::toUtf8(path));
+    edited.file = path;
+    window.setTitle(real::editor::editorWindowTitle(edited.file));
+}
+
 // Frames the object with id, if there is one and its model is loaded, in a window of pixelSize:
 // the camera moves, without turning, until all of it is in view.
 void frameObject(real::editor::EditorCamera& editorCamera, const real::scene::Scene& scene,
@@ -267,8 +433,8 @@ void frameObject(real::editor::EditorCamera& editorCamera, const real::scene::Sc
                                                  aspectRatioOf(pixelSize)));
 }
 
-// Applies the editing shortcut pressed this frame, if any, to the selection. Adding a model needs
-// the platform, so run() handles it.
+// Applies the editing shortcut pressed this frame, if any, to the selection. Adding a model and the
+// File menu's actions need the platform, so applyFileAction() handles them.
 void applyShortcut(real::editor::SceneShortcut shortcut, real::scene::Scene& scene,
                    real::scene::ObjectId& selection, real::editor::EditorCamera& editorCamera,
                    const real::editor::ModelCache& models, glm::ivec2 pixelSize) {
@@ -287,14 +453,95 @@ void applyShortcut(real::editor::SceneShortcut shortcut, real::scene::Scene& sce
     case SceneShortcut::FrameSelection:
         frameObject(editorCamera, scene, models, selection, pixelSize);
         break;
+    case SceneShortcut::NewScene:
+    case SceneShortcut::OpenScene:
+    case SceneShortcut::SaveScene:
+    case SceneShortcut::SaveSceneAs:
     case SceneShortcut::AddModel:
     case SceneShortcut::None:
         break;
     }
 }
 
+// Starts the File menu action, or adding a model, chosen this frame, if any. Those that need a file
+// chosen first show a dialog, unless one is already open, and finish in actOnChosenFiles(). Saving
+// a scene that has no file is saving it as.
+void applyFileAction(real::editor::SceneShortcut action, real::platform::Platform& platform,
+                     real::platform::Window& window, EditedScene& edited, ChosenFiles& chosen,
+                     real::editor::ModelCache& models,
+                     const real::editor::Environments& environments,
+                     real::editor::EditorCamera& editorCamera, std::vector<std::string>& messages) {
+    using real::editor::SceneShortcut;
+    switch (action) {
+    case SceneShortcut::NewScene:
+        replaceScene(edited, newScene(environments), std::nullopt, models, editorCamera, window,
+                     messages);
+        break;
+    case SceneShortcut::OpenScene:
+        chooseSceneToOpen(platform, window, chosen);
+        break;
+    case SceneShortcut::SaveScene:
+        if (edited.file) {
+            saveScene(edited, *edited.file, window, messages);
+        } else {
+            chooseSceneToSaveAs(platform, window, edited.file, chosen);
+        }
+        break;
+    case SceneShortcut::SaveSceneAs:
+        chooseSceneToSaveAs(platform, window, edited.file, chosen);
+        break;
+    case SceneShortcut::AddModel:
+        chooseModel(platform, window, chosen);
+        break;
+    case SceneShortcut::DeleteSelection:
+    case SceneShortcut::DuplicateSelection:
+    case SceneShortcut::FrameSelection:
+    case SceneShortcut::None:
+        break;
+    }
+}
+
+// Acts on the files chosen in a file dialog since the previous frame, then forgets them: adds the
+// models, opens the scene, or saves the scene, under a name made to end in .scene.json.
+void actOnChosenFiles(ChosenFiles& chosen, real::platform::Window& window, EditedScene& edited,
+                      real::editor::ModelCache& models, real::editor::EditorCamera& editorCamera,
+                      std::vector<std::string>& messages) {
+    addChosenModels(chosen.models, editorCamera.pivot(), edited.scene, models, edited.selection,
+                    messages);
+    if (chosen.sceneToOpen) {
+        openScene(edited, *chosen.sceneToOpen, models, editorCamera, window, messages);
+        chosen.sceneToOpen.reset();
+    }
+    if (chosen.sceneToSaveAs) {
+        saveScene(edited, real::editor::withSceneFileExtension(*chosen.sceneToSaveAs), window,
+                  messages);
+        chosen.sceneToSaveAs.reset();
+    }
+}
+
+// Starts editing the scene the editor starts with: the scene file options name, or a new scene if
+// they name none or it cannot be opened, with the models options name added at the origin.
+void startEditing(const Options& options, EditedScene& edited, real::editor::ModelCache& models,
+                  const real::editor::Environments& environments,
+                  real::editor::EditorCamera& editorCamera, real::platform::Window& window,
+                  std::vector<std::string>& messages) {
+    replaceScene(edited, newScene(environments), std::nullopt, models, editorCamera, window,
+                 messages);
+    if (options.scenePath) {
+        openScene(edited, *options.scenePath, models, editorCamera, window, messages);
+    }
+    if (options.modelPaths.empty()) {
+        return;
+    }
+    for (const std::filesystem::path& path : options.modelPaths) {
+        addModel(edited.scene, models, path, glm::mat4{1.0F}, messages);
+    }
+    editorCamera =
+        startingCamera(real::editor::sceneBounds(edited.scene, models), window.pixelSize());
+}
+
 // Startup and the main loop. Returns false if startup failed. Everything created here is
-// destroyed in reverse order when it returns: the environments, the scene's models, the renderer,
+// destroyed in reverse order when it returns: the scene's models, the environments, the renderer,
 // the tool UI, the window, then the platform.
 bool run(const Options& options) {
     auto platform = real::platform::Platform::create();
@@ -304,8 +551,9 @@ bool run(const Options& options) {
         return false;
     }
 
-    const auto window = platform->createWindow(
-        {.title = "real-engine editor", .maximized = true, .hidden = options.hiddenWindow});
+    auto window = platform->createWindow({.title = real::editor::editorWindowTitle(std::nullopt),
+                                          .maximized = true,
+                                          .hidden = options.hiddenWindow});
     if (!window) {
         REAL_LOG_CRITICAL(Application, "could not create the window: {}",
                           real::platform::toString(window.error()));
@@ -327,32 +575,22 @@ bool run(const Options& options) {
     }
     REAL_LOG_INFO(Application, "started");
 
-    // Created after the renderer, so that the models' meshes and textures are destroyed before it,
-    // as they must be.
+    // Failing to make one leaves it out of the Lighting panel. Created after the renderer, so that
+    // they are destroyed before it.
+    real::editor::Environments environments = real::editor::createEnvironments(*renderer);
+    // Also created after the renderer, so that the models' meshes and textures are destroyed
+    // before it, as they must be.
     real::editor::ModelCache models{[&renderer](const std::filesystem::path& path) {
         return real::editor::loadCachedModel(*renderer, path);
     }};
-    real::scene::Scene scene;
+
     std::vector<std::string> messages;
-    for (const std::filesystem::path& path : options.modelPaths) {
-        addModel(scene, models, path, glm::mat4{1.0F}, messages);
-    }
-    // The models chosen in the file dialog, added to the scene in the frame they arrive.
-    std::vector<std::filesystem::path> chosenModels;
+    real::editor::EditorCamera editorCamera = startingCamera(std::nullopt, window->pixelSize());
+    EditedScene edited;
+    startEditing(options, edited, models, environments, editorCamera, *window, messages);
+    ChosenFiles chosen;
 
-    // Failing to make one leaves it out of the Lighting panel. Like the models, created after the
-    // renderer, so that they are destroyed before it.
-    real::editor::Environments environments = real::editor::createEnvironments(*renderer);
-    scene.lighting().environment = real::editor::defaultEnvironment(environments);
-    // What the Lighting panel's brightness sliders show while one is dragged.
-    real::editor::EnvironmentBrightness editedBrightness =
-        real::editor::brightnessOf(scene.lighting().environment);
-
-    real::editor::EditorCamera editorCamera =
-        startingCamera(real::editor::sceneBounds(scene, models), window->pixelSize());
     real::editor::CameraDrag cameraDrag = real::editor::CameraDrag::None;
-    real::scene::ObjectId selection = real::scene::kNoObject;
-    real::editor::InspectedTransform inspected;
     real::editor::Gizmo gizmo;
     real::editor::GizmoSettings gizmoSettings;
     constexpr bool kVsync = true;
@@ -376,7 +614,7 @@ bool run(const Options& options) {
                 running = false;
             }
         }
-        addChosenModels(chosenModels, editorCamera.pivot(), scene, models, selection, messages);
+        actOnChosenFiles(chosen, *window, edited, models, editorCamera, messages);
 
         ui->beginFrame();
         const real::platform::InputState& input = platform->input();
@@ -386,33 +624,35 @@ bool run(const Options& options) {
                                   window->windowSize().y, frameTime);
         const real::editor::SceneShortcut shortcut =
             real::editor::sceneShortcut(input, ownership.shortcuts);
-        applyShortcut(shortcut, scene, selection, editorCamera, models, window->pixelSize());
+        applyShortcut(shortcut, edited.scene, edited.selection, editorCamera, models,
+                      window->pixelSize());
         if (const auto operation =
                 real::editor::gizmoOperationShortcut(input, ownership.shortcuts)) {
             gizmoSettings.operation = *operation;
         }
 
-        showMenuBar(*platform, *window, shortcut == real::editor::SceneShortcut::AddModel,
-                    chosenModels);
+        applyFileAction(showMenuBar(*platform, shortcut), *platform, *window, edited, chosen,
+                        models, environments, editorCamera, messages);
         // Panels dock to the window's edges, below the menu bar; the scene stays visible in the
         // middle.
         ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
-        real::editor::showOutliner(scene, selection);
-        real::editor::showInspector(scene, selection, inspected);
-        real::editor::showLightingPanel(scene.lighting(), editedBrightness, environments);
-        real::editor::matchBrightness(*renderer, environments, scene.lighting().environment,
-                                      editedBrightness);
+        real::editor::showOutliner(edited.scene, edited.selection);
+        real::editor::showInspector(edited.scene, edited.selection, edited.inspected);
+        real::editor::showLightingPanel(edited.scene.lighting(), edited.editedBrightness,
+                                        environments);
+        real::editor::matchBrightness(*renderer, environments, edited.scene.lighting().environment,
+                                      edited.editedBrightness);
         real::editor::showStatsOverlay(stats.latest(), kVsync);
         real::editor::showGizmoPanel(gizmoSettings);
         // After the panels, so that an edit in the inspector this frame is where the gizmo is
         // drawn.
         const bool snapping = input.isHeld(real::platform::Key::LeftCtrl) ||
                               input.isHeld(real::platform::Key::RightCtrl);
-        gizmo.show(scene, selection, editorCamera.camera(), aspectRatioOf(window->pixelSize()),
-                   gizmoSettings, ownership.gizmo, snapping);
+        gizmo.show(edited.scene, edited.selection, editorCamera.camera(),
+                   aspectRatioOf(window->pixelSize()), gizmoSettings, ownership.gizmo, snapping);
         showMessages(messages);
 
-        real::editor::sceneDrawables(scene, models, selection, drawables);
+        real::editor::sceneDrawables(edited.scene, models, edited.selection, drawables);
         // A click picks the object under the cursor; the renderer answers a frame or two later.
         const std::optional<glm::ivec2> pick =
             ownership.picks ? real::editor::pixelAt(platform->input().mousePosition(),
@@ -420,7 +660,7 @@ bool run(const Options& options) {
                             : std::nullopt;
         // Over a dark blue, in linear colour, that is easy to tell apart from a window nothing
         // was presented to.
-        const real::scene::Lighting& lighting = scene.lighting();
+        const real::scene::Lighting& lighting = edited.scene.lighting();
         // The camera is seen through at the exposure that suits the scene's lighting.
         real::render::Camera camera = editorCamera.camera();
         camera.ev100 = lighting.ev100;
@@ -443,7 +683,7 @@ bool run(const Options& options) {
             return false;
         }
         if (report->pickedObject) {
-            selection = real::editor::pickedSelection(scene, *report->pickedObject);
+            edited.selection = real::editor::pickedSelection(edited.scene, *report->pickedObject);
         }
         stats.add(
             {.frameTime = frameTime, .waitTime = previousWaitTime, .gpuTime = report->gpuTime});
