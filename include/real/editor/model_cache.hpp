@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <functional>
 #include <optional>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -70,7 +71,8 @@ class ModelCache {
 
     // The model at path, loaded with the loader, given path as it is, the first time any spelling
     // of its file is asked for, and taken from the cache after that. A failed load is not cached,
-    // so asking again tries again. Valid as long as the cache.
+    // so asking again tries again; failure() remembers why it failed until a load of that file
+    // succeeds. Valid as long as the cache.
     [[nodiscard]] std::expected<std::reference_wrapper<const CachedModel>, Error>
     load(const std::filesystem::path& path);
 
@@ -79,14 +81,33 @@ class ModelCache {
     // frame. Valid as long as the cache.
     [[nodiscard]] const CachedModel* find(const std::filesystem::path& path) const;
 
+    // Why the last load() of this spelling of path failed, if it did and no load of its file has
+    // succeeded since. Never reads the file system, like find().
+    [[nodiscard]] std::optional<Error> failure(const std::filesystem::path& path) const;
+
   private:
+    struct Failure {
+        std::filesystem::path key;
+        Error error;
+    };
+
     Loader m_loader;
     // Elements of an unordered_map stay where they are as others are added, so the drawables and
     // references handed out stay valid.
     std::unordered_map<std::filesystem::path, CachedModel> m_models;
     // The key of each spelling load() has succeeded with, so that find() need not compute it.
     std::unordered_map<std::filesystem::path, std::filesystem::path> m_keys;
+    // Each spelling whose last load failed, with its key, so that a later success with any
+    // spelling of the file forgets them all.
+    std::unordered_map<std::filesystem::path, Failure> m_failures;
 };
+
+// Loads the model of each of the scene's objects into models, each path once. Returns nothing if
+// they all loaded, otherwise a message for the user listing each path that failed and why: their
+// objects stay in the scene, but are not drawn (docs/adr/0032-saving-and-loading-scenes.md). Each
+// failure has been logged once, by the loader.
+[[nodiscard]] std::optional<std::string> loadSceneModels(const scene::Scene& scene,
+                                                         ModelCache& models);
 
 // Replaces drawables with the scene's: one for each placed mesh of each object, in the scene's
 // order, with the object's transform times the mesh's placement within the model, the object's ID

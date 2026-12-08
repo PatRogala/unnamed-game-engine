@@ -1,14 +1,18 @@
 #include "real/editor/outliner.hpp"
 
+#include "real/editor/model_cache.hpp"
+#include "real/editor/pinned_panel.hpp"
 #include "real/scene/scene.hpp"
 
+#include <format>
+#include <string>
 #include <utility>
 
 #include <imgui.h>
 
 namespace real::editor {
 
-void showOutliner(const scene::Scene& scene, scene::ObjectId& selection) {
+void showOutliner(const scene::Scene& scene, const ModelCache& models, scene::ObjectId& selection) {
     const ImGuiViewport& viewport = *ImGui::GetMainViewport();
     const float margin = ImGui::GetFontSize() / 2.0F;
     // In the top-left corner, opposite the stats overlay. A fixed size rather than one that grows
@@ -31,8 +35,17 @@ void showOutliner(const scene::Scene& scene, scene::ObjectId& selection) {
         for (const scene::SceneObject& object : scene.objects()) {
             // Pushed by ID, so that objects with the same name are told apart.
             ImGui::PushID(static_cast<int>(std::to_underlying(object.id)));
-            if (ImGui::Selectable(object.name.c_str(), object.id == selection)) {
+            const bool loaded = models.find(object.model) != nullptr;
+            if (!loaded) {
+                ImGui::PushStyleColor(ImGuiCol_Text, kNotLoadedColor);
+            }
+            const std::string label =
+                loaded ? object.name : std::format("{} (not loaded)", object.name);
+            if (ImGui::Selectable(label.c_str(), object.id == selection)) {
                 selection = object.id;
+            }
+            if (!loaded) {
+                ImGui::PopStyleColor();
             }
             ImGui::PopID();
         }

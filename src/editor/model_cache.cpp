@@ -13,10 +13,13 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <limits>
 #include <span>
+#include <string>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 namespace real::editor {
 
@@ -208,10 +211,13 @@ ModelCache::load(const std::filesystem::path& path) {
     if (found == m_models.end()) {
         auto loaded = m_loader(path);
         if (!loaded) {
+            m_failures.insert_or_assign(path,
+                                        Failure{.key = std::move(key), .error = loaded.error()});
             return std::unexpected{loaded.error()};
         }
         found = m_models.emplace(key, std::move(*loaded)).first;
     }
+    std::erase_if(m_failures, [&key](const auto& failed) { return failed.second.key == key; });
     m_keys.try_emplace(path, std::move(key));
     return std::cref(found->second);
 }
@@ -223,6 +229,33 @@ const CachedModel* ModelCache::find(const std::filesystem::path& path) const {
     }
     const auto found = m_models.find(key->second);
     return found != m_models.end() ? &found->second : nullptr;
+}
+
+std::optional<Error> ModelCache::failure(const std::filesystem::path& path) const {
+    const auto found = m_failures.find(path);
+    if (found == m_failures.end()) {
+        return std::nullopt;
+    }
+    return found->second.error;
+}
+
+std::optional<std::string> loadSceneModels(const scene::Scene& scene, ModelCache& models) {
+    std::vector<std::filesystem::path> tried;
+    std::string message;
+    for (const scene::SceneObject& object : scene.objects()) {
+        if (std::ranges::contains(tried, object.model)) {
+            continue;
+        }
+        tried.push_back(object.model);
+        if (const auto model = models.load(object.model); !model) {
+            message +=
+                std::format("\n'{}': {}.", io::toUtf8(object.model), toString(model.error()));
+        }
+    }
+    if (message.empty()) {
+        return std::nullopt;
+    }
+    return "Objects whose model could not be loaded are kept, but not drawn:" + message;
 }
 
 void sceneDrawables(const scene::Scene& scene, const ModelCache& models, scene::ObjectId selection,

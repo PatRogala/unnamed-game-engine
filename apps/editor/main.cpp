@@ -380,24 +380,6 @@ struct EditedScene {
     real::editor::EnvironmentBrightness editedBrightness;
 };
 
-// Loads the model of each of the scene's objects into the cache, adding a message for each file
-// that cannot be loaded. Those objects stay in the scene, undrawn.
-void loadSceneModels(const real::scene::Scene& scene, real::editor::ModelCache& models,
-                     std::vector<std::string>& messages) {
-    std::vector<std::filesystem::path> failed;
-    for (const real::scene::SceneObject& object : scene.objects()) {
-        if (std::ranges::contains(failed, object.model)) {
-            continue;
-        }
-        if (const auto model = models.load(object.model); !model) {
-            messages.push_back(std::format("Could not load '{}': {}.",
-                                           real::io::toUtf8(object.model),
-                                           real::editor::toString(model.error())));
-            failed.push_back(object.model);
-        }
-    }
-}
-
 // Makes scene, from file, if it has one, the one being edited, with no unsaved changes: its models
 // are loaded, nothing is selected, and the camera is framed on it in window. A panorama the editor
 // does not offer is dropped, with a message.
@@ -409,7 +391,9 @@ void replaceScene(EditedScene& edited, real::scene::Scene scene,
         REAL_LOG_WARN(Application, "{}", *message);
         messages.push_back(std::move(*message));
     }
-    loadSceneModels(scene, models, messages);
+    if (auto message = real::editor::loadSceneModels(scene, models)) {
+        messages.push_back(std::move(*message));
+    }
     const real::editor::EnvironmentBrightness brightness =
         real::editor::brightnessOf(scene.lighting().environment);
     edited = EditedScene{.scene = std::move(scene),
@@ -837,8 +821,8 @@ bool run(const Options& options) {
         // Panels dock to the window's edges, below the menu bar; the scene stays visible in the
         // middle.
         ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
-        real::editor::showOutliner(edited.scene, edited.selection);
-        real::editor::showInspector(edited.scene, edited.selection, edited.inspected);
+        real::editor::showOutliner(edited.scene, models, edited.selection);
+        real::editor::showInspector(edited.scene, models, edited.selection, edited.inspected);
         real::editor::showLightingPanel(edited.scene.lighting(), edited.editedBrightness,
                                         environments);
         real::editor::matchBrightness(*renderer, environments, edited.scene.lighting().environment,

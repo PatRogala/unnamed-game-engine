@@ -1,6 +1,7 @@
 #ifndef REAL_EDITOR_INSPECTOR_HPP
 #define REAL_EDITOR_INSPECTOR_HPP
 
+#include "real/editor/model_cache.hpp"
 #include "real/editor/transform_components.hpp"
 #include "real/scene/scene.hpp"
 
@@ -30,10 +31,11 @@ class InspectedTransform {
 };
 
 // The Inspector panel, pinned to the window's left edge below the outliner: the selection's name
-// and its transform as position, rotation and scale, as TransformComponents has them. Edits apply
-// to scene at once. With no selection, it says so. Call it between the tool UI's beginFrame() and
-// endFrame().
-void showInspector(scene::Scene& scene, scene::ObjectId selection, InspectedTransform& inspected);
+// and its transform as position, rotation and scale, as TransformComponents has them, then its
+// model file, and why the model failed to load if it is not in models. Edits apply to scene at
+// once. With no selection, it says so. Call it between the tool UI's beginFrame() and endFrame().
+void showInspector(scene::Scene& scene, const ModelCache& models, scene::ObjectId selection,
+                   InspectedTransform& inspected);
 
 } // namespace real::editor
 
