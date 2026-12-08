@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <limits>
 #include <span>
+#include <system_error>
 #include <utility>
 
 namespace real::editor {
@@ -181,25 +182,46 @@ void appendModelDrawables(const CachedModel& model, const glm::mat4& worldFromMo
     }
 }
 
+std::filesystem::path modelCacheKey(const std::filesystem::path& path) {
+    std::error_code error;
+    // weakly_canonical() leaves a relative path relative when none of it exists, so it is given an
+    // absolute one, whose root always exists.
+    const std::filesystem::path absolute = std::filesystem::absolute(path, error);
+    if (error) {
+        return path;
+    }
+    std::filesystem::path key = std::filesystem::weakly_canonical(absolute, error);
+    if (error) {
+        return absolute.lexically_normal();
+    }
+    return key;
+}
+
 ModelCache::ModelCache(Loader loader) : m_loader{std::move(loader)} {
     REAL_ASSERT(m_loader, "a model cache needs a loader");
 }
 
 std::expected<std::reference_wrapper<const CachedModel>, Error>
 ModelCache::load(const std::filesystem::path& path) {
-    if (const auto found = m_models.find(path); found != m_models.end()) {
-        return std::cref(found->second);
+    std::filesystem::path key = modelCacheKey(path);
+    auto found = m_models.find(key);
+    if (found == m_models.end()) {
+        auto loaded = m_loader(path);
+        if (!loaded) {
+            return std::unexpected{loaded.error()};
+        }
+        found = m_models.emplace(key, std::move(*loaded)).first;
     }
-    auto loaded = m_loader(path);
-    if (!loaded) {
-        return std::unexpected{loaded.error()};
-    }
-    const auto inserted = m_models.emplace(path, std::move(*loaded)).first;
-    return std::cref(inserted->second);
+    m_keys.try_emplace(path, std::move(key));
+    return std::cref(found->second);
 }
 
 const CachedModel* ModelCache::find(const std::filesystem::path& path) const {
-    const auto found = m_models.find(path);
+    const auto key = m_keys.find(path);
+    if (key == m_keys.end()) {
+        return nullptr;
+    }
+    const auto found = m_models.find(key->second);
     return found != m_models.end() ? &found->second : nullptr;
 }
 
