@@ -14,6 +14,7 @@ add_executable(real_engine_tests
     editor_input_ownership_tests.cpp
     editor_light_direction_tests.cpp
     editor_lighting_tests.cpp
+    editor_model_cache_tests.cpp
     editor_stats_overlay_tests.cpp
     frame_clock_tests.cpp
     frame_stats_tests.cpp
@@ -165,6 +166,22 @@ if(TARGET real_sandbox)
     add_test(NAME sandbox.no_vsync
         COMMAND real_sandbox --max-frames 10 --no-vsync --hidden)
     set_tests_properties(sandbox.no_vsync
+        PROPERTIES
+            LABELS gpu)
+endif()
+
+# Runs the editor as sandbox.lifecycle runs the sandbox, with two objects showing one model, so
+# that they share it, another model, and a model that does not exist, which must leave the editor
+# running with a message instead.
+if(TARGET real_editor)
+    add_test(NAME editor.lifecycle
+        COMMAND real_editor
+            "$<TARGET_FILE_DIR:real_editor>/assets/BoomBox.glb"
+            "$<TARGET_FILE_DIR:real_editor>/assets/BoomBox.glb"
+            "$<TARGET_FILE_DIR:real_editor>/assets/Avocado.glb"
+            "$<TARGET_FILE_DIR:real_editor>/assets/Missing.glb"
+            --max-frames 10 --hidden)
+    set_tests_properties(editor.lifecycle
         PROPERTIES
             LABELS gpu)
 endif()

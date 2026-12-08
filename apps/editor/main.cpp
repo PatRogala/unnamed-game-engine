@@ -1,0 +1,322 @@
+#include "real/editor/camera_steering.hpp"
+#include "real/editor/editor_camera.hpp"
+#include "real/editor/environments.hpp"
+#include "real/editor/error.hpp"
+#include "real/editor/framing.hpp"
+#include "real/editor/input_ownership.hpp"
+#include "real/editor/lighting.hpp"
+#include "real/editor/lighting_panel.hpp"
+#include "real/editor/model_cache.hpp"
+#include "real/editor/stats_overlay.hpp"
+#include "real/frame_clock.hpp"
+#include "real/frame_stats.hpp"
+#include "real/log.hpp"
+#include "real/platform/event.hpp"
+#include "real/platform/platform.hpp"
+#include "real/platform/window.hpp"
+#include "real/render/camera.hpp"
+#include "real/render/renderer.hpp"
+#include "real/scene/scene.hpp"
+#include "real/tool_ui/context.hpp"
+
+#include <glm/geometric.hpp>
+#include <glm/gtc/quaternion.hpp>
+#include <glm/mat4x4.hpp>
+#include <glm/vec2.hpp>
+#include <glm/vec3.hpp>
+
+#include <algorithm>
+#include <charconv>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <format>
+#include <iterator>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <variant>
+#include <vector>
+
+#include <imgui.h>
+
+namespace {
+
+struct Options {
+    // Stop after this many frames, as if the user had quit. Lets the smoke test run the whole
+    // lifecycle without anyone closing the window.
+    std::optional<std::uint64_t> maxFrames;
+    // Never shows the window, so that the test that runs the editor does not open a window over
+    // whatever the user is doing.
+    bool hiddenWindow = false;
+    // The models to add to the scene, as typed: absolute, or relative to the working directory.
+    std::vector<std::filesystem::path> modelPaths;
+};
+
+std::optional<std::uint64_t> parseFrameCount(std::string_view text) {
+    std::uint64_t value = 0;
+    const char* const first = std::to_address(text.begin());
+    const char* const last = std::to_address(text.end());
+    const auto [parsedEnd, error] = std::from_chars(first, last, value);
+    if (error != std::errc{} || parsedEnd != last || value == 0) {
+        return std::nullopt;
+    }
+    return value;
+}
+
+// Logs what is wrong and returns nothing if the arguments are not understood.
+std::optional<Options> parseOptions(std::span<char* const> args) {
+    Options options;
+    // The first argument is the program's own path.
+    const auto rest = args.empty() ? args : args.subspan(1);
+    for (auto it = rest.begin(); it != rest.end(); ++it) {
+        const std::string_view arg = *it;
+        if (arg == "--hidden") {
+            options.hiddenWindow = true;
+            continue;
+        }
+        if (!arg.starts_with("--")) {
+            // Built from the narrow argument, as the C runtime passed it in the system's code
+            // page, which is what std::filesystem::path reads a char string as.
+            options.modelPaths.emplace_back(arg);
+            continue;
+        }
+        if (arg != "--max-frames") {
+            REAL_LOG_CRITICAL(Application,
+                              "unexpected argument '{}'; usage: real_editor [model path...] "
+                              "[--max-frames <count>] [--hidden]",
+                              arg);
+            return std::nullopt;
+        }
+        if (std::next(it) == rest.end()) {
+            REAL_LOG_CRITICAL(Application, "--max-frames needs a frame count");
+            return std::nullopt;
+        }
+        const std::string_view value = *++it;
+        options.maxFrames = parseFrameCount(value);
+        if (!options.maxFrames) {
+            REAL_LOG_CRITICAL(Application, "--max-frames needs a positive whole number, not '{}'",
+                              value);
+            return std::nullopt;
+        }
+    }
+    return options;
+}
+
+// Adds an object showing the model at path to the scene, at the origin and named after the file's
+// stem. If the model cannot be loaded, the cache has logged why; no object is added, and a message
+// for the user saying so is added to messages instead.
+void addModel(real::scene::Scene& scene, real::editor::ModelCache& models,
+              const std::filesystem::path& path, std::vector<std::string>& messages) {
+    const auto model = models.load(path);
+    if (!model) {
+        messages.push_back(std::format("Could not load '{}': {}.", path.string(),
+                                       real::editor::toString(model.error())));
+        return;
+    }
+    scene.add(path.stem().string(), path, glm::mat4{1.0F});
+}
+
+// Shows the messages in a window in the middle of the screen until the user dismisses them, which
+// empties messages. Blocks the rest of the tool UI and the scene while it is open, so that it is
+// not missed. Call it between the tool UI's beginFrame() and endFrame().
+void showMessages(std::vector<std::string>& messages) {
+    if (messages.empty()) {
+        return;
+    }
+    constexpr const char* kTitle = "Could not load models";
+    if (!ImGui::IsPopupOpen(kTitle)) {
+        ImGui::OpenPopup(kTitle);
+    }
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always,
+                            ImVec2{0.5F, 0.5F});
+    if (!ImGui::BeginPopupModal(kTitle, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        return;
+    }
+    for (const std::string& message : messages) {
+        ImGui::TextUnformatted(message.c_str());
+    }
+    ImGui::Spacing();
+    if (ImGui::Button("OK") || ImGui::IsKeyPressed(ImGuiKey_Enter)) {
+        messages.clear();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
+// Where the camera starts: looking down from above and in front of the scene, framed on its bounds
+// in a window of pixelSize, with the pivot at their centre and all of them in view. An empty scene
+// is looked at the same way, with the pivot at the origin.
+real::editor::EditorCamera startingCamera(const std::optional<real::editor::Bounds>& bounds,
+                                          glm::ivec2 pixelSize) {
+    using real::editor::EditorCamera;
+    const glm::vec3 viewDirection = glm::normalize(glm::vec3{0.0F, -1.0F, -2.0F});
+    // A centimetre rather than the default decimetre, so that a model only centimetres across,
+    // such as Avocado, is not cut by the near plane when the camera is framed on it or dollied up
+    // to it. Reversed-Z keeps depth precise enough with it (docs/math-conventions.md).
+    constexpr float kNearPlane = 0.01F;
+    real::editor::Framing framing{.pivot = glm::vec3{0.0F},
+                                  .pivotDistance = EditorCamera::kDefaultPivotDistance};
+    if (bounds) {
+        const float aspectRatio =
+            pixelSize.x > 0 && pixelSize.y > 0
+                ? static_cast<float>(pixelSize.x) / static_cast<float>(pixelSize.y)
+                : 1.0F;
+        framing = real::editor::frameBounds(*bounds, real::render::Camera{}.verticalFieldOfView,
+                                            aspectRatio);
+    }
+    const float pivotDistance = std::clamp(framing.pivotDistance, EditorCamera::kMinPivotDistance,
+                                           EditorCamera::kMaxPivotDistance);
+    const real::render::Camera view{.position = framing.pivot - (viewDirection * pivotDistance),
+                                    .orientation =
+                                        glm::quatLookAt(viewDirection, glm::vec3{0.0F, 1.0F, 0.0F}),
+                                    .nearPlane = kNearPlane};
+    return EditorCamera{view, pivotDistance};
+}
+
+// Startup and the main loop. Returns false if startup failed. Everything created here is
+// destroyed in reverse order when it returns: the environments, the scene's models, the renderer,
+// the tool UI, the window, then the platform.
+bool run(const Options& options) {
+    auto platform = real::platform::Platform::create();
+    if (!platform) {
+        REAL_LOG_CRITICAL(Application, "could not start the platform: {}",
+                          real::platform::toString(platform.error()));
+        return false;
+    }
+
+    const auto window = platform->createWindow(
+        {.title = "real-engine editor", .maximized = true, .hidden = options.hiddenWindow});
+    if (!window) {
+        REAL_LOG_CRITICAL(Application, "could not create the window: {}",
+                          real::platform::toString(window.error()));
+        return false;
+    }
+
+    auto ui = real::tool_ui::Context::create(*platform, *window);
+    if (!ui) {
+        REAL_LOG_CRITICAL(Application, "could not start the tool UI: {}",
+                          real::tool_ui::toString(ui.error()));
+        return false;
+    }
+
+    auto renderer = real::render::Renderer::create(*window, {.toolUi = true});
+    if (!renderer) {
+        REAL_LOG_CRITICAL(Application, "could not start the renderer: {}",
+                          real::render::toString(renderer.error()));
+        return false;
+    }
+    REAL_LOG_INFO(Application, "started");
+
+    // Created after the renderer, so that the models' meshes and textures are destroyed before it,
+    // as they must be.
+    real::editor::ModelCache models{[&renderer](const std::filesystem::path& path) {
+        return real::editor::loadCachedModel(*renderer, path);
+    }};
+    real::scene::Scene scene;
+    std::vector<std::string> messages;
+    for (const std::filesystem::path& path : options.modelPaths) {
+        addModel(scene, models, path, messages);
+    }
+
+    // Failing to make one leaves it out of the Lighting panel. Like the models, created after the
+    // renderer, so that they are destroyed before it.
+    real::editor::Environments environments = real::editor::createEnvironments(*renderer);
+    real::editor::EnvironmentSettings environmentSettings =
+        real::editor::defaultEnvironmentSettings(environments);
+
+    real::editor::EditorCamera editorCamera =
+        startingCamera(real::editor::sceneBounds(scene, models), window->pixelSize());
+    real::editor::CameraDrag cameraDrag = real::editor::CameraDrag::None;
+    real::editor::Lighting lighting = real::editor::defaultLighting();
+    constexpr bool kVsync = true;
+
+    // Refilled every frame from the scene, keeping its memory.
+    std::vector<real::render::Drawable> drawables;
+    // A reason to stop ends the loop after the current frame finishes, never partway through it.
+    real::FrameClock clock;
+    real::FrameStats stats;
+    // How long the previous frame's renderFrame() waited for the GPU and the display. That wait
+    // ended before this frame began, so it lies inside this frame's frame time.
+    std::chrono::nanoseconds previousWaitTime{0};
+    std::uint64_t frameCount = 0;
+    bool running = true;
+    while (running) {
+        const std::chrono::nanoseconds frameTime = clock.advance(std::chrono::steady_clock::now());
+
+        for (const auto& event : platform->pollEvents()) {
+            if (std::holds_alternative<real::platform::QuitRequested>(event)) {
+                REAL_LOG_INFO(Application, "quit requested");
+                running = false;
+            }
+        }
+
+        ui->beginFrame();
+        const real::editor::InputOwnership ownership =
+            real::editor::arbitrateInput(*platform, cameraDrag);
+        real::editor::steerCamera(editorCamera, platform->input(), cameraDrag,
+                                  ownership.wheelDollies, window->windowSize().y, frameTime);
+
+        // Panels dock to the window's edges; the scene stays visible in the middle.
+        ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
+        real::editor::showLightingPanel(lighting, editorCamera, environmentSettings, environments);
+        real::editor::matchBrightness(*renderer, environments, environmentSettings);
+        real::editor::showStatsOverlay(stats.latest(), kVsync);
+        showMessages(messages);
+
+        real::editor::sceneDrawables(scene, models, drawables);
+        // Over a dark blue, in linear colour, that is easy to tell apart from a window nothing
+        // was presented to.
+        const real::render::FrameDesc frame{
+            .clearColor = {0.01F, 0.02F, 0.08F, 1.0F},
+            .camera = editorCamera.camera(),
+            .drawables = drawables,
+            .light = real::editor::directionalLight(lighting),
+            .ambient = real::editor::ambientLight(lighting),
+            .environment = real::editor::chosenEnvironment(environments, environmentSettings),
+            .environmentYaw = environmentSettings.yaw,
+            .showEnvironment = environmentSettings.shown,
+            .ui = ui->endFrame(),
+            .vsync = kVsync};
+        const auto report = renderer->renderFrame(frame);
+        if (!report) {
+            REAL_LOG_CRITICAL(Application, "could not render a frame: {}",
+                              real::render::toString(report.error()));
+            return false;
+        }
+        stats.add(
+            {.frameTime = frameTime, .waitTime = previousWaitTime, .gpuTime = report->gpuTime});
+        previousWaitTime = report->waitTime;
+
+        ++frameCount;
+        if (options.maxFrames && frameCount >= *options.maxFrames) {
+            REAL_LOG_INFO(Application, "reached the limit of {} frames", *options.maxFrames);
+            running = false;
+        }
+    }
+
+    // Puts the cursor back where it was if the loop ended while the camera was being steered.
+    platform->endMouseCapture();
+    REAL_LOG_INFO(Application, "shutting down after {} frames", frameCount);
+    return true;
+}
+
+} // namespace
+
+int main(int argc, char* argv[]) {
+    const auto options = parseOptions(std::span(argv, static_cast<std::size_t>(argc)));
+    if (!options) {
+        return EXIT_FAILURE;
+    }
+
+    if (!run(*options)) {
+        return EXIT_FAILURE;
+    }
+    REAL_LOG_INFO(Application, "shut down cleanly");
+    return EXIT_SUCCESS;
+}

@@ -303,6 +303,29 @@ frame capture's pixels against the clear colour or against what `tests/shading_r
 CPU copy of the shader's BRDF, says a surface should look like. Like the sandbox tests, they need a real window
 and a suitable GPU and have the `gpu` label.
 
+## Running the editor
+
+`apps/editor` is the application for building scenes (see "editor" and "scene" in `CONTEXT.md`,
+and [ADR-0031](docs/adr/0031-editing-scenes.md)). It opens a maximized window with an empty scene,
+lit by the default sun and the *Sunny* environment, and adds one scene object for each model path
+given on the command line, absolute or relative to the working directory:
+
+```powershell
+.\build\msvc-debug\apps\editor\real_editor.exe assets\BoomBox.glb assets\Avocado.glb
+```
+
+Each object stands at the origin and is named after its file, without the extension. Objects that
+show the same file share one copy of its model, loaded once. The camera starts looking down at the
+scene from above and in front, framed so that every object is in view, and is steered as in the
+sandbox: the right mouse button flies, Alt with the left button orbits, the middle button pans and
+the wheel dollies. The Lighting panel and the stats overlay are the sandbox's. A model that cannot
+be loaded is logged as an error and named in a message in the middle of the window, which *OK* or
+Enter dismisses; no object is added for it, and the editor runs on. Closing the window quits.
+
+`--max-frames <count>` and `--hidden` work as they do for the sandbox. The `editor.lifecycle` test
+uses them to run the editor with two objects sharing a model, another model and a missing one; it
+has the `gpu` label.
+
 ## Inspecting the GPU
 
 To see exactly what the renderer asks the GPU to do in a frame (each command, the pipeline state,
@@ -320,7 +343,7 @@ sandbox's frame.
 | `cmake/`    | CMake helper modules (e.g. warnings, Agility SDK, shaders).              |
 | `assets/`   | Runtime assets; `assets/README.md` gives their licences.                 |
 | `examples/` | Sample applications using the engine.                                    |
-| `apps/`     | The application the engine is developed against.                         |
+| `apps/`     | The sandbox the engine is developed against, and the editor.             |
 
 ## Code style
 

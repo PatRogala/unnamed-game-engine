@@ -9,6 +9,7 @@
 #include "real/editor/input_ownership.hpp"
 #include "real/editor/lighting.hpp"
 #include "real/editor/lighting_panel.hpp"
+#include "real/editor/model_cache.hpp"
 #include "real/editor/pinned_panel.hpp"
 #include "real/editor/stats_overlay.hpp"
 #include "real/frame_clock.hpp"
@@ -251,151 +252,9 @@ void placeCubes(Scene& scene, float seconds) {
 // build copies next to the executable.
 constexpr std::string_view kDefaultModel = "Avocado.glb";
 
-// A model's meshes and textures on the GPU. Like a scene's, they must be destroyed before the
-// renderer that made them, and moving a GpuModel keeps drawables pointing at them.
-struct GpuModel {
-    // One for each of the model's meshes, in the same order. Empty for a mesh without triangles,
-    // which the renderer cannot hold.
-    std::vector<std::optional<real::render::Mesh>> meshes;
-    // One for each of the model's images, in the same order.
-    std::vector<real::render::Texture> textures;
-};
-
-// The two vertex types are copied field by field. A field added to one of them changes its size,
-// which stops the build here until the copy below handles it
-// (docs/adr/0023-fastgltf-and-the-asset-subsystem.md).
-static_assert(sizeof(real::asset::Vertex) == sizeof(real::render::Vertex));
-
-real::render::Vertex toRenderVertex(const real::asset::Vertex& vertex) {
-    return {.position = vertex.position,
-            .normal = vertex.normal,
-            .uv = vertex.uv,
-            .tangent = vertex.tangent};
-}
-
-// Creates the model's meshes and its images' textures on the GPU. Logs what failed and returns
-// nothing if one could not be created.
-std::optional<GpuModel> uploadModel(real::render::Renderer& renderer,
-                                    const real::asset::Model& model) {
-    GpuModel gpu;
-    gpu.meshes.reserve(model.meshes.size());
-    std::vector<real::render::Vertex> vertices;
-    for (const real::asset::Mesh& mesh : model.meshes) {
-        if (mesh.indices.empty()) {
-            gpu.meshes.emplace_back();
-            continue;
-        }
-        vertices.resize(mesh.vertices.size());
-        std::ranges::transform(mesh.vertices, vertices.begin(), toRenderVertex);
-        auto created = renderer.createMesh(vertices, mesh.indices);
-        if (!created) {
-            REAL_LOG_ERROR(Application, "could not create a mesh of the model: {}",
-                           real::render::toString(created.error()));
-            return std::nullopt;
-        }
-        gpu.meshes.emplace_back(std::move(*created));
-    }
-
-    gpu.textures.reserve(model.images.size());
-    std::vector<std::span<const std::byte>> mips;
-    for (const real::asset::Image& image : model.images) {
-        mips.clear();
-        for (const real::asset::MipLevel& level : image.mips) {
-            mips.emplace_back(level.pixels);
-        }
-        const real::render::ColorEncoding encoding =
-            image.encoding == real::asset::ColorEncoding::Srgb
-                ? real::render::ColorEncoding::Srgb
-                : real::render::ColorEncoding::Linear;
-        auto created =
-            renderer.createTexture({.size = image.size, .mips = mips, .encoding = encoding});
-        if (!created) {
-            REAL_LOG_ERROR(Application, "could not create a texture of the model: {}",
-                           real::render::toString(created.error()));
-            return std::nullopt;
-        }
-        gpu.textures.push_back(std::move(*created));
-    }
-    return gpu;
-}
-
-// The model's bounds in its own space: those of the vertices of every mesh a placement places.
-// Nothing if no placement places a mesh with triangles, so that there is nothing to see.
-std::optional<real::editor::Bounds> modelBounds(const real::asset::Model& model) {
-    std::vector<real::editor::PlacedBox> boxes;
-    boxes.reserve(model.placements.size());
-    for (const real::asset::Placement& placement : model.placements) {
-        const real::asset::Mesh& mesh = model.meshes.at(placement.mesh);
-        if (mesh.indices.empty()) {
-            continue;
-        }
-        constexpr float kInfinity = std::numeric_limits<float>::infinity();
-        real::editor::Bounds box{.min = glm::vec3{kInfinity}, .max = glm::vec3{-kInfinity}};
-        for (const real::asset::Vertex& vertex : mesh.vertices) {
-            box.min = glm::min(box.min, vertex.position);
-            box.max = glm::max(box.max, vertex.position);
-        }
-        boxes.push_back({.box = box, .transform = placement.transform});
-    }
-    if (boxes.empty()) {
-        return std::nullopt;
-    }
-    return real::editor::boundsOf(boxes);
-}
-
-// The two subsystems name the same alpha modes, each with its own enum, as neither depends on the
-// other.
-real::render::AlphaMode alphaModeOf(real::asset::AlphaMode mode) {
-    switch (mode) {
-    case real::asset::AlphaMode::Opaque:
-        return real::render::AlphaMode::Opaque;
-    case real::asset::AlphaMode::Cutout:
-        return real::render::AlphaMode::Cutout;
-    case real::asset::AlphaMode::Transparent:
-        return real::render::AlphaMode::Transparent;
-    }
-    REAL_UNREACHABLE();
-}
-
-// One drawable for each of the model's placements, drawing its mesh with its material where
-// worldFromModel and the placement put it. The material's values mean the same in both, so they are
-// used as given.
-std::vector<real::render::Drawable> modelDrawables(const real::asset::Model& model,
-                                                   const GpuModel& gpu,
-                                                   const glm::mat4& worldFromModel) {
-    std::vector<real::render::Drawable> drawables;
-    drawables.reserve(model.placements.size());
-    for (const real::asset::Placement& placement : model.placements) {
-        const std::optional<real::render::Mesh>& mesh = gpu.meshes.at(placement.mesh);
-        const real::asset::Material& material =
-            model.materials.at(model.meshes.at(placement.mesh).material);
-        const auto texture = [&gpu](const std::optional<std::size_t>& image) {
-            return image ? &gpu.textures.at(*image) : nullptr;
-        };
-        drawables.push_back(
-            {.mesh = mesh ? &*mesh : nullptr,
-             .material = {.baseColor = material.baseColor,
-                          .baseColorTexture = texture(material.baseColorImage),
-                          .metallic = material.metallic,
-                          .roughness = material.roughness,
-                          .metallicRoughnessTexture = texture(material.metallicRoughnessImage),
-                          .emissive = material.emissive,
-                          .emissiveTexture = texture(material.emissiveImage),
-                          .occlusionTexture = texture(material.occlusionImage),
-                          .occlusionStrength = material.occlusionStrength,
-                          .normalTexture = texture(material.normalImage),
-                          .normalScale = material.normalScale,
-                          .alphaMode = alphaModeOf(material.alphaMode),
-                          .alphaCutoff = material.alphaCutoff,
-                          .doubleSided = material.doubleSided},
-             .transform = worldFromModel * placement.transform});
-    }
-    return drawables;
-}
-
 // The model the sandbox shows, on the GPU, and its bounds where it stands in the world.
 struct PlacedModel {
-    GpuModel gpu;
+    real::editor::CachedModel model;
     real::editor::Bounds bounds;
     // Where the model's drawables start in the scene's, and each one's normal texture, so that
     // normal mapping can be turned off and on again.
@@ -419,38 +278,24 @@ void mapNormals(std::vector<real::render::Drawable>& drawables, const PlacedMode
 std::optional<PlacedModel> addModel(real::render::Renderer& renderer,
                                     const std::filesystem::path& path,
                                     std::vector<real::render::Drawable>& drawables) {
-    const auto model = real::asset::loadModel(path);
+    auto model = real::editor::loadCachedModel(renderer, path);
     if (!model) {
-        REAL_LOG_ERROR(Application, "could not load the model '{}': {}", path.string(),
-                       real::asset::toString(model.error()));
-        return std::nullopt;
-    }
-    const std::optional<real::editor::Bounds> bounds = modelBounds(*model);
-    if (!bounds) {
-        REAL_LOG_ERROR(Application, "the model '{}' has nothing to draw", path.string());
-        return std::nullopt;
-    }
-    auto gpu = uploadModel(renderer, *model);
-    if (!gpu) {
         return std::nullopt;
     }
 
-    const glm::vec3 bottomCentre{(bounds->min.x + bounds->max.x) / 2.0F, bounds->min.y,
-                                 (bounds->min.z + bounds->max.z) / 2.0F};
+    const real::editor::Bounds bounds = model->bounds;
+    const glm::vec3 bottomCentre{(bounds.min.x + bounds.max.x) / 2.0F, bounds.min.y,
+                                 (bounds.min.z + bounds.max.z) / 2.0F};
     const glm::vec3 offset = kModelSpot - bottomCentre;
-    const std::vector<real::render::Drawable> added =
-        modelDrawables(*model, *gpu, glm::translate(glm::mat4{1.0F}, offset));
     const std::size_t firstDrawable = drawables.size();
-    drawables.insert(drawables.end(), added.begin(), added.end());
+    real::editor::appendModelDrawables(*model, glm::translate(glm::mat4{1.0F}, offset), drawables);
+    const auto added = std::span{drawables}.subspan(firstDrawable);
     std::vector<const real::render::Texture*> normalTextures(added.size());
     std::ranges::transform(
         added, normalTextures.begin(),
         [](const real::render::Drawable& drawable) { return drawable.material.normalTexture; });
-    REAL_LOG_INFO(Application, "loaded the model '{}': {} meshes, {} placements, {} images",
-                  path.string(), model->meshes.size(), model->placements.size(),
-                  model->images.size());
-    return PlacedModel{.gpu = std::move(*gpu),
-                       .bounds = {.min = bounds->min + offset, .max = bounds->max + offset},
+    return PlacedModel{.model = std::move(*model),
+                       .bounds = {.min = bounds.min + offset, .max = bounds.max + offset},
                        .firstDrawable = firstDrawable,
                        .normalTextures = std::move(normalTextures)};
 }
