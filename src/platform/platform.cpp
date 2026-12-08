@@ -269,7 +269,7 @@ void Platform::endMouseCapture() {
 void Platform::showOpenFileDialog(const Window& window, std::span<const FileFilter> filters,
                                   FileChosen onChosen) {
     std::shared_ptr<detail::FileDialogAnswer> answer =
-        awaitFileDialog(window, filters, std::move(onChosen));
+        awaitFileDialog(window, filters, {}, std::move(onChosen));
     // They stay valid as long as the answer, which the userdata keeps alive until SDL answers.
     const std::span<const SDL_DialogFileFilter> sdlFilters = answer->sdlFilters();
     // SDL may call answerFileDialog() before this returns, or later from another thread.
@@ -278,16 +278,28 @@ void Platform::showOpenFileDialog(const Window& window, std::span<const FileFilt
                            static_cast<int>(sdlFilters.size()), nullptr, false);
 }
 
+void Platform::showSaveFileDialog(const Window& window, std::span<const FileFilter> filters,
+                                  const std::filesystem::path& suggested, FileChosen onChosen) {
+    std::shared_ptr<detail::FileDialogAnswer> answer =
+        awaitFileDialog(window, filters, suggested, std::move(onChosen));
+    // As in showOpenFileDialog(), these stay valid until SDL answers.
+    const std::span<const SDL_DialogFileFilter> sdlFilters = answer->sdlFilters();
+    const char* const sdlSuggested = answer->sdlSuggested();
+    SDL_ShowSaveFileDialog(&detail::answerFileDialog, detail::toUserdata(std::move(answer)),
+                           window.m_window.get(), sdlFilters.data(),
+                           static_cast<int>(sdlFilters.size()), sdlSuggested);
+}
+
 std::shared_ptr<detail::FileDialogAnswer>
 Platform::awaitFileDialog(const Window& window, std::span<const FileFilter> filters,
-                          FileChosen onChosen) {
-    REAL_ASSERT(m_ownsSdl, "showOpenFileDialog on a moved-from platform");
-    REAL_ASSERT(window.m_window != nullptr, "showOpenFileDialog over a moved-from window");
+                          const std::filesystem::path& suggested, FileChosen onChosen) {
+    REAL_ASSERT(m_ownsSdl, "a file dialog on a moved-from platform");
+    REAL_ASSERT(window.m_window != nullptr, "a file dialog over a moved-from window");
     REAL_ASSERT(!m_fileDialog, "only one file dialog can be open at a time");
     REAL_ASSERT(onChosen != nullptr, "a file dialog needs somewhere to send its answer");
     const SDL_WindowID windowId = SDL_GetWindowID(window.m_window.get());
     REAL_ASSERT(windowId != 0, "SDL_GetWindowID only fails for an invalid window");
-    auto answer = std::make_shared<detail::FileDialogAnswer>(filters);
+    auto answer = std::make_shared<detail::FileDialogAnswer>(filters, suggested);
     m_fileDialog =
         PendingFileDialog{.answer = answer, .windowId = windowId, .onChosen = std::move(onChosen)};
     return answer;

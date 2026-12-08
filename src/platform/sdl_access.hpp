@@ -38,13 +38,13 @@ struct SdlAccess {
         platform.m_eventObserver = nullptr;
     }
 
-    // Begins waiting for an open-file dialog as Platform::showOpenFileDialog() does, without
-    // showing one, for tests that stand in for the operating system's answer. Returns the userdata
-    // to call detail::answerFileDialog() with, exactly once.
+    // Begins waiting for a file dialog as Platform::showOpenFileDialog() and showSaveFileDialog()
+    // do, without showing one, for tests that stand in for the operating system's answer. Returns
+    // the userdata to call detail::answerFileDialog() with, exactly once.
     [[nodiscard]] static void* awaitFileDialog(Platform& platform, const Window& window,
                                                std::span<const FileFilter> filters,
                                                FileChosen onChosen) {
-        return toUserdata(platform.awaitFileDialog(window, filters, std::move(onChosen)));
+        return toUserdata(platform.awaitFileDialog(window, filters, {}, std::move(onChosen)));
     }
 };
 

@@ -22,12 +22,12 @@ union SDL_Event;
 namespace real::platform {
 
 namespace detail {
-// What an open-file dialog shares with the thread the operating system answers it on. Defined in
+// What a file dialog shares with the thread the operating system answers it on. Defined in
 // src/platform/file_dialog.hpp; not part of the public API.
 class FileDialogAnswer;
 } // namespace detail
 
-// One kind of file an open-file dialog offers, such as
+// One kind of file a file dialog offers, such as
 // {.name = "glTF models", .extensions = "gltf;glb"}: a name the user sees, and the file extensions
 // it allows, without dots and separated by semicolons.
 struct FileFilter {
@@ -35,7 +35,7 @@ struct FileFilter {
     std::string extensions;
 };
 
-// Called with the path of the file the user chose in an open-file dialog, or with nothing.
+// Called with the path of the file the user chose in a file dialog, or with nothing.
 using FileChosen = std::function<void(std::optional<std::filesystem::path>)>;
 
 // The engine's connection to the operating system's windowing and input (see CONTEXT.md).
@@ -87,14 +87,21 @@ class Platform {
 
     // Shows the operating system's dialog for choosing one file to open, over window, offering the
     // files filters allow, and returns at once; the application keeps running while it is open.
-    // Only one can be open at a time. Once the user chooses a file or cancels, a later
-    // pollEvents() calls onChosen, on its own thread, with the file's path, or with nothing if the
-    // user cancelled or the dialog failed, which is logged. onChosen is never called once window
-    // has been destroyed, nor once the platform has.
+    // Only one file dialog, open or save, can be open at a time. Once the user chooses a file or
+    // cancels, a later pollEvents() calls onChosen, on its own thread, with the file's path, or
+    // with nothing if the user cancelled or the dialog failed, which is logged. onChosen is never
+    // called once window has been destroyed, nor once the platform has.
     void showOpenFileDialog(const Window& window, std::span<const FileFilter> filters,
                             FileChosen onChosen);
 
-    // Whether an open-file dialog is waiting for its answer to be delivered.
+    // Shows the operating system's dialog for choosing where to save one file, over window, as
+    // showOpenFileDialog() does. The chosen file may already exist; the operating system asks the
+    // user before choosing one that does. suggested, unless empty, is the folder, or the file, the
+    // dialog starts at; not every operating system honours it.
+    void showSaveFileDialog(const Window& window, std::span<const FileFilter> filters,
+                            const std::filesystem::path& suggested, FileChosen onChosen);
+
+    // Whether a file dialog, open or save, is waiting for its answer to be delivered.
     [[nodiscard]] bool isFileDialogOpen() const noexcept {
         return m_fileDialog.has_value();
     }
@@ -112,12 +119,13 @@ class Platform {
 
     Platform() noexcept;
 
-    // Begins waiting for an open-file dialog over window, as showOpenFileDialog() does, without
-    // showing it. Returns where its answer is to be given.
+    // Begins waiting for a file dialog over window, as showOpenFileDialog() and
+    // showSaveFileDialog() do, without showing it. Returns where its answer is to be given.
     [[nodiscard]] std::shared_ptr<detail::FileDialogAnswer>
-    awaitFileDialog(const Window& window, std::span<const FileFilter> filters, FileChosen onChosen);
+    awaitFileDialog(const Window& window, std::span<const FileFilter> filters,
+                    const std::filesystem::path& suggested, FileChosen onChosen);
 
-    // Calls the open-file dialog's onChosen if its answer has arrived, or forgets the dialog if
+    // Calls the file dialog's onChosen if its answer has arrived, or forgets the dialog if
     // its window is gone.
     void deliverFileDialogAnswer();
 
