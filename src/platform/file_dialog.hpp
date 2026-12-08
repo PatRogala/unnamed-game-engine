@@ -10,11 +10,12 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace real::platform::detail {
 
-// What an open-file dialog shares between the main thread and the thread SDL answers it on, which
+// What a file dialog shares between the main thread and the thread SDL answers it on, which
 // may be another one. Kept alive by both: the platform forgets the dialog when its window or the
 // platform itself is destroyed, which may happen before SDL answers.
 class FileDialogAnswer {
@@ -24,7 +25,8 @@ class FileDialogAnswer {
         std::optional<std::filesystem::path> path;
     };
 
-    explicit FileDialogAnswer(std::span<const FileFilter> filters);
+    // suggested is where the dialog starts, or empty for wherever the operating system chooses.
+    FileDialogAnswer(std::span<const FileFilter> filters, const std::filesystem::path& suggested);
 
     FileDialogAnswer(const FileDialogAnswer&) = delete;
     FileDialogAnswer& operator=(const FileDialogAnswer&) = delete;
@@ -37,6 +39,12 @@ class FileDialogAnswer {
         return m_sdlFilters;
     }
 
+    // Where the dialog starts, in UTF-8 as SDL takes it, or null if nowhere was suggested. Kept
+    // here, like the filters, because SDL does not say how long it needs it.
+    [[nodiscard]] const char* sdlSuggested() const noexcept {
+        return m_suggested.empty() ? nullptr : m_suggested.c_str();
+    }
+
     // Called once, from any thread, when SDL answers.
     void give(Answer answer);
 
@@ -46,6 +54,7 @@ class FileDialogAnswer {
   private:
     std::vector<FileFilter> m_filters;
     std::vector<SDL_DialogFileFilter> m_sdlFilters;
+    std::string m_suggested;
     std::mutex m_mutex;
     std::optional<Answer> m_answer;
 };

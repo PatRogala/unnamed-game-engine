@@ -11,8 +11,9 @@
 
 namespace real::platform::detail {
 
-FileDialogAnswer::FileDialogAnswer(std::span<const FileFilter> filters)
-    : m_filters(filters.begin(), filters.end()) {
+FileDialogAnswer::FileDialogAnswer(std::span<const FileFilter> filters,
+                                   const std::filesystem::path& suggested)
+    : m_filters(filters.begin(), filters.end()), m_suggested(io::toUtf8(suggested)) {
     // Built after m_filters stops changing, so that the pointers into its strings stay valid.
     m_sdlFilters.reserve(m_filters.size());
     for (const FileFilter& filter : m_filters) {
@@ -39,7 +40,7 @@ void SDLCALL answerFileDialog(void* userdata, const char* const* files, int /*fi
     const std::unique_ptr<std::shared_ptr<FileDialogAnswer>> answer{
         static_cast<std::shared_ptr<FileDialogAnswer>*>(userdata)};
     if (files == nullptr) {
-        REAL_LOG_ERROR(Platform, "the open-file dialog failed: {}", SDL_GetError());
+        REAL_LOG_ERROR(Platform, "the file dialog failed: {}", SDL_GetError());
         (*answer)->give({});
         return;
     }

@@ -57,7 +57,7 @@ SDL_Event keyEvent(SDL_Scancode scancode, bool down) {
 const std::array<real::platform::FileFilter, 1> kModelFilters{
     real::platform::FileFilter{.name = "glTF models", .extensions = "gltf;glb"}};
 
-// Every answer an open-file dialog delivered, and on which thread.
+// Every answer a file dialog delivered, and on which thread.
 struct DeliveredAnswers {
     std::vector<std::optional<std::filesystem::path>> paths;
     std::vector<std::thread::id> threads;
@@ -70,7 +70,7 @@ struct DeliveredAnswers {
     }
 };
 
-// Begins waiting for an open-file dialog over window without showing one; the test answers it in
+// Begins waiting for a file dialog over window without showing one; the test answers it in
 // SDL's place with answerFrom().
 void* awaitFileDialog(real::platform::Platform& platform, const real::platform::Window& window,
                       DeliveredAnswers& delivered) {
@@ -345,4 +345,20 @@ TEST_CASE("An open-file dialog may be answered after the platform is destroyed",
     answerFrom(userdata, files.data());
 
     CHECK(delivered.paths.empty());
+}
+
+TEST_CASE("A save-file dialog starts where it was suggested, in UTF-8", "[platform][file_dialog]") {
+    const real::platform::detail::FileDialogAnswer answer{
+        kModelFilters, std::filesystem::path{u8"C:/scenes/\u0141\u00F3d\u017A.scene.json"}};
+
+    REQUIRE(answer.sdlSuggested() != nullptr);
+    CHECK(std::string{answer.sdlSuggested()} == "C:/scenes/\xC5\x81\xC3\xB3"
+                                                "d\xC5\xBA.scene.json");
+}
+
+TEST_CASE("A file dialog with nowhere suggested starts where the operating system chooses",
+          "[platform][file_dialog]") {
+    const real::platform::detail::FileDialogAnswer answer{kModelFilters, {}};
+
+    CHECK(answer.sdlSuggested() == nullptr);
 }
