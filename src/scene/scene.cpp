@@ -79,6 +79,15 @@ bool Scene::rename(ObjectId id, std::string name) {
     return true;
 }
 
+bool Scene::setTransform(ObjectId id, const glm::mat4& transform) {
+    const auto object = findObject(id);
+    if (object == m_objects.end()) {
+        return false;
+    }
+    object->transform = transform;
+    return true;
+}
+
 const SceneObject* Scene::find(ObjectId id) const {
     const auto object = std::ranges::find(m_objects, id, &SceneObject::id);
     return object == m_objects.end() ? nullptr : std::to_address(object);

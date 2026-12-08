@@ -36,8 +36,8 @@ struct SceneObject {
 //
 // An ID that names no object, because the object was deleted or the ID is kNoObject, is not a
 // programmer error: picking answers a frame or two after a click, so the object it names may be
-// gone by then. Functions taking an ID report it instead: find gives nullptr, remove and rename
-// give false, and duplicate gives kNoObject.
+// gone by then. Functions taking an ID report it instead: find gives nullptr, remove, rename and
+// setTransform give false, and duplicate gives kNoObject.
 class Scene {
   public:
     // Adds an object at the end of the list and returns its new ID.
@@ -56,6 +56,9 @@ class Scene {
 
     // Gives the object with id a new name, which need not be unique. Returns whether there was one.
     bool rename(ObjectId id, std::string name);
+
+    // Places the object with id where transform puts it. Returns whether there was one.
+    bool setTransform(ObjectId id, const glm::mat4& transform);
 
     // The object with id, or nullptr if there is none. Valid until the scene next changes.
     [[nodiscard]] const SceneObject* find(ObjectId id) const;

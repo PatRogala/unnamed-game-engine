@@ -29,6 +29,7 @@ static_assert(std::to_underlying(Key::Tab) == SDL_SCANCODE_TAB);
 static_assert(std::to_underlying(Key::Space) == SDL_SCANCODE_SPACE);
 static_assert(std::to_underlying(Key::F1) == SDL_SCANCODE_F1);
 static_assert(std::to_underlying(Key::F12) == SDL_SCANCODE_F12);
+static_assert(std::to_underlying(Key::Delete) == SDL_SCANCODE_DELETE);
 static_assert(std::to_underlying(Key::Right) == SDL_SCANCODE_RIGHT);
 static_assert(std::to_underlying(Key::Left) == SDL_SCANCODE_LEFT);
 static_assert(std::to_underlying(Key::Down) == SDL_SCANCODE_DOWN);

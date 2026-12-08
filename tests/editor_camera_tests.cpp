@@ -574,3 +574,32 @@ TEST_CASE("Dollying stops at the pivot distance's limits", "[editor][editor_came
     CHECK(editorCamera.pivotDistance() == EditorCamera::kMaxPivotDistance);
     requireNear(editorCamera.pivot(), pivot);
 }
+
+TEST_CASE("Framing moves the camera to look at the pivot from the pivot distance",
+          "[editor][editor_camera]") {
+    real::render::Camera camera = cameraLooking(0.4F, -0.3F);
+    camera.position = {-2.0F, 6.0F, 11.0F};
+    EditorCamera editorCamera{camera, 10.0F};
+    const glm::vec3 pivot{1.0F, 2.0F, -3.0F};
+
+    editorCamera.frame({.pivot = pivot, .pivotDistance = 4.0F});
+
+    requireNear(editorCamera.pivot(), pivot);
+    requireNear(editorCamera.pivotDistance(), 4.0F);
+    requireNear(glm::length(editorCamera.camera().position - pivot), 4.0F);
+    requireNear(editorCamera.yaw(), 0.4F);
+    requireNear(editorCamera.pitch(), -0.3F);
+}
+
+TEST_CASE("Framing keeps the pivot distance within its limits", "[editor][editor_camera]") {
+    EditorCamera editorCamera;
+    const glm::vec3 pivot{0.0F, 0.0F, -1.0F};
+
+    editorCamera.frame({.pivot = pivot, .pivotDistance = 0.0F});
+    requireNear(editorCamera.pivotDistance(), EditorCamera::kMinPivotDistance);
+    requireNear(editorCamera.pivot(), pivot);
+
+    editorCamera.frame({.pivot = pivot, .pivotDistance = 1.0e6F});
+    requireNear(editorCamera.pivotDistance(), EditorCamera::kMaxPivotDistance);
+    requireNear(editorCamera.pivot(), pivot);
+}

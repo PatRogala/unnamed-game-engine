@@ -56,11 +56,15 @@ add_library(real_engine STATIC
     editor/error.cpp
     editor/framing.cpp
     editor/input_ownership.cpp
+    editor/inspector.cpp
     editor/light_direction.cpp
     editor/lighting.cpp
     editor/lighting_panel.cpp
     editor/model_cache.cpp
+    editor/outliner.cpp
+    editor/scene_shortcuts.cpp
     editor/stats_overlay.cpp
+    editor/transform_components.cpp
     frame_clock.cpp
     frame_stats.cpp
     io/error.cpp

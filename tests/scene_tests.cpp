@@ -108,6 +108,7 @@ TEST_CASE("Unknown IDs are reported, not treated as programmer errors", "[scene]
         CHECK(scene.find(id) == nullptr);
         CHECK_FALSE(scene.remove(id));
         CHECK_FALSE(scene.rename(id, "B"));
+        CHECK_FALSE(scene.setTransform(id, kRaised));
         CHECK(scene.duplicate(id) == kNoObject);
     }
     CHECK(scene.objects().empty());
@@ -174,6 +175,20 @@ TEST_CASE("Renaming changes only the name", "[scene]") {
     REQUIRE(object != nullptr);
     CHECK(object->id == id);
     CHECK(object->name == "Box");
+    CHECK(object->model == std::filesystem::path{"crate.glb"});
+    CHECK(object->transform == kRaised);
+}
+
+TEST_CASE("Setting the transform changes only the transform", "[scene]") {
+    Scene scene;
+    const ObjectId id = scene.add("Crate", "crate.glb", glm::mat4{1.0F});
+
+    CHECK(scene.setTransform(id, kRaised));
+
+    const SceneObject* object = scene.find(id);
+    REQUIRE(object != nullptr);
+    CHECK(object->id == id);
+    CHECK(object->name == "Crate");
     CHECK(object->model == std::filesystem::path{"crate.glb"});
     CHECK(object->transform == kRaised);
 }

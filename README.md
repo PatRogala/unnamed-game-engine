@@ -322,6 +322,20 @@ the wheel dollies. The Lighting panel and the stats overlay are the sandbox's. A
 be loaded is logged as an error and named in a message in the middle of the window, which *OK* or
 Enter dismisses; no object is added for it, and the editor runs on. Closing the window quits.
 
+The Outliner panel, in the top-left corner, lists every object by name in the order they were
+added. Clicking one makes it the selection; clicking the empty space below the list clears it. The
+Inspector panel below it shows the selection's name and its transform as a position in metres, a
+rotation in degrees (about X, then Y, then Z, about the world's axes) and a scale, each of which can
+be edited: drag a field, or double-click it to type. These keys act on the selection:
+
+| Key    | Action                                                                     |
+|--------|----------------------------------------------------------------------------|
+| Delete | Deletes it.                                                                |
+| Ctrl+D | Duplicates it, names the copy with the next free number, and selects it.   |
+| F      | Frames it: the camera moves, without turning, until all of it is in view.  |
+
+The keys do nothing while a text field is being typed into or the camera is being steered.
+
 `--max-frames <count>` and `--hidden` work as they do for the sandbox. The `editor.lifecycle` test
 uses them to run the editor with two objects sharing a model, another model and a missing one; it
 has the `gpu` label.

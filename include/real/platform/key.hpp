@@ -65,6 +65,7 @@ enum class Key : std::uint16_t {
     F10 = 67,
     F11 = 68,
     F12 = 69,
+    Delete = 76,
     Right = 79,
     Left = 80,
     Down = 81,

@@ -1,6 +1,7 @@
 #ifndef REAL_EDITOR_EDITOR_CAMERA_HPP
 #define REAL_EDITOR_EDITOR_CAMERA_HPP
 
+#include "real/editor/framing.hpp"
 #include "real/render/camera.hpp"
 
 #include <glm/vec2.hpp>
@@ -94,6 +95,11 @@ class EditorCamera {
     // kMinPivotDistance to kMaxPivotDistance. The camera moves along where it looks so the pivot
     // stays where it was; at kMinPivotDistance it stops rather than passing the pivot.
     void dolly(float steps);
+
+    // Frames what framing was worked out for: moves the camera along where it looks, without
+    // turning it, so that the pivot is framing.pivot, framing.pivotDistance away, clamped to
+    // kMinPivotDistance to kMaxPivotDistance. framing's values must be finite.
+    void frame(const Framing& framing);
 
     [[nodiscard]] const render::Camera& camera() const noexcept {
         return m_camera;
