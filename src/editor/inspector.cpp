@@ -1,5 +1,7 @@
 #include "real/editor/inspector.hpp"
 
+#include "real/editor/error.hpp"
+#include "real/editor/model_cache.hpp"
 #include "real/editor/outliner.hpp"
 #include "real/editor/pinned_panel.hpp"
 #include "real/editor/transform_components.hpp"
@@ -12,6 +14,8 @@
 #include <cfloat>
 #include <cmath>
 #include <filesystem>
+#include <format>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -51,7 +55,8 @@ bool isFinite(const glm::vec3& vector) {
 
 } // namespace
 
-void showInspector(scene::Scene& scene, scene::ObjectId selection, InspectedTransform& inspected) {
+void showInspector(scene::Scene& scene, const ModelCache& models, scene::ObjectId selection,
+                   InspectedTransform& inspected) {
     const ImGuiViewport& viewport = *ImGui::GetMainViewport();
     const float margin = ImGui::GetFontSize() / 2.0F;
     const float width = ImGui::GetFontSize() * kOutlinerWidthInLines;
@@ -98,6 +103,14 @@ void showInspector(scene::Scene& scene, scene::ObjectId selection, InspectedTran
         scene.setTransform(selection, inspected.edit(selection, components));
     }
     textDimmed(io::toUtf8(model));
+    if (models.find(model) == nullptr) {
+        const std::optional<Error> failure = models.failure(model);
+        ImGui::PushStyleColor(ImGuiCol_Text, kNotLoadedColor);
+        const std::string text =
+            failure ? std::format("Not loaded: {}", toString(*failure)) : "Not loaded";
+        ImGui::TextUnformatted(text.c_str());
+        ImGui::PopStyleColor();
+    }
     ImGui::PopID();
     ImGui::End();
 }

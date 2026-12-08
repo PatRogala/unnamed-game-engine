@@ -386,3 +386,64 @@ TEST_CASE("a scene's bounds hold every object's model where the object puts it",
         requireNear(bounds->max, glm::vec3{0.5F, 4.5F, 0.5F});
     }
 }
+
+TEST_CASE("the model cache remembers why a path failed to load", "[editor][model_cache]") {
+    std::size_t loads = 0;
+    ModelCache cache{CountingLoader{.loads = &loads}};
+
+    REQUIRE_FALSE(cache.load("missing.glb").has_value());
+    REQUIRE(cache.load("crate.glb").has_value());
+
+    REQUIRE(cache.failure("missing.glb") == real::editor::Error::ModelMissing);
+    REQUIRE_FALSE(cache.failure("crate.glb").has_value());
+    REQUIRE_FALSE(cache.failure("never-asked.glb").has_value());
+}
+
+TEST_CASE("a path that loads after failing has no failure", "[editor][model_cache]") {
+    bool restored = false;
+    ModelCache cache{[&restored](const std::filesystem::path&)
+                         -> std::expected<CachedModel, real::editor::Error> {
+        if (!restored) {
+            return std::unexpected{real::editor::Error::ModelMissing};
+        }
+        return oneMeshModel();
+    }};
+    REQUIRE_FALSE(cache.load("crate.glb").has_value());
+
+    restored = true;
+
+    REQUIRE(cache.load("crate.glb").has_value());
+    REQUIRE_FALSE(cache.failure("crate.glb").has_value());
+    REQUIRE(cache.find("crate.glb") != nullptr);
+}
+
+TEST_CASE("loading a scene's models loads each path once and lists each failure once",
+          "[editor][model_cache]") {
+    real::scene::Scene scene;
+    scene.add("Crate", "crate.glb", glm::mat4{1.0F});
+    scene.add("Ghost", "missing.glb", glm::mat4{1.0F});
+    scene.add("Ghost 2", "missing.glb", glm::mat4{1.0F});
+    std::size_t loads = 0;
+    ModelCache cache{CountingLoader{.loads = &loads}};
+
+    const std::optional<std::string> message = real::editor::loadSceneModels(scene, cache);
+
+    REQUIRE(loads == 2);
+    REQUIRE(cache.find("crate.glb") != nullptr);
+    REQUIRE(cache.failure("missing.glb") == real::editor::Error::ModelMissing);
+    REQUIRE(message.has_value());
+    if (message) {
+        REQUIRE(message->contains("'missing.glb': model missing"));
+        REQUIRE(message->find("missing.glb") == message->rfind("missing.glb"));
+        REQUIRE_FALSE(message->contains("crate.glb"));
+    }
+}
+
+TEST_CASE("loading a scene whose models all load gives no message", "[editor][model_cache]") {
+    real::scene::Scene scene;
+    scene.add("Crate", "crate.glb", glm::mat4{1.0F});
+    std::size_t loads = 0;
+    ModelCache cache{CountingLoader{.loads = &loads}};
+
+    REQUIRE_FALSE(real::editor::loadSceneModels(scene, cache).has_value());
+}

@@ -347,9 +347,12 @@ The File menu also saves the scene to a scene file and opens one again
 
 Opening clears the selection and frames the camera on the opened scene. A file that cannot be read
 or is refused is named in a message, and the scene is left as it was; a failed save is named too,
-and the scene keeps its old file. A model the scene names that cannot be loaded, or an environment
-the editor does not offer, is named in a message: the object stays in the scene, undrawn, and the
-scene has no environment. The window's title names the scene's file, or *Untitled*.
+and the scene keeps its old file. An environment the editor does not offer is named in a message,
+and the scene has no environment. Every model the scene names that cannot be loaded is listed, with
+why, in one message: its objects stay in the scene, undrawn, so they cannot be clicked in the
+window, but can be selected in the outliner, renamed, transformed, duplicated and deleted, and
+saving writes them back as they were. Opening the scene again once the file is back draws them.
+The window's title names the scene's file, or *Untitled*.
 
 While the scene has **unsaved changes**, the window's title ends in `*`. Adding, deleting,
 duplicating, renaming and transforming objects, and editing the lighting, environment or exposure,
@@ -368,10 +371,12 @@ orange, two pixels wide, around its silhouette as drawn, cut-out holes included;
 through objects in front of it.
 
 The Outliner panel, in the top-left corner, lists every object by name in the order they were
-added. Clicking one makes it the selection; clicking the empty space below the list clears it. The
-Inspector panel below it shows the selection's name and its transform as a position in metres, a
-rotation in degrees (about X, then Y, then Z, about the world's axes) and a scale, each of which can
-be edited: drag a field, or double-click it to type. These keys act on the selection:
+added; one whose model is not loaded is shown in amber, marked *(not loaded)*. Clicking one makes
+it the selection; clicking the empty space below the list clears it. The Inspector panel below it
+shows the selection's name and its transform as a position in metres, a rotation in degrees (about
+X, then Y, then Z, about the world's axes) and a scale, each of which can be edited: drag a field,
+or double-click it to type. Below them are its model file and, if that is not loaded, why. These
+keys act on the selection:
 
 | Key    | Action                                                                     |
 |--------|----------------------------------------------------------------------------|
