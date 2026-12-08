@@ -108,6 +108,13 @@ void EditorCamera::dolly(float steps) {
     m_camera.position = fixedPivot - (m_camera.orientation * kForward * m_pivotDistance);
 }
 
+void EditorCamera::frame(const Framing& framing) {
+    REAL_ASSERT(isFinite(framing.pivot) && std::isfinite(framing.pivotDistance),
+                "the framing must be finite");
+    m_pivotDistance = std::clamp(framing.pivotDistance, kMinPivotDistance, kMaxPivotDistance);
+    m_camera.position = framing.pivot - (m_camera.orientation * kForward * m_pivotDistance);
+}
+
 glm::vec3 EditorCamera::pivot() const noexcept {
     return m_camera.position + (m_camera.orientation * kForward * m_pivotDistance);
 }

@@ -12,10 +12,13 @@ add_executable(real_engine_tests
     editor_environments_tests.cpp
     editor_framing_tests.cpp
     editor_input_ownership_tests.cpp
+    editor_inspector_tests.cpp
     editor_light_direction_tests.cpp
     editor_lighting_tests.cpp
     editor_model_cache_tests.cpp
+    editor_scene_shortcuts_tests.cpp
     editor_stats_overlay_tests.cpp
+    editor_transform_components_tests.cpp
     frame_clock_tests.cpp
     frame_stats_tests.cpp
     io_file_tests.cpp

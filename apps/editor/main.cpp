@@ -4,9 +4,12 @@
 #include "real/editor/error.hpp"
 #include "real/editor/framing.hpp"
 #include "real/editor/input_ownership.hpp"
+#include "real/editor/inspector.hpp"
 #include "real/editor/lighting.hpp"
 #include "real/editor/lighting_panel.hpp"
 #include "real/editor/model_cache.hpp"
+#include "real/editor/outliner.hpp"
+#include "real/editor/scene_shortcuts.hpp"
 #include "real/editor/stats_overlay.hpp"
 #include "real/frame_clock.hpp"
 #include "real/frame_stats.hpp"
@@ -26,6 +29,7 @@
 #include <glm/vec3.hpp>
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <cstddef>
@@ -149,6 +153,13 @@ void showMessages(std::vector<std::string>& messages) {
     ImGui::EndPopup();
 }
 
+// How many times as wide as it is tall a window of pixelSize is; 1 for a minimized window.
+float aspectRatioOf(glm::ivec2 pixelSize) {
+    return pixelSize.x > 0 && pixelSize.y > 0
+               ? static_cast<float>(pixelSize.x) / static_cast<float>(pixelSize.y)
+               : 1.0F;
+}
+
 // Where the camera starts: looking down from above and in front of the scene, framed on its bounds
 // in a window of pixelSize, with the pivot at their centre and all of them in view. An empty scene
 // is looked at the same way, with the pivot at the origin.
@@ -163,12 +174,8 @@ real::editor::EditorCamera startingCamera(const std::optional<real::editor::Boun
     real::editor::Framing framing{.pivot = glm::vec3{0.0F},
                                   .pivotDistance = EditorCamera::kDefaultPivotDistance};
     if (bounds) {
-        const float aspectRatio =
-            pixelSize.x > 0 && pixelSize.y > 0
-                ? static_cast<float>(pixelSize.x) / static_cast<float>(pixelSize.y)
-                : 1.0F;
         framing = real::editor::frameBounds(*bounds, real::render::Camera{}.verticalFieldOfView,
-                                            aspectRatio);
+                                            aspectRatioOf(pixelSize));
     }
     const float pivotDistance = std::clamp(framing.pivotDistance, EditorCamera::kMinPivotDistance,
                                            EditorCamera::kMaxPivotDistance);
@@ -177,6 +184,50 @@ real::editor::EditorCamera startingCamera(const std::optional<real::editor::Boun
                                         glm::quatLookAt(viewDirection, glm::vec3{0.0F, 1.0F, 0.0F}),
                                     .nearPlane = kNearPlane};
     return EditorCamera{view, pivotDistance};
+}
+
+// Frames the object with id, if there is one and its model is loaded, in a window of pixelSize:
+// the camera moves, without turning, until all of it is in view.
+void frameObject(real::editor::EditorCamera& editorCamera, const real::scene::Scene& scene,
+                 const real::editor::ModelCache& models, real::scene::ObjectId id,
+                 glm::ivec2 pixelSize) {
+    const real::scene::SceneObject* object = scene.find(id);
+    if (object == nullptr) {
+        return;
+    }
+    const real::editor::CachedModel* model = models.find(object->model);
+    if (model == nullptr) {
+        return;
+    }
+    const std::array placed{
+        real::editor::PlacedBox{.box = model->bounds, .transform = object->transform}};
+    editorCamera.frame(real::editor::frameBounds(real::editor::boundsOf(placed),
+                                                 editorCamera.camera().verticalFieldOfView,
+                                                 aspectRatioOf(pixelSize)));
+}
+
+// Applies the editing shortcut pressed this frame, if any, to the selection.
+void applyShortcut(real::editor::SceneShortcut shortcut, real::scene::Scene& scene,
+                   real::scene::ObjectId& selection, real::editor::EditorCamera& editorCamera,
+                   const real::editor::ModelCache& models, glm::ivec2 pixelSize) {
+    using real::editor::SceneShortcut;
+    switch (shortcut) {
+    case SceneShortcut::DeleteSelection:
+        scene.remove(selection);
+        selection = real::scene::kNoObject;
+        break;
+    case SceneShortcut::DuplicateSelection:
+        if (const real::scene::ObjectId copy = scene.duplicate(selection);
+            copy != real::scene::kNoObject) {
+            selection = copy;
+        }
+        break;
+    case SceneShortcut::FrameSelection:
+        frameObject(editorCamera, scene, models, selection, pixelSize);
+        break;
+    case SceneShortcut::None:
+        break;
+    }
 }
 
 // Startup and the main loop. Returns false if startup failed. Everything created here is
@@ -234,6 +285,8 @@ bool run(const Options& options) {
         startingCamera(real::editor::sceneBounds(scene, models), window->pixelSize());
     real::editor::CameraDrag cameraDrag = real::editor::CameraDrag::None;
     real::editor::Lighting lighting = real::editor::defaultLighting();
+    real::scene::ObjectId selection = real::scene::kNoObject;
+    real::editor::InspectedTransform inspected;
     constexpr bool kVsync = true;
 
     // Refilled every frame from the scene, keeping its memory.
@@ -261,9 +314,13 @@ bool run(const Options& options) {
             real::editor::arbitrateInput(*platform, cameraDrag);
         real::editor::steerCamera(editorCamera, platform->input(), cameraDrag,
                                   ownership.wheelDollies, window->windowSize().y, frameTime);
+        applyShortcut(real::editor::sceneShortcut(platform->input(), ownership.shortcuts), scene,
+                      selection, editorCamera, models, window->pixelSize());
 
         // Panels dock to the window's edges; the scene stays visible in the middle.
         ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
+        real::editor::showOutliner(scene, selection);
+        real::editor::showInspector(scene, selection, inspected);
         real::editor::showLightingPanel(lighting, editorCamera, environmentSettings, environments);
         real::editor::matchBrightness(*renderer, environments, environmentSettings);
         real::editor::showStatsOverlay(stats.latest(), kVsync);
