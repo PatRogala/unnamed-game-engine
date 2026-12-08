@@ -19,7 +19,7 @@ CameraDrag continuedDrag(const InputOwnershipFacts& facts) noexcept {
 }
 
 CameraDrag startedDrag(const InputOwnershipFacts& facts) noexcept {
-    if (facts.drag != CameraDrag::None || facts.toolUiWantsMouse) {
+    if (facts.drag != CameraDrag::None || facts.toolUiWantsMouse || facts.gizmoDragging) {
         return CameraDrag::None;
     }
     if (facts.flyButtonPressed && facts.flyButtonHeld) {
@@ -39,11 +39,14 @@ CameraDrag startedDrag(const InputOwnershipFacts& facts) noexcept {
 InputOwnership arbitrateInput(const InputOwnershipFacts& facts) noexcept {
     const CameraDrag drag =
         facts.drag != CameraDrag::None ? continuedDrag(facts) : startedDrag(facts);
-    const bool noDrag = facts.drag == CameraDrag::None && drag == CameraDrag::None;
+    const bool noCameraDrag = facts.drag == CameraDrag::None && drag == CameraDrag::None;
+    const bool noDrag = noCameraDrag && !facts.gizmoDragging;
     return {.drag = drag,
             .shortcuts = noDrag && !facts.toolUiWantsKeyboard,
             .wheelDollies = noDrag && !facts.toolUiWantsMouse,
-            .picks = noDrag && !facts.toolUiWantsMouse && facts.pickButtonPressed};
+            .picks =
+                noDrag && !facts.toolUiWantsMouse && facts.pickButtonPressed && !facts.gizmoHovered,
+            .gizmo = noCameraDrag && (facts.gizmoDragging || !facts.toolUiWantsMouse)};
 }
 
 } // namespace real::editor

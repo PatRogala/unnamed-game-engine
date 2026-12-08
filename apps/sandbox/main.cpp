@@ -805,7 +805,7 @@ bool run(const Options& options) {
 
         ui->beginFrame();
         const real::editor::InputOwnership ownership =
-            real::editor::arbitrateInput(*platform, cameraDrag);
+            real::editor::arbitrateInput(*platform, cameraDrag, real::editor::GizmoMouse{});
 
         if (ownership.shortcuts && platform->input().wasPressed(real::platform::Key::Escape)) {
             REAL_LOG_INFO(Application, "Escape pressed");

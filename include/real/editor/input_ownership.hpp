@@ -37,6 +37,19 @@ struct InputOwnershipFacts {
     bool toolUiWantsMouse = false;
     // The tool UI wants this frame's keyboard, such as for typing in a text field.
     bool toolUiWantsKeyboard = false;
+    // The cursor is over one of the gizmo's handles (see "gizmo" in CONTEXT.md), so that a press of
+    // the pick button there starts a gizmo drag.
+    bool gizmoHovered = false;
+    // A gizmo drag ran at the end of the previous frame.
+    bool gizmoDragging = false;
+};
+
+// What the gizmo reports about the mouse at the start of a frame, for InputOwnershipFacts.
+struct GizmoMouse {
+    // The cursor is over one of the gizmo's handles.
+    bool hovered = false;
+    // A gizmo drag is running.
+    bool dragging = false;
 };
 
 // Who gets the mouse and the keyboard in this frame.
@@ -51,6 +64,8 @@ struct InputOwnership {
     bool wheelDollies = false;
     // A click in the scene picks what is drawn under the cursor this frame.
     bool picks = false;
+    // The gizmo gets the mouse this frame: a gizmo drag may start, or goes on.
+    bool gizmo = false;
 };
 
 // A camera drag starts only when no drag ran in the previous frame and its button is pressed, and
@@ -67,6 +82,14 @@ struct InputOwnership {
 // no drag runs, started or ended this frame, and the tool UI does not want the mouse, so the press
 // that starts an orbit, which shares the pick button, never picks, nor does a click on a panel
 // (docs/adr/0031-editing-scenes.md).
+//
+// A gizmo drag owns the mouse as a camera drag does, and the two never run at once. The gizmo gets
+// the mouse only when no camera drag runs, started or ended this frame, and the tool UI does not
+// want the mouse, unless for the gizmo drag itself, which tells the tool UI it wants the mouse.
+// While a gizmo drag runs, and in the frame it ends, no camera drag starts, no shortcut applies,
+// the wheel does not dolly and nothing is picked. A press of the pick button over the gizmo goes
+// to the gizmo instead of picking; with the orbit modifier held it orbits, and the fly and pan
+// buttons start their drags over the gizmo as anywhere else.
 [[nodiscard]] InputOwnership arbitrateInput(const InputOwnershipFacts& facts) noexcept;
 
 } // namespace real::editor
