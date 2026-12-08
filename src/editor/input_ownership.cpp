@@ -46,7 +46,10 @@ InputOwnership arbitrateInput(const InputOwnershipFacts& facts) noexcept {
             .wheelDollies = noDrag && !facts.toolUiWantsMouse,
             .picks =
                 noDrag && !facts.toolUiWantsMouse && facts.pickButtonPressed && !facts.gizmoHovered,
-            .gizmo = noCameraDrag && (facts.gizmoDragging || !facts.toolUiWantsMouse)};
+            // ImGuizmo itself makes the tool UI want the mouse in the frame after the cursor
+            // reaches a handle, so a hovered gizmo stays usable whatever the tool UI wants.
+            .gizmo = noCameraDrag &&
+                     (facts.gizmoDragging || facts.gizmoHovered || !facts.toolUiWantsMouse)};
 }
 
 } // namespace real::editor

@@ -449,6 +449,17 @@ TEST_CASE("Input ownership: the gizmo may be used only while no camera drag runs
     SECTION("nor while the tool UI has the mouse, such as for a drag begun on a panel") {
         CHECK_FALSE(arbitrateInput({.toolUiWantsMouse = true}).gizmo);
     }
+    SECTION("but while it is hovered, whatever the tool UI wants") {
+        // ImGuizmo tells the tool UI it wants the mouse in the frame after the cursor reaches a
+        // handle; were that to turn the gizmo off, it would be usable only every other frame.
+        CHECK(arbitrateInput({.toolUiWantsMouse = true, .gizmoHovered = true}).gizmo);
+        CHECK(arbitrateInput({.orbitButtonPressed = true,
+                              .orbitButtonHeld = true,
+                              .pickButtonPressed = true,
+                              .toolUiWantsMouse = true,
+                              .gizmoHovered = true})
+                  .gizmo);
+    }
 }
 
 TEST_CASE("Input ownership: a gizmo drag owns the mouse until it ends",

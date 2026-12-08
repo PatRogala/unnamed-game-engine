@@ -85,7 +85,8 @@ struct InputOwnership {
 //
 // A gizmo drag owns the mouse as a camera drag does, and the two never run at once. The gizmo gets
 // the mouse only when no camera drag runs, started or ended this frame, and the tool UI does not
-// want the mouse, unless for the gizmo drag itself, which tells the tool UI it wants the mouse.
+// want the mouse, unless for the gizmo itself, which tells the tool UI it wants the mouse while it
+// is hovered or dragged.
 // While a gizmo drag runs, and in the frame it ends, no camera drag starts, no shortcut applies,
 // the wheel does not dolly and nothing is picked. A press of the pick button over the gizmo goes
 // to the gizmo instead of picking; with the orbit modifier held it orbits, and the fly and pan
