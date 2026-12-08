@@ -599,6 +599,9 @@ struct ProbedAdapter {
     ComPtr<IDXGIAdapter1> adapter;
     // Empty unless a device could be created; kept for the adapter that is chosen.
     ComPtr<ID3D12Device> device;
+    // False for the adapters after the first suitable one, which are listed but never given a
+    // device (see probeAdapters()).
+    bool probed = false;
     std::uint64_t dedicatedVideoMemory = 0;
 };
 
@@ -615,6 +618,7 @@ ApiVersion toApiVersion(D3D_SHADER_MODEL model) {
 // Creates a device at Direct3D 12's lowest feature level, so that an adapter too old for the
 // engine still reports what it supports and can be named in the log with its reasons.
 void probe(ProbedAdapter& probed) {
+    probed.probed = true;
     if (probed.candidate.software) {
         return;
     }
@@ -643,10 +647,16 @@ void probe(ProbedAdapter& probed) {
     probed.device = std::move(device);
 }
 
-// Lists the adapters in the operating system's high-performance order, probing each one.
-// Returns nothing if DXGI could not list them.
+// Lists the adapters in the operating system's high-performance order, probing each one up to the
+// first that meets the baseline; the rest are listed, for the log, but not probed. Creating a
+// device only to destroy it straight away can deadlock: NVIDIA's driver still compiles shaders for
+// a new device on a background thread, which calls back into the Direct3D 12 runtime's shader
+// cache while the destruction holds a lock the driver waits on. DXGI may also list one GPU twice,
+// for example beside a virtual display adapter, so a later duplicate of the chosen GPU would be
+// such a device. Returns nothing if DXGI could not list them.
 std::optional<std::vector<ProbedAdapter>> probeAdapters(IDXGIFactory6& factory) {
     std::vector<ProbedAdapter> adapters;
+    bool foundSuitable = false;
     for (UINT index = 0;; ++index) {
         ComPtr<IDXGIAdapter1> adapter;
         const HRESULT result = factory.EnumAdapterByGpuPreference(
@@ -671,7 +681,10 @@ std::optional<std::vector<ProbedAdapter>> probeAdapters(IDXGIFactory6& factory) 
         probed.candidate.software = (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
         probed.adapter = std::move(adapter);
         probed.dedicatedVideoMemory = desc.DedicatedVideoMemory;
-        probe(probed);
+        if (!foundSuitable) {
+            probe(probed);
+            foundSuitable = unmetRequirements(probed.candidate).empty();
+        }
     }
 }
 
@@ -693,15 +706,15 @@ void logAdapters(const std::vector<ProbedAdapter>& adapters, std::optional<std::
         REAL_LOG_INFO(Render, "{} adapter(s) found, none meets the baseline", adapters.size());
     }
     for (std::size_t index = 0; index < adapters.size(); ++index) {
-        const AdapterCandidate& candidate = adapters.at(index).candidate;
-        const std::vector<std::string> unmet = unmetRequirements(candidate);
+        const ProbedAdapter& adapter = adapters.at(index);
+        const AdapterCandidate& candidate = adapter.candidate;
         std::string verdict;
         if (index == chosen) {
             verdict = "chosen";
-        } else if (unmet.empty()) {
-            verdict = "suitable, but an earlier adapter is preferred";
+        } else if (!adapter.probed) {
+            verdict = "not checked, an earlier adapter is preferred";
         } else {
-            verdict = joined(unmet);
+            verdict = joined(unmetRequirements(candidate));
         }
         if (chosen) {
             REAL_LOG_DEBUG(Render, "adapter {}: {}: {}", index, candidate.name, verdict);

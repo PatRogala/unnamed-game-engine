@@ -23,7 +23,11 @@ is awkward to change once applications depend on it.
   level 12_2, Shader Model 6.6, resource binding tier 3, and Enhanced Barriers is used. There is no
   WARP fallback and no override. Creation fails with `NoSuitableAdapter` and logs every adapter
   with the reason it was rejected, instead of failing later inside a draw. The selection rule is a
-  pure function, unit-tested without a GPU.
+  pure function, unit-tested without a GPU. Adapters after the first suitable one are listed but
+  get no device: creating one only to destroy it can deadlock NVIDIA's driver, whose background
+  shader compilation for the new device calls back into the runtime while the destruction holds
+  a lock, and DXGI may list the chosen GPU a second time, for example beside a virtual display
+  adapter (added 2026-12-08).
 - **The Agility SDK is loaded through exported globals.** `D3D12SDKVersion` and `D3D12SDKPath` must
   be exported from the executable, and a static library cannot export them on its behalf: the
   linker drops an object nothing references. The CMake function `real_use_agility_sdk(target)`
