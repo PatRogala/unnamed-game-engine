@@ -202,7 +202,7 @@ const CachedModel* ModelCache::find(const std::filesystem::path& path) const {
     return found != m_models.end() ? &found->second : nullptr;
 }
 
-void sceneDrawables(const scene::Scene& scene, const ModelCache& models,
+void sceneDrawables(const scene::Scene& scene, const ModelCache& models, scene::ObjectId selection,
                     std::vector<render::Drawable>& drawables) {
     drawables.clear();
     for (const scene::SceneObject& object : scene.objects()) {
@@ -211,6 +211,7 @@ void sceneDrawables(const scene::Scene& scene, const ModelCache& models,
             appendModelDrawables(*model, object.transform, drawables);
             for (render::Drawable& drawable : std::span{drawables}.subspan(first)) {
                 drawable.objectId = static_cast<std::uint32_t>(object.id);
+                drawable.selected = object.id == selection;
             }
         }
     }

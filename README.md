@@ -326,7 +326,9 @@ Clicking an object in the window with the left mouse button, without Alt, select
 clicking where no object is drawn clears the selection. The object picked is the one drawn
 nearest the camera under the cursor, exactly as drawn: through a cut-out's hole the click picks
 what lies behind it, and a transparent object is picked as if it were opaque. The selection
-changes a frame or two after the click, once the GPU has answered.
+changes a frame or two after the click, once the GPU has answered. The selection is outlined in
+orange, two pixels wide, around its silhouette as drawn, cut-out holes included; the outline shows
+through objects in front of it.
 
 The Outliner panel, in the top-left corner, lists every object by name in the order they were
 added. Clicking one makes it the selection; clicking the empty space below the list clears it. The

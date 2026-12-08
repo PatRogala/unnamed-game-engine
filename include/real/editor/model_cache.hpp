@@ -5,6 +5,7 @@
 #include "real/editor/error.hpp"
 #include "real/editor/framing.hpp"
 #include "real/render/renderer.hpp"
+#include "real/scene/scene.hpp"
 
 #include <glm/mat4x4.hpp>
 
@@ -14,10 +15,6 @@
 #include <optional>
 #include <unordered_map>
 #include <vector>
-
-namespace real::scene {
-class Scene;
-} // namespace real::scene
 
 namespace real::editor {
 
@@ -82,10 +79,11 @@ class ModelCache {
 };
 
 // Replaces drawables with the scene's: one for each placed mesh of each object, in the scene's
-// order, with the object's transform times the mesh's placement within the model and the object's
-// ID as its object ID, for picking. An object whose
-// model is not in the cache adds none. The drawables borrow the cache's meshes and textures.
-void sceneDrawables(const scene::Scene& scene, const ModelCache& models,
+// order, with the object's transform times the mesh's placement within the model, the object's ID
+// as its object ID, for picking, and marked as selected if the object is the selection, for its
+// outline. An object whose model is not in the cache adds none. The drawables borrow the cache's
+// meshes and textures.
+void sceneDrawables(const scene::Scene& scene, const ModelCache& models, scene::ObjectId selection,
                     std::vector<render::Drawable>& drawables);
 
 // The bounds in world space of every object whose model is in the cache, each model's bounds

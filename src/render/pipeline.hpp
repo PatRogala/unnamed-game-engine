@@ -44,6 +44,10 @@ static_assert(kToneMapConstantCount <= kDrawConstantCount);
 // the descriptor heap of the environment's source cubemap.
 inline constexpr UINT kBackgroundConstantCount = 18;
 static_assert(kBackgroundConstantCount <= kDrawConstantCount);
+// How many 32-bit values the outline pass sets there: the outline's colour (3), the index in the
+// descriptor heap of the selection mask, and the outline's width.
+inline constexpr UINT kOutlineConstantCount = 5;
+static_assert(kOutlineConstantCount <= kDrawConstantCount);
 // Direct3D 12 allows a root signature 64 32-bit values in all; a root constant buffer view takes
 // two. Another material input needs the material's values moved out of the root signature, into a
 // buffer the draw constants point to.
@@ -153,6 +157,15 @@ createShadowPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
 createPickPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature, DXGI_FORMAT idFormat,
                    DXGI_FORMAT depthFormat, Coverage coverage, Culling culling);
 
+// The pipeline that marks selected drawables' pixels in the selection mask, a render target of the
+// given format, for the selection outline (docs/adr/0031-editing-scenes.md): the shadow pass's
+// vertex shader, the given culling, no depth buffer, so that drawables in front hide nothing, and
+// the selection mask pixel shader for the given coverage. Transparent drawables are drawn with it
+// too, as if they were opaque. Fails with PipelineCreationFailed.
+[[nodiscard]] std::expected<ComPtr<ID3D12PipelineState>, Error>
+createSelectionMaskPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
+                            DXGI_FORMAT maskFormat, Coverage coverage, Culling culling);
+
 // The pipeline that draws the environment behind the scene into a render target and a depth buffer
 // of the given formats with one full-screen triangle at depth 0: no input layout, no culling, and a
 // depth test that passes only where the depth buffer still holds the 0 it was cleared to, without
@@ -167,6 +180,13 @@ createBackgroundPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignatur
 // buffer. Fails with PipelineCreationFailed.
 [[nodiscard]] std::expected<ComPtr<ID3D12PipelineState>, Error>
 createToneMapPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
+                      DXGI_FORMAT renderTargetFormat);
+
+// The pipeline that draws the selection outline from the selection mask into a render target of the
+// given format, as the tone map pipeline draws, with the outline pixel shader, which leaves every
+// pixel outside the outline as it is. Fails with PipelineCreationFailed.
+[[nodiscard]] std::expected<ComPtr<ID3D12PipelineState>, Error>
+createOutlinePipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
                       DXGI_FORMAT renderTargetFormat);
 
 // The side of every compute shader's square thread groups. Must match their numthreads.

@@ -330,7 +330,15 @@ struct Drawable {
     // What picking answers for the drawable's pixels (see FrameDesc::pick), such as the ID of the
     // scene object it shows. 0 means none, as where nothing is drawn.
     std::uint32_t objectId = 0;
+    // Draws an outline around the drawable (see "selection" in CONTEXT.md and
+    // FrameDesc::drawables).
+    bool selected = false;
 };
+
+// The outline drawn around selected drawables: its colour, linear, not sRGB-encoded, and how far
+// it reaches from their silhouette, in pixels (docs/adr/0031-editing-scenes.md).
+inline constexpr glm::vec3 kSelectionOutlineColor{1.0F, 0.4F, 0.0F};
+inline constexpr int kSelectionOutlineWidth = 2;
 
 // The frame's one directional light (see CONTEXT.md and
 // docs/adr/0026-physically-based-shading-in-physical-light-units.md). The default is a clear sun
@@ -436,7 +444,14 @@ struct FrameDesc {
     //      sorted, so drawables that cross one another, or a concave mesh, may blend in the wrong
     //      order;
     //   5. tone mapping, over the clear colour where the scene leaves a pixel partly or wholly
-    //      uncovered.
+    //      uncovered;
+    //   6. the selection outline, if any drawable with a mesh is selected: every pixel that no
+    //      selected drawable covers, but whose centre lies within kSelectionOutlineWidth pixels of
+    //      the centre of one that does, becomes kSelectionOutlineColor. A selected drawable's
+    //      pixels are those it would cover if it were drawn alone, as if opaque, cut-outs in their
+    //      cut shape and culled as in the scene, so the outline shows, undimmed, where other
+    //      drawables hide it. Frames without a selected drawable draw no outline
+    //      (docs/adr/0031-editing-scenes.md).
     // Only front faces are drawn, and back faces too where the material is double-sided: a
     // transparent one's back faces first, then its front faces. A cut-out material's pixels are
     // drawn only where its coverage reaches its alpha cutoff. Borrowed only until renderFrame() or
@@ -510,7 +525,8 @@ struct FrameDesc {
     Shadows shadows{};
     // How the exposed scene becomes the back buffer's colours. It may change on any frame.
     ToneMapper toneMapper = ToneMapper::PbrNeutral;
-    // The tool UI, from tool_ui::Context::endFrame(), drawn over the drawables; nothing if null.
+    // The tool UI, from tool_ui::Context::endFrame(), drawn over the drawables and the selection
+    // outline; nothing if null.
     // Needs a renderer created with RendererDesc::toolUi. Unlike every other colour here, its
     // colours are sRGB-encoded, as ImGui makes them. Not const, because drawing it updates the
     // textures it points to.

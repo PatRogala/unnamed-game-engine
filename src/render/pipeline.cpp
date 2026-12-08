@@ -21,10 +21,13 @@
 #include "shaders/kMeshPixelShader.h"
 #include "shaders/kMeshTransparentPixelShader.h"
 #include "shaders/kMeshVertexShader.h"
+#include "shaders/kOutlinePixelShader.h"
 #include "shaders/kPanoramaToCubeShader.h"
 #include "shaders/kPickCutoutPixelShader.h"
 #include "shaders/kPickPixelShader.h"
 #include "shaders/kPrefilterSpecularShader.h"
+#include "shaders/kSelectionMaskCutoutPixelShader.h"
+#include "shaders/kSelectionMaskPixelShader.h"
 #include "shaders/kShadowCutoutPixelShader.h"
 #include "shaders/kShadowVertexShader.h"
 #include "shaders/kToneMapPixelShader.h"
@@ -110,6 +113,52 @@ std::wstring drawablePipelineName(Coverage coverage, Culling culling, std::wstri
     }
     name += pipeline;
     return name;
+}
+
+// A pipeline that draws one triangle covering a whole render target of the given format, its
+// corners made from SV_VertexID by the tone map pass's vertex shader, with the given pixel shader:
+// no input layout, no culling, no depth buffer, and each pixel shader result replacing what is
+// there.
+D3D12_GRAPHICS_PIPELINE_STATE_DESC fullScreenPipelineDesc(ID3D12RootSignature& rootSignature,
+                                                          D3D12_SHADER_BYTECODE pixelShader,
+                                                          DXGI_FORMAT renderTargetFormat) {
+    // The one triangle covers the target whichever way it winds.
+    CD3DX12_RASTERIZER_DESC rasterizer{D3D12_DEFAULT};
+    rasterizer.CullMode = D3D12_CULL_MODE_NONE;
+
+    CD3DX12_DEPTH_STENCIL_DESC depthStencil{D3D12_DEFAULT};
+    depthStencil.DepthEnable = FALSE;
+    depthStencil.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+
+    return {
+        .pRootSignature = &rootSignature,
+        .VS = bytecode(kToneMapVertexShader),
+        .PS = pixelShader,
+        .DS = kNoShader,
+        .HS = kNoShader,
+        .GS = kNoShader,
+        .StreamOutput = {.pSODeclaration = nullptr,
+                         .NumEntries = 0,
+                         .pBufferStrides = nullptr,
+                         .NumStrides = 0,
+                         .RasterizedStream = 0},
+        // Opaque: each pixel shader result replaces what the target holds.
+        .BlendState = CD3DX12_BLEND_DESC{D3D12_DEFAULT},
+        .SampleMask = std::numeric_limits<UINT>::max(),
+        .RasterizerState = rasterizer,
+        .DepthStencilState = depthStencil,
+        // No input layout: the vertex shader makes its corners from SV_VertexID.
+        .InputLayout = {.pInputElementDescs = nullptr, .NumElements = 0},
+        .IBStripCutValue = D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED,
+        .PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
+        .NumRenderTargets = 1,
+        .RTVFormats = {renderTargetFormat},
+        .DSVFormat = DXGI_FORMAT_UNKNOWN,
+        .SampleDesc = {.Count = 1, .Quality = 0},
+        .NodeMask = 0,
+        .CachedPSO = {.pCachedBlob = nullptr, .CachedBlobSizeInBytes = 0},
+        .Flags = D3D12_PIPELINE_STATE_FLAG_NONE,
+    };
 }
 
 std::expected<ComPtr<ID3D12PipelineState>, Error>
@@ -372,6 +421,22 @@ createPickPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature, DXG
 }
 
 std::expected<ComPtr<ID3D12PipelineState>, Error>
+createSelectionMaskPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
+                            DXGI_FORMAT maskFormat, Coverage coverage, Culling culling) {
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = meshPipelineDesc(rootSignature, DXGI_FORMAT_UNKNOWN);
+    desc.VS = bytecode(kShadowVertexShader);
+    desc.PS = coverage == Coverage::CutOut ? bytecode(kSelectionMaskCutoutPixelShader)
+                                           : bytecode(kSelectionMaskPixelShader);
+    desc.NumRenderTargets = 1;
+    desc.RTVFormats[0] = maskFormat;
+    desc.RasterizerState.CullMode = cullMode(culling);
+    desc.DepthStencilState.DepthEnable = FALSE;
+    desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    return createPipeline(
+        device, desc, drawablePipelineName(coverage, culling, L"selection mask pipeline").c_str());
+}
+
+std::expected<ComPtr<ID3D12PipelineState>, Error>
 createBackgroundPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
                          DXGI_FORMAT renderTargetFormat, DXGI_FORMAT depthFormat) {
     D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = meshPipelineDesc(rootSignature, depthFormat);
@@ -392,45 +457,19 @@ createBackgroundPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignatur
 std::expected<ComPtr<ID3D12PipelineState>, Error>
 createToneMapPipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
                       DXGI_FORMAT renderTargetFormat) {
-    // The one triangle covers the back buffer whichever way it winds.
-    CD3DX12_RASTERIZER_DESC rasterizer{D3D12_DEFAULT};
-    rasterizer.CullMode = D3D12_CULL_MODE_NONE;
+    return createPipeline(
+        device,
+        fullScreenPipelineDesc(rootSignature, bytecode(kToneMapPixelShader), renderTargetFormat),
+        L"tone map pipeline");
+}
 
-    CD3DX12_DEPTH_STENCIL_DESC depthStencil{D3D12_DEFAULT};
-    depthStencil.DepthEnable = FALSE;
-    depthStencil.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
-
-    const D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{
-        .pRootSignature = &rootSignature,
-        .VS = bytecode(kToneMapVertexShader),
-        .PS = bytecode(kToneMapPixelShader),
-        .DS = {.pShaderBytecode = nullptr, .BytecodeLength = 0},
-        .HS = {.pShaderBytecode = nullptr, .BytecodeLength = 0},
-        .GS = {.pShaderBytecode = nullptr, .BytecodeLength = 0},
-        .StreamOutput = {.pSODeclaration = nullptr,
-                         .NumEntries = 0,
-                         .pBufferStrides = nullptr,
-                         .NumStrides = 0,
-                         .RasterizedStream = 0},
-        // Opaque: every pixel of the back buffer is replaced.
-        .BlendState = CD3DX12_BLEND_DESC{D3D12_DEFAULT},
-        .SampleMask = std::numeric_limits<UINT>::max(),
-        .RasterizerState = rasterizer,
-        .DepthStencilState = depthStencil,
-        // No input layout: the vertex shader makes its corners from SV_VertexID.
-        .InputLayout = {.pInputElementDescs = nullptr, .NumElements = 0},
-        .IBStripCutValue = D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED,
-        .PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
-        .NumRenderTargets = 1,
-        .RTVFormats = {renderTargetFormat},
-        .DSVFormat = DXGI_FORMAT_UNKNOWN,
-        .SampleDesc = {.Count = 1, .Quality = 0},
-        .NodeMask = 0,
-        .CachedPSO = {.pCachedBlob = nullptr, .CachedBlobSizeInBytes = 0},
-        .Flags = D3D12_PIPELINE_STATE_FLAG_NONE,
-    };
-
-    return createPipeline(device, desc, L"tone map pipeline");
+std::expected<ComPtr<ID3D12PipelineState>, Error>
+createOutlinePipeline(ID3D12Device& device, ID3D12RootSignature& rootSignature,
+                      DXGI_FORMAT renderTargetFormat) {
+    return createPipeline(
+        device,
+        fullScreenPipelineDesc(rootSignature, bytecode(kOutlinePixelShader), renderTargetFormat),
+        L"outline pipeline");
 }
 
 std::expected<ComPtr<ID3D12PipelineState>, Error>

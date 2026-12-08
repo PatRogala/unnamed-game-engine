@@ -3542,3 +3542,200 @@ TEST_CASE("Only a frame given a pixel to pick reports a pick, and a pixel outsid
     CHECK(picked(*renderer, frame, {0, pixelSize.y}) == 0);
     CHECK(picked(*renderer, frame, pixelSize / 2) == 1);
 }
+
+// The selection outline (docs/adr/0031-editing-scenes.md): pixels near a selected drawable's
+// silhouette, but outside it, are replaced by the outline colour, over whatever hides the drawable.
+
+namespace {
+
+// The bytes of the pixel at a column and row from the capture's top left.
+glm::ivec4 pixelAtColumnRow(const real::render::FrameCapture& capture, int column, int row) {
+    const std::size_t offset =
+        ((static_cast<std::size_t>(row) * static_cast<std::size_t>(capture.pixelSize.x)) +
+         static_cast<std::size_t>(column)) *
+        4;
+    return glm::ivec4{capture.pixels.at(offset), capture.pixels.at(offset + 1),
+                      capture.pixels.at(offset + 2), capture.pixels.at(offset + 3)};
+}
+
+// Which pixels of the capture show something other than the background colour, row by row from
+// the top: those a drawable drawn alone over that background covers.
+std::vector<bool> coveredPixels(const real::render::FrameCapture& capture, glm::vec4 background) {
+    const glm::ivec4 backgroundBytes = expectedBytes(background);
+    std::vector<bool> covered;
+    covered.reserve(static_cast<std::size_t>(capture.pixelSize.x) *
+                    static_cast<std::size_t>(capture.pixelSize.y));
+    for (int row = 0; row < capture.pixelSize.y; ++row) {
+        for (int column = 0; column < capture.pixelSize.x; ++column) {
+            covered.push_back(!closeTo(pixelAtColumnRow(capture, column, row), backgroundBytes));
+        }
+    }
+    return covered;
+}
+
+// Whether a pixel not in the mask lies within the outline's width of one that is, measured between
+// pixel centres, as the outline pass measures it.
+bool nearMask(const std::vector<bool>& mask, glm::ivec2 size, int column, int row) {
+    constexpr int kWidth = real::render::kSelectionOutlineWidth;
+    for (int dy = -kWidth; dy <= kWidth; ++dy) {
+        for (int dx = -kWidth; dx <= kWidth; ++dx) {
+            const int x = column + dx;
+            const int y = row + dy;
+            if ((dx * dx) + (dy * dy) <= kWidth * kWidth && x >= 0 && y >= 0 && x < size.x &&
+                y < size.y &&
+                mask.at((static_cast<std::size_t>(y) * static_cast<std::size_t>(size.x)) +
+                        static_cast<std::size_t>(x))) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// How the outlined capture differs from the same frame without a selection, given the pixels the
+// selected drawables cover: pixels near the mask but outside it are counted as outlined if they
+// show the outline colour and as wrong otherwise; every other pixel is counted as wrong if it
+// differs from the frame without a selection.
+struct OutlineCheck {
+    int outlined = 0;
+    int wrong = 0;
+};
+
+OutlineCheck checkOutline(const std::vector<bool>& mask, const real::render::FrameCapture& plain,
+                          const real::render::FrameCapture& outlined) {
+    REQUIRE(plain.pixelSize == outlined.pixelSize);
+    const glm::ivec4 outlineBytes =
+        expectedBytes(glm::vec4{real::render::kSelectionOutlineColor, 1.0F});
+    OutlineCheck check;
+    for (int row = 0; row < plain.pixelSize.y; ++row) {
+        for (int column = 0; column < plain.pixelSize.x; ++column) {
+            const bool inMask = mask.at(
+                (static_cast<std::size_t>(row) * static_cast<std::size_t>(plain.pixelSize.x)) +
+                static_cast<std::size_t>(column));
+            const glm::ivec4 actual = pixelAtColumnRow(outlined, column, row);
+            if (!inMask && nearMask(mask, plain.pixelSize, column, row)) {
+                if (closeTo(actual, outlineBytes)) {
+                    ++check.outlined;
+                } else {
+                    ++check.wrong;
+                }
+            } else if (!closeTo(actual, pixelAtColumnRow(plain, column, row))) {
+                ++check.wrong;
+            }
+        }
+    }
+    return check;
+}
+
+// Small, since the checks above look at every pixel.
+constexpr glm::ivec2 kOutlineTestWindowSize{320, 180};
+
+real::render::Drawable selected(real::render::Drawable drawable) {
+    drawable.selected = true;
+    return drawable;
+}
+
+} // namespace
+
+TEST_CASE("A selected square is outlined around its edge, not inside or far from it, and an "
+          "unselected one is not",
+          "[render][gpu][selection]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow(
+        {.title = "outline test", .windowSize = kOutlineTestWindowSize, .hidden = true});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const real::render::Mesh square = smallSquare(*renderer);
+    const real::render::Drawable drawable =
+        drawableOf(square, {0.2F, 0.6F, 0.2F, 1.0F}, translation({0.0F, 0.0F, -1.0F}));
+    const std::array plainDrawables{drawable};
+    const std::array selectedDrawables{selected(drawable)};
+
+    const auto plain = renderer->captureFrame(unlitFrame(plainDrawables, kBehindColor));
+    REQUIRE(plain.has_value());
+    const auto outlined = renderer->captureFrame(unlitFrame(selectedDrawables, kBehindColor));
+    REQUIRE(outlined.has_value());
+
+    const OutlineCheck check = checkOutline(coveredPixels(*plain, kBehindColor), *plain, *outlined);
+    CHECK(check.wrong == 0);
+    // A ring as wide as the outline around a square about 18 pixels across.
+    CHECK(check.outlined > 100);
+
+    // Drawn again unselected, the outline is gone.
+    const auto plainAgain = renderer->captureFrame(unlitFrame(plainDrawables, kBehindColor));
+    REQUIRE(plainAgain.has_value());
+    CHECK(samePixels(*plainAgain, *plain));
+}
+
+TEST_CASE("A selected square's outline shows over an unselected square that hides it",
+          "[render][gpu][selection]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow(
+        {.title = "outline test", .windowSize = kOutlineTestWindowSize, .hidden = true});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const real::render::Mesh square = smallSquare(*renderer);
+    const real::render::Drawable hidden =
+        drawableOf(square, {0.2F, 0.6F, 0.2F, 1.0F}, translation({0.0F, 0.0F, -2.0F}));
+    const real::render::Drawable inFront =
+        drawableOf(square, {0.6F, 0.2F, 0.2F, 1.0F},
+                   glm::scale(translation({0.0F, 0.0F, -1.0F}), glm::vec3{5.0F, 5.0F, 1.0F}));
+
+    const std::array hiddenAlone{hidden};
+    const auto alone = renderer->captureFrame(unlitFrame(hiddenAlone, kBehindColor));
+    REQUIRE(alone.has_value());
+    const std::array plainDrawables{hidden, inFront};
+    const auto plain = renderer->captureFrame(unlitFrame(plainDrawables, kBehindColor));
+    REQUIRE(plain.has_value());
+    const std::array selectedDrawables{selected(hidden), inFront};
+    const auto outlined = renderer->captureFrame(unlitFrame(selectedDrawables, kBehindColor));
+    REQUIRE(outlined.has_value());
+
+    const OutlineCheck check = checkOutline(coveredPixels(*alone, kBehindColor), *plain, *outlined);
+    CHECK(check.wrong == 0);
+    CHECK(check.outlined > 0);
+}
+
+TEST_CASE("A selected cut-out's outline follows its cut shape", "[render][gpu][selection]") {
+    auto platform = real::platform::Platform::create();
+    REQUIRE(platform.has_value());
+    const auto window = platform->createWindow(
+        {.title = "outline test", .windowSize = kOutlineTestWindowSize, .hidden = true});
+    REQUIRE(window.has_value());
+    auto renderer = real::render::Renderer::create(*window);
+    REQUIRE(renderer.has_value());
+
+    const real::render::Texture texture = alphaRow(*renderer, kLeftHalfClear);
+    const real::render::Mesh square = texturedSquare(*renderer);
+    const real::render::Drawable drawable{.mesh = &square,
+                                          .material =
+                                              cutOut(matte(kCutOutBaseColor, &texture), 0.5F),
+                                          .transform = translation(kTriangleOffset)};
+    const std::array plainDrawables{drawable};
+    const std::array selectedDrawables{selected(drawable)};
+
+    const auto plain = renderer->captureFrame(unlitFrame(plainDrawables, kBehindColor));
+    REQUIRE(plain.has_value());
+    const auto outlined = renderer->captureFrame(unlitFrame(selectedDrawables, kBehindColor));
+    REQUIRE(outlined.has_value());
+
+    const OutlineCheck check = checkOutline(coveredPixels(*plain, kBehindColor), *plain, *outlined);
+    CHECK(check.wrong == 0);
+    CHECK(check.outlined > 0);
+    // Just left of the square's middle, in its hole, the outline runs along the cut; at its left
+    // edge, which is cut away, there is none.
+    const glm::ivec4 outlineBytes =
+        expectedBytes(glm::vec4{real::render::kSelectionOutlineColor, 1.0F});
+    const glm::ivec2 middle = pixelSeeing(kTriangleOffset, outlined->pixelSize);
+    CHECK(closeTo(pixelAtColumnRow(*outlined, middle.x - 1, middle.y), outlineBytes));
+    const glm::ivec2 leftEdge =
+        pixelSeeing(kTriangleOffset - glm::vec3{0.5F, 0.0F, 0.0F}, outlined->pixelSize);
+    CHECK(closeTo(pixelAtColumnRow(*outlined, leftEdge.x - 1, leftEdge.y),
+                  expectedBytes(kBehindColor)));
+}

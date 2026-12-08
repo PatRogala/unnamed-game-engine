@@ -78,6 +78,10 @@ constexpr std::array kHdrTargetClearColor{0.0F, 0.0F, 0.0F, 0.0F};
 // 0, which means none (docs/adr/0031-editing-scenes.md).
 constexpr DXGI_FORMAT kIdTargetFormat = DXGI_FORMAT_R32_UINT;
 constexpr std::array kIdTargetClearColor{0.0F, 0.0F, 0.0F, 0.0F};
+// The selection outline marks selected drawables' pixels in a mask, 1 where one covers a pixel and
+// 0 elsewhere, as it was cleared (docs/adr/0031-editing-scenes.md).
+constexpr DXGI_FORMAT kSelectionMaskFormat = DXGI_FORMAT_R8_UNORM;
+constexpr std::array kSelectionMaskClearColor{0.0F, 0.0F, 0.0F, 0.0F};
 // The directional light's shadow map is a depth buffer that the mesh pipeline's pixel shader also
 // samples, so its memory is typeless: written through a depth view, read through a float one. It
 // is cleared to 0 like the camera's, which with reversed-Z means nothing blocks the light
@@ -107,10 +111,11 @@ constexpr UINT kFirstCascadeViewIndex = 1;
 constexpr auto kCascadeLayerCount = static_cast<UINT>(kCascadeCount);
 constexpr UINT kDepthStencilViewCount = kFirstCascadeViewIndex + kCascadeLayerCount;
 // The RTV heap holds one sRGB view per back buffer, then one tool UI view per back buffer, then
-// the high dynamic range target's view, then the ID target's.
+// the high dynamic range target's view, then the ID target's, then the selection mask's.
 constexpr UINT kHdrTargetViewIndex = 2 * kBackBufferCount;
 constexpr UINT kIdTargetViewIndex = kHdrTargetViewIndex + 1;
-constexpr UINT kRenderTargetViewCount = kIdTargetViewIndex + 1;
+constexpr UINT kSelectionMaskViewIndex = kIdTargetViewIndex + 1;
+constexpr UINT kRenderTargetViewCount = kSelectionMaskViewIndex + 1;
 // Each frame slot copies its picked pixel into its own part of one readback buffer, at an offset a
 // copy from a texture may start at, in a row as long as such a copy's rows must be.
 constexpr UINT64 kPickReadbackStride = D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT;
@@ -261,6 +266,19 @@ static_assert(offsetof(BackgroundConstants, exposure) == 16 * sizeof(float));
 static_assert(offsetof(BackgroundConstants, environmentIndex) == 17 * sizeof(float));
 static_assert(sizeof(BackgroundConstants) / sizeof(std::uint32_t) ==
               detail::kBackgroundConstantCount);
+
+// OutlineConstants (src/render/shaders/outline.hlsl): the colour fills the first three values of a
+// 16-byte row, and the mask's index and the width follow it.
+struct OutlineConstants {
+    glm::vec3 color{0.0F, 0.0F, 0.0F};
+    std::uint32_t maskIndex = 0;
+    std::int32_t width = 0;
+};
+static_assert(std::is_trivially_copyable_v<OutlineConstants>);
+static_assert(offsetof(OutlineConstants, color) == 0);
+static_assert(offsetof(OutlineConstants, maskIndex) == 3 * sizeof(float));
+static_assert(offsetof(OutlineConstants, width) == 4 * sizeof(float));
+static_assert(sizeof(OutlineConstants) / sizeof(std::uint32_t) == detail::kOutlineConstantCount);
 
 // The shader tells the tone mappers apart by these numbers.
 static_assert(static_cast<std::uint32_t>(ToneMapper::PbrNeutral) == 0);
@@ -417,8 +435,8 @@ struct RendererState {
     glm::ivec2 swapChainSize{0, 0};
     std::array<ComPtr<ID3D12Resource>, kBackBufferCount> backBuffers;
     // Two render-target views per back buffer: first one sRGB view per back buffer, in the same
-    // order, then one non-sRGB view per back buffer for the tool UI. Then the high dynamic range
-    // target's view.
+    // order, then one non-sRGB view per back buffer for the tool UI. Then the views of the high
+    // dynamic range target, the ID target and the selection mask.
     ComPtr<ID3D12DescriptorHeap> rtvHeap;
     UINT rtvDescriptorSize = 0;
     // One depth buffer the size of the back buffers, shared by every frame: the queue runs frames
@@ -442,6 +460,14 @@ struct RendererState {
     // frame that picks copies its pixel into. The CPU reads a slot's part once the GPU has finished
     // its frame.
     ComPtr<ID3D12Resource> pickReadback;
+    // The selection mask the outline is drawn from, the size of the back buffers and shared by
+    // every frame like the depth buffer. Between frames it is in the render-target layout; a frame
+    // with a selected drawable moves it to the shader-resource layout for the outline pass, and
+    // back.
+    ComPtr<ID3D12Resource> selectionMask;
+    // The index in the shader heap of the view the outline pass reads it through, held and
+    // rewritten like hdrTargetDescriptor.
+    UINT selectionMaskDescriptor = 0;
     // The directional light's shadow maps, one layer of an array per cascade, each shadowMapSize
     // texels square, kept for as long as the renderer exists. Between frames the array is in the
     // depth-write layout; a frame with shadows moves it to the shader-resource layout for the scene
@@ -488,6 +514,9 @@ struct RendererState {
     std::array<ComPtr<ID3D12PipelineState>, kFaceCount> transparentPipelines;
     // The pipelines picking draws object IDs with; transparent drawables use the opaque ones.
     DrawablePipelines pickPipelines;
+    // The pipelines that draw selected drawables into the selection mask; transparent drawables use
+    // the opaque ones.
+    DrawablePipelines selectionMaskPipelines;
     // The frame's transparent drawables, sorted; kept between frames so that its memory is reused.
     std::vector<SortedTransparent> sortedTransparents;
     // The depth bias shadowPipelines were created with, part of their pipeline state.
@@ -495,6 +524,7 @@ struct RendererState {
     float shadowSlopeScaledDepthBias = 0.0F;
     ComPtr<ID3D12PipelineState> backgroundPipeline;
     ComPtr<ID3D12PipelineState> toneMapPipeline;
+    ComPtr<ID3D12PipelineState> outlinePipeline;
     // The descriptors shaders find their resources through. The first kToolUiDescriptorCount
     // belong to the tool UI; the kResourceDescriptorCount after those to meshes and textures.
     ComPtr<ID3D12DescriptorHeap> shaderHeap;
@@ -981,10 +1011,11 @@ D3D12_CPU_DESCRIPTOR_HANDLE shaderDescriptorAt(const detail::RendererState& stat
     return descriptor;
 }
 
-// Creates a high dynamic range target of the given size, with its render-target view and the
-// view the tone map pass reads it through, replacing any earlier one. The GPU must have finished
-// with the earlier one.
-std::expected<void, HRESULT> createHdrTarget(detail::RendererState& state, glm::ivec2 size) {
+// Creates a texture of the given size and format that can be drawn into, in the render-target
+// layout, cleared fastest to the given colour, and named.
+std::expected<ComPtr<ID3D12Resource>, HRESULT>
+createRenderTarget(detail::RendererState& state, glm::ivec2 size, DXGI_FORMAT format,
+                   const std::array<float, 4>& clearColor, const wchar_t* name) {
     // Enhanced Barriers' creation call, which takes a layout rather than a legacy state
     // (docs/adr/0007-direct3d-12-on-windows.md).
     ComPtr<ID3D12Device10> device10;
@@ -1005,7 +1036,7 @@ std::expected<void, HRESULT> createHdrTarget(detail::RendererState& state, glm::
         .Height = static_cast<UINT>(size.y),
         .DepthOrArraySize = 1,
         .MipLevels = 1,
-        .Format = kHdrTargetFormat,
+        .Format = format,
         .SampleDesc = {.Count = 1, .Quality = 0},
         .Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN,
         .Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
@@ -1013,9 +1044,8 @@ std::expected<void, HRESULT> createHdrTarget(detail::RendererState& state, glm::
     };
     // Clearing to another value than the one given here is a validation warning.
     const D3D12_CLEAR_VALUE clearValue{
-        .Format = kHdrTargetFormat,
-        .Color = {kHdrTargetClearColor.at(0), kHdrTargetClearColor.at(1),
-                  kHdrTargetClearColor.at(2), kHdrTargetClearColor.at(3)},
+        .Format = format,
+        .Color = {clearColor.at(0), clearColor.at(1), clearColor.at(2), clearColor.at(3)},
     };
     ComPtr<ID3D12Resource> target;
     if (const HRESULT result = device10->CreateCommittedResource3(
@@ -1024,17 +1054,28 @@ std::expected<void, HRESULT> createHdrTarget(detail::RendererState& state, glm::
         FAILED(result)) {
         return std::unexpected(result);
     }
-    target->SetName(L"hdr target");
+    target->SetName(name);
+    return target;
+}
 
-    const D3D12_RENDER_TARGET_VIEW_DESC renderTargetView{
-        .Format = kHdrTargetFormat,
+// Writes the render-target view of a single-level texture of the given format into the RTV heap at
+// the given index.
+void createRenderTargetView(detail::RendererState& state, ID3D12Resource& target,
+                            DXGI_FORMAT format, UINT viewIndex) {
+    const D3D12_RENDER_TARGET_VIEW_DESC view{
+        .Format = format,
         .ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D,
         .Texture2D = {.MipSlice = 0, .PlaneSlice = 0},
     };
-    state.device->CreateRenderTargetView(target.Get(), &renderTargetView,
-                                         rtvAt(state, kHdrTargetViewIndex));
-    const D3D12_SHADER_RESOURCE_VIEW_DESC shaderView{
-        .Format = kHdrTargetFormat,
+    state.device->CreateRenderTargetView(&target, &view, rtvAt(state, viewIndex));
+}
+
+// Writes the shader-resource view of a single-level texture of the given format into the shader
+// heap at the given index.
+void createTargetShaderView(detail::RendererState& state, ID3D12Resource& target,
+                            DXGI_FORMAT format, UINT descriptor) {
+    const D3D12_SHADER_RESOURCE_VIEW_DESC view{
+        .Format = format,
         .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
         .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
         .Texture2D = {.MostDetailedMip = 0,
@@ -1042,63 +1083,50 @@ std::expected<void, HRESULT> createHdrTarget(detail::RendererState& state, glm::
                       .PlaneSlice = 0,
                       .ResourceMinLODClamp = 0.0F},
     };
-    state.device->CreateShaderResourceView(target.Get(), &shaderView,
-                                           shaderDescriptorAt(state, state.hdrTargetDescriptor));
-    state.hdrTarget = std::move(target);
+    state.device->CreateShaderResourceView(&target, &view, shaderDescriptorAt(state, descriptor));
+}
+
+// Creates a high dynamic range target of the given size, with its render-target view and the
+// view the tone map pass reads it through, replacing any earlier one. The GPU must have finished
+// with the earlier one.
+std::expected<void, HRESULT> createHdrTarget(detail::RendererState& state, glm::ivec2 size) {
+    auto target =
+        createRenderTarget(state, size, kHdrTargetFormat, kHdrTargetClearColor, L"hdr target");
+    if (!target) {
+        return std::unexpected(target.error());
+    }
+    createRenderTargetView(state, *target->Get(), kHdrTargetFormat, kHdrTargetViewIndex);
+    createTargetShaderView(state, *target->Get(), kHdrTargetFormat, state.hdrTargetDescriptor);
+    state.hdrTarget = std::move(*target);
     return {};
 }
 
 // Creates an ID target of the given size and its render-target view, replacing any earlier one.
 // The GPU must have finished with the earlier one.
 std::expected<void, HRESULT> createIdTarget(detail::RendererState& state, glm::ivec2 size) {
-    // Enhanced Barriers' creation call, which takes a layout rather than a legacy state
-    // (docs/adr/0007-direct3d-12-on-windows.md).
-    ComPtr<ID3D12Device10> device10;
-    if (const HRESULT result = state.device.As(&device10); FAILED(result)) {
-        return std::unexpected(result);
+    auto target =
+        createRenderTarget(state, size, kIdTargetFormat, kIdTargetClearColor, L"id target");
+    if (!target) {
+        return std::unexpected(target.error());
     }
-    const D3D12_HEAP_PROPERTIES heap{
-        .Type = D3D12_HEAP_TYPE_DEFAULT,
-        .CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
-        .MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN,
-        .CreationNodeMask = 0,
-        .VisibleNodeMask = 0,
-    };
-    const D3D12_RESOURCE_DESC1 desc{
-        .Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-        .Alignment = 0,
-        .Width = static_cast<UINT64>(size.x),
-        .Height = static_cast<UINT>(size.y),
-        .DepthOrArraySize = 1,
-        .MipLevels = 1,
-        .Format = kIdTargetFormat,
-        .SampleDesc = {.Count = 1, .Quality = 0},
-        .Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN,
-        .Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-        .SamplerFeedbackMipRegion = {.Width = 0, .Height = 0, .Depth = 0},
-    };
-    // Clearing to another value than the one given here is a validation warning.
-    const D3D12_CLEAR_VALUE clearValue{
-        .Format = kIdTargetFormat,
-        .Color = {kIdTargetClearColor.at(0), kIdTargetClearColor.at(1), kIdTargetClearColor.at(2),
-                  kIdTargetClearColor.at(3)},
-    };
-    ComPtr<ID3D12Resource> target;
-    if (const HRESULT result = device10->CreateCommittedResource3(
-            &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_BARRIER_LAYOUT_RENDER_TARGET, &clearValue,
-            nullptr, 0, nullptr, IID_PPV_ARGS(&target));
-        FAILED(result)) {
-        return std::unexpected(result);
-    }
-    target->SetName(L"id target");
+    createRenderTargetView(state, *target->Get(), kIdTargetFormat, kIdTargetViewIndex);
+    state.idTarget = std::move(*target);
+    return {};
+}
 
-    const D3D12_RENDER_TARGET_VIEW_DESC view{
-        .Format = kIdTargetFormat,
-        .ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D,
-        .Texture2D = {.MipSlice = 0, .PlaneSlice = 0},
-    };
-    state.device->CreateRenderTargetView(target.Get(), &view, rtvAt(state, kIdTargetViewIndex));
-    state.idTarget = std::move(target);
+// Creates a selection mask of the given size, with its render-target view and the view the outline
+// pass reads it through, replacing any earlier one. The GPU must have finished with the earlier
+// one.
+std::expected<void, HRESULT> createSelectionMask(detail::RendererState& state, glm::ivec2 size) {
+    auto mask = createRenderTarget(state, size, kSelectionMaskFormat, kSelectionMaskClearColor,
+                                   L"selection mask");
+    if (!mask) {
+        return std::unexpected(mask.error());
+    }
+    createRenderTargetView(state, *mask->Get(), kSelectionMaskFormat, kSelectionMaskViewIndex);
+    createTargetShaderView(state, *mask->Get(), kSelectionMaskFormat,
+                           state.selectionMaskDescriptor);
+    state.selectionMask = std::move(*mask);
     return {};
 }
 
@@ -1293,15 +1321,14 @@ ID3D12PipelineState* pipelineFor(const detail::DrawablePipelines& pipelines,
         .Get();
 }
 
-// The shadow pipelines, one for each Coverage and Culling, with the shadows' depth bias.
-std::expected<detail::DrawablePipelines, Error>
-createShadowPipelines(const detail::RendererState& state, const Shadows& shadows) {
+// A table of pipelines, one for each Coverage and Culling, each made by create(coverage, culling),
+// which returns what the pipeline functions in pipeline.hpp return. Fails as the first that fails.
+template <typename Create>
+std::expected<detail::DrawablePipelines, Error> createDrawablePipelines(const Create& create) {
     detail::DrawablePipelines pipelines;
     for (const detail::Coverage coverage : kCoverages) {
         for (const detail::Culling culling : kCullings) {
-            auto pipeline = detail::createShadowPipeline(
-                *state.device.Get(), *state.rootSignature.Get(), kShadowMapDepthFormat, coverage,
-                culling, shadows.constantDepthBias, shadows.slopeScaledDepthBias);
+            auto pipeline = create(coverage, culling);
             if (!pipeline) {
                 return std::unexpected(pipeline.error());
             }
@@ -1309,6 +1336,17 @@ createShadowPipelines(const detail::RendererState& state, const Shadows& shadows
         }
     }
     return pipelines;
+}
+
+// The shadow pipelines, one for each Coverage and Culling, with the shadows' depth bias.
+std::expected<detail::DrawablePipelines, Error>
+createShadowPipelines(const detail::RendererState& state, const Shadows& shadows) {
+    return createDrawablePipelines(
+        [&state, &shadows](detail::Coverage coverage, detail::Culling culling) {
+            return detail::createShadowPipeline(
+                *state.device.Get(), *state.rootSignature.Get(), kShadowMapDepthFormat, coverage,
+                culling, shadows.constantDepthBias, shadows.slopeScaledDepthBias);
+        });
 }
 
 // The root signature, the pipelines, and the descriptor heap shaders read through. See
@@ -1320,20 +1358,20 @@ std::expected<void, Error> createDrawingResources(detail::RendererState& state) 
     }
     state.rootSignature = std::move(*rootSignature);
 
-    for (const detail::Coverage coverage : kCoverages) {
-        for (const detail::Culling culling : kCullings) {
-            auto pipeline =
-                detail::createMeshPipeline(*state.device.Get(), *state.rootSignature.Get(),
-                                           kHdrTargetFormat, kDepthFormat, coverage, culling);
-            if (!pipeline) {
-                return std::unexpected(pipeline.error());
-            }
-            pipelineAt(state.meshPipelines, coverage, culling) = std::move(*pipeline);
-        }
+    ID3D12Device& device = *state.device.Get();
+    ID3D12RootSignature& signature = *state.rootSignature.Get();
+    auto meshPipelines = createDrawablePipelines(
+        [&device, &signature](detail::Coverage coverage, detail::Culling culling) {
+            return detail::createMeshPipeline(device, signature, kHdrTargetFormat, kDepthFormat,
+                                              coverage, culling);
+        });
+    if (!meshPipelines) {
+        return std::unexpected(meshPipelines.error());
     }
+    state.meshPipelines = std::move(*meshPipelines);
     for (const detail::Face face : {detail::Face::Front, detail::Face::Back}) {
-        auto pipeline = detail::createTransparentPipeline(
-            *state.device.Get(), *state.rootSignature.Get(), kHdrTargetFormat, kDepthFormat, face);
+        auto pipeline = detail::createTransparentPipeline(device, signature, kHdrTargetFormat,
+                                                          kDepthFormat, face);
         if (!pipeline) {
             return std::unexpected(pipeline.error());
         }
@@ -1348,29 +1386,40 @@ std::expected<void, Error> createDrawingResources(detail::RendererState& state) 
     state.shadowPipelines = std::move(*shadowPipelines);
     state.shadowConstantDepthBias = kDefaultShadows.constantDepthBias;
     state.shadowSlopeScaledDepthBias = kDefaultShadows.slopeScaledDepthBias;
-    auto backgroundPipeline = detail::createBackgroundPipeline(
-        *state.device.Get(), *state.rootSignature.Get(), kHdrTargetFormat, kDepthFormat);
+    auto backgroundPipeline =
+        detail::createBackgroundPipeline(device, signature, kHdrTargetFormat, kDepthFormat);
     if (!backgroundPipeline) {
         return std::unexpected(backgroundPipeline.error());
     }
     state.backgroundPipeline = std::move(*backgroundPipeline);
-    for (const detail::Coverage coverage : kCoverages) {
-        for (const detail::Culling culling : kCullings) {
-            auto pipeline =
-                detail::createPickPipeline(*state.device.Get(), *state.rootSignature.Get(),
-                                           kIdTargetFormat, kDepthFormat, coverage, culling);
-            if (!pipeline) {
-                return std::unexpected(pipeline.error());
-            }
-            pipelineAt(state.pickPipelines, coverage, culling) = std::move(*pipeline);
-        }
+    auto pickPipelines = createDrawablePipelines(
+        [&device, &signature](detail::Coverage coverage, detail::Culling culling) {
+            return detail::createPickPipeline(device, signature, kIdTargetFormat, kDepthFormat,
+                                              coverage, culling);
+        });
+    if (!pickPipelines) {
+        return std::unexpected(pickPipelines.error());
     }
-    auto toneMapPipeline = detail::createToneMapPipeline(
-        *state.device.Get(), *state.rootSignature.Get(), kBackBufferViewFormat);
+    state.pickPipelines = std::move(*pickPipelines);
+    auto maskPipelines = createDrawablePipelines(
+        [&device, &signature](detail::Coverage coverage, detail::Culling culling) {
+            return detail::createSelectionMaskPipeline(device, signature, kSelectionMaskFormat,
+                                                       coverage, culling);
+        });
+    if (!maskPipelines) {
+        return std::unexpected(maskPipelines.error());
+    }
+    state.selectionMaskPipelines = std::move(*maskPipelines);
+    auto toneMapPipeline = detail::createToneMapPipeline(device, signature, kBackBufferViewFormat);
     if (!toneMapPipeline) {
         return std::unexpected(toneMapPipeline.error());
     }
     state.toneMapPipeline = std::move(*toneMapPipeline);
+    auto outlinePipeline = detail::createOutlinePipeline(device, signature, kBackBufferViewFormat);
+    if (!outlinePipeline) {
+        return std::unexpected(outlinePipeline.error());
+    }
+    state.outlinePipeline = std::move(*outlinePipeline);
 
     // Shader-visible, so that the GPU can read it while executing commands, not only the CPU
     // while recording them.
@@ -1398,11 +1447,14 @@ std::expected<void, Error> createDrawingResources(detail::RendererState& state) 
     state.freeDescriptors.pop_back();
     state.shadowMapDescriptor = state.freeDescriptors.back();
     state.freeDescriptors.pop_back();
+    state.selectionMaskDescriptor = state.freeDescriptors.back();
+    state.freeDescriptors.pop_back();
     return {};
 }
 
 // ResizeBuffers needs every reference to the old buffers released and the GPU done with them.
-// The depth buffer, the high dynamic range target and the ID target follow the back buffers' size.
+// The depth buffer, the high dynamic range target, the ID target and the selection mask follow the
+// back buffers' size.
 std::expected<void, Error> resizeSwapChain(detail::RendererState& state, glm::ivec2 pixelSize) {
     state.waitForFence(state.lastFenceValue);
     for (ComPtr<ID3D12Resource>& buffer : state.backBuffers) {
@@ -1411,6 +1463,7 @@ std::expected<void, Error> resizeSwapChain(detail::RendererState& state, glm::iv
     state.depthBuffer.Reset();
     state.hdrTarget.Reset();
     state.idTarget.Reset();
+    state.selectionMask.Reset();
     if (const HRESULT result =
             state.swapChain->ResizeBuffers(0, static_cast<UINT>(pixelSize.x),
                                            static_cast<UINT>(pixelSize.y), DXGI_FORMAT_UNKNOWN, 0);
@@ -1432,6 +1485,10 @@ std::expected<void, Error> resizeSwapChain(detail::RendererState& state, glm::iv
     }
     if (auto ids = createIdTarget(state, pixelSize); !ids) {
         const Error error = frameFailure(state, "CreateCommittedResource3", ids.error());
+        return std::unexpected(error == Error::DeviceLost ? error : Error::SwapChainCreationFailed);
+    }
+    if (auto mask = createSelectionMask(state, pixelSize); !mask) {
+        const Error error = frameFailure(state, "CreateCommittedResource3", mask.error());
         return std::unexpected(error == Error::DeviceLost ? error : Error::SwapChainCreationFailed);
     }
     state.swapChainSize = pixelSize;
@@ -1458,7 +1515,8 @@ constexpr TextureUse kDrawing{.sync = D3D12_BARRIER_SYNC_RENDER_TARGET,
 constexpr TextureUse kCopying{.sync = D3D12_BARRIER_SYNC_COPY,
                               .access = D3D12_BARRIER_ACCESS_COPY_SOURCE,
                               .layout = D3D12_BARRIER_LAYOUT_COPY_SOURCE};
-// The tone map pass reads the high dynamic range target in its pixel shader.
+// The tone map pass reads the high dynamic range target in its pixel shader, and the outline pass
+// the selection mask.
 constexpr TextureUse kToneMapping{.sync = D3D12_BARRIER_SYNC_PIXEL_SHADING,
                                   .access = D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
                                   .layout = D3D12_BARRIER_LAYOUT_SHADER_RESOURCE};
@@ -3046,6 +3104,69 @@ void recordPick(detail::RendererState& state, const FrameDesc& frame, UINT slotI
     recordBarrier(list, target, kCopying, kWaitingToDraw);
 }
 
+// Whether the frame has a selected drawable to outline.
+bool hasSelection(const FrameDesc& frame) {
+    return std::ranges::any_of(frame.drawables, [](const Drawable& drawable) {
+        return drawable.selected && drawable.mesh != nullptr;
+    });
+}
+
+// Records clearing the selection mask and drawing every selected drawable into it, without a depth
+// test, so that the mask holds their whole silhouette (docs/adr/0031-editing-scenes.md).
+// recordRootSetup() and a viewport covering the whole mask must have been recorded.
+void recordSelectionMask(detail::RendererState& state, const FrameDesc& frame) {
+    ID3D12GraphicsCommandList7& list = *state.commandList.Get();
+    // Every frame leaves the mask in the render-target layout, and nothing earlier in this list has
+    // used it, so it needs no barrier here.
+    const D3D12_CPU_DESCRIPTOR_HANDLE mask = rtvAt(state, kSelectionMaskViewIndex);
+    list.ClearRenderTargetView(mask, kSelectionMaskClearColor.data(), 0, nullptr);
+    list.OMSetRenderTargets(1, &mask, FALSE, nullptr);
+    list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+
+    const glm::mat4 clipFromWorld = clipFromWorldFor(state, frame);
+    for (const Drawable& drawable : frame.drawables) {
+        const detail::MeshState* const mesh = drawnMesh(state, drawable);
+        if (!drawable.selected || mesh == nullptr) {
+            continue;
+        }
+        const Material& material = drawable.material;
+        // A transparent drawable is outlined as if it were opaque, as it is picked.
+        const detail::Coverage coverage = material.alphaMode == AlphaMode::Cutout
+                                              ? detail::Coverage::CutOut
+                                              : detail::Coverage::Ignored;
+        const detail::Culling culling =
+            material.doubleSided ? detail::Culling::None : detail::Culling::BackFaces;
+        list.SetPipelineState(pipelineAt(state.selectionMaskPipelines, coverage, culling).Get());
+        // The vertex shader reads the first two, the cut-out pixel shader the coverage's.
+        const DrawConstants constants{.clipFromLocal = clipFromWorld * drawable.transform,
+                                      .baseColor = material.baseColor,
+                                      .vertexBufferIndex = mesh->vertexDescriptor,
+                                      .baseColorTextureIndex = multiplyingTexture(
+                                          state, material.baseColorTexture, ColorEncoding::Srgb),
+                                      .alphaCutoff = material.alphaCutoff};
+        list.SetGraphicsRoot32BitConstants(detail::kDrawConstantsParameter,
+                                           detail::kDrawConstantCount, &constants, 0);
+        list.IASetIndexBuffer(&mesh->indexView);
+        list.DrawIndexedInstanced(mesh->indexCount, 1, 0, 0, 0);
+    }
+}
+
+// Records drawing the selection outline from the selection mask into the render target the view
+// points to, which covers the whole back buffer. The mask must be in the shader-resource layout,
+// and recordRootSetup() and a viewport covering the whole target must have been recorded.
+void recordOutline(detail::RendererState& state, D3D12_CPU_DESCRIPTOR_HANDLE renderTarget) {
+    ID3D12GraphicsCommandList7& list = *state.commandList.Get();
+    list.SetPipelineState(state.outlinePipeline.Get());
+    list.OMSetRenderTargets(1, &renderTarget, FALSE, nullptr);
+    list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    const OutlineConstants constants{.color = kSelectionOutlineColor,
+                                     .maskIndex = state.selectionMaskDescriptor,
+                                     .width = kSelectionOutlineWidth};
+    list.SetGraphicsRoot32BitConstants(detail::kDrawConstantsParameter,
+                                       detail::kOutlineConstantCount, &constants, 0);
+    list.DrawInstanced(3, 1, 0, 0);
+}
+
 // The environment the frame shows behind the scene, if it has one and shows it.
 const detail::EnvironmentState* shownEnvironment(const detail::RendererState& state,
                                                  const FrameDesc& frame) {
@@ -3121,8 +3242,8 @@ void recordToolUi(detail::RendererState& state, ImDrawData& ui,
 // shadows, clearing the high dynamic range target and the depth buffer, drawing the frame's opaque
 // and cut-out drawables into them, the environment behind them if it is shown, and the transparent
 // drawables over both, picking the frame's pixel if it has one, tone mapping the result into the
-// current back buffer over the clear colour, drawing the tool UI over it and, if a readback is
-// given, copying the back buffer there.
+// current back buffer over the clear colour, outlining the selected drawables if there are any,
+// drawing the tool UI over it and, if a readback is given, copying the back buffer there.
 std::expected<void, Error> recordFrame(detail::RendererState& state, detail::FrameSlot& slot,
                                        UINT slotIndex, const FrameDesc& frame,
                                        const Readback* readback) {
@@ -3177,6 +3298,10 @@ std::expected<void, Error> recordFrame(detail::RendererState& state, detail::Fra
     if (slot.pickCopied) {
         recordPick(state, frame, slotIndex, *frame.pick);
     }
+    const bool outlines = hasSelection(frame);
+    if (outlines) {
+        recordSelectionMask(state, frame);
+    }
     if (drawsShadows) {
         recordBarrier(list, *state.shadowMap.Get(), kSamplingShadows, kWaitingForShadows);
     }
@@ -3185,6 +3310,12 @@ std::expected<void, Error> recordFrame(detail::RendererState& state, detail::Fra
     recordBarrier(list, backBuffer, kPresenting, kDrawing);
     recordToneMap(state, frame, view);
     recordBarrier(list, hdrTarget, kToneMapping, kWaitingToDraw);
+    if (outlines) {
+        ID3D12Resource& mask = *state.selectionMask.Get();
+        recordBarrier(list, mask, kDrawing, kToneMapping);
+        recordOutline(state, view);
+        recordBarrier(list, mask, kToneMapping, kWaitingToDraw);
+    }
 
     if (frame.ui != nullptr) {
         recordToolUi(state, *frame.ui, rtvAt(state, kBackBufferCount + backBufferIndex));
@@ -3398,6 +3529,10 @@ std::expected<Renderer, Error> Renderer::create(const platform::Window& window,
     }
     if (auto ids = createIdTarget(*state, state->swapChainSize); !ids) {
         REAL_LOG_ERROR(Render, "could not create the ID target: {}", describe(ids.error()));
+        return std::unexpected(Error::PipelineCreationFailed);
+    }
+    if (auto mask = createSelectionMask(*state, state->swapChainSize); !mask) {
+        REAL_LOG_ERROR(Render, "could not create the selection mask: {}", describe(mask.error()));
         return std::unexpected(Error::PipelineCreationFailed);
     }
     if (auto readback = createPickReadback(*state); !readback) {
