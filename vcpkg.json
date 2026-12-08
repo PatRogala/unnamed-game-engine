@@ -19,6 +19,7 @@
     },
     "imguizmo",
     "mikktspace",
+    "nlohmann-json",
     "sdl3",
     {
       "name": "spdlog",

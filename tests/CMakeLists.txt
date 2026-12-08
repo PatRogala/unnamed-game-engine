@@ -64,6 +64,7 @@ catch_discover_tests(real_engine_tests)
 # The scene's tests link real::scene alone, without real::engine, which proves that the scene subsystem
 # links without render (docs/adr/0031-editing-scenes.md).
 add_executable(real_scene_tests
+    scene_file_tests.cpp
     scene_tests.cpp)
 
 target_link_libraries(real_scene_tests

@@ -1,5 +1,7 @@
 #include "real/scene/scene.hpp"
 
+#include "real/assert.hpp"
+
 #include <algorithm>
 #include <cstddef>
 #include <format>
@@ -24,6 +26,22 @@ std::string_view withoutNumber(std::string_view name) {
 }
 
 } // namespace
+
+Scene::Scene(std::vector<SceneObject> objects, ObjectId lastId, Lighting lighting)
+    : m_objects(std::move(objects)), m_lastId(std::to_underlying(lastId)),
+      m_lighting(std::move(lighting)) {
+#if REAL_ENABLE_ASSERTS
+    std::vector<ObjectId> ids;
+    ids.reserve(m_objects.size());
+    for (const SceneObject& object : m_objects) {
+        REAL_ASSERT(object.id != kNoObject && object.id <= lastId,
+                    "an object's ID is kNoObject or above the last ID");
+        ids.push_back(object.id);
+    }
+    std::ranges::sort(ids);
+    REAL_ASSERT(std::ranges::adjacent_find(ids) == ids.end(), "two objects share an ID");
+#endif
+}
 
 ObjectId Scene::add(std::string name, std::filesystem::path model, const glm::mat4& transform) {
     ++m_lastId;
