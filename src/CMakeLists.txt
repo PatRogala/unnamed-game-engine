@@ -53,11 +53,13 @@ add_library(real_engine STATIC
     editor/camera_steering.cpp
     editor/editor_camera.cpp
     editor/environments.cpp
+    editor/error.cpp
     editor/framing.cpp
     editor/input_ownership.cpp
     editor/light_direction.cpp
     editor/lighting.cpp
     editor/lighting_panel.cpp
+    editor/model_cache.cpp
     editor/stats_overlay.cpp
     frame_clock.cpp
     frame_stats.cpp
