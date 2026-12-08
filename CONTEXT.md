@@ -337,8 +337,8 @@ _Avoid_: GPU frame time, render time, draw time
 
 **Scene**:
 Everything placed in one world: a list of scene objects, without any parent and child between
-them. The directional light, the environment and the ambient light belong to the frame, not to the
-scene.
+them, and the lighting they are seen in: the directional light, the ambient light, the environment
+and the exposure that suits them. Where the camera stands is not part of it.
 _Avoid_: Level, map, world (which is the space), scene graph (it has no hierarchy)
 
 **Scene object**:
@@ -346,6 +346,17 @@ One model placed in a scene: which model file it shows, the transform that place
 It keeps an identity of its own that no other object in the scene ever gets, even after it is
 deleted. Several scene objects may show the same model; each becomes its own drawables every frame.
 _Avoid_: Entity, actor, node, instance, game object, drawable (which lasts one frame)
+
+**Scene file**:
+A scene written to disk, so that it opens again as it was saved: its objects with their identities,
+and its lighting. It names each object's model file rather than containing it. A model file it names
+that cannot be loaded leaves that object in the scene, undrawn, rather than losing it.
+_Avoid_: Level file, project, save game, map
+
+**Unsaved changes**:
+Edits to the scene since it was last saved or opened, which closing it would lose. Moving the camera
+or changing the selection is not one.
+_Avoid_: Dirty flag (how it is tracked), modified
 
 ### Tools
 
